@@ -1251,19 +1251,29 @@ private const val DEFAULT_DRIVER = "Turnip-WoW-scheduler-test"
 private const val ADRENO_8XX_DRIVER = "Turnip-V32-RP6sched"
 private const val PROTON_VERSION = "proton-11.0-90624-arm64ec"
 // custom-thor: stock DXVK 3.1.1 built as plain Windows ARM64 (~/dev/dxvk-arm64), for its tiler mode on Turnip; it needs Vulkan 1.4.
-// The game folder's ".ds-dxvk" switch file ("2.4.1") goes back to the bundled 2.4.1.
+// The game folder's ".ds-dxvk" switch file ("2.4.1") goes back to the bundled 2.4.1; "3.2" tries the opt-in DXVK 3.2 build
+// (tools/dxvk-custom/build-3.2.sh, 2026-11-27: same patch, for its D3D11 upload and shader codegen changes).
 private const val DXVK_OLD = "2.4.1-wow-aarch64-test"
 private const val DXVK_NEW = "3.1.1-wow-aarch64-diag2"
+private const val DXVK_32 = "3.2-wow-aarch64-custom"
 // Read per launch. Every driver gets 3.1.1: the test driver is our no-strict Mesa 26.3.1 build (GraphicsDriver.TEST_MESA), which
 // offers VK_KHR_load_store_op_none (upstream's strict build didn't: "Your 3D accelerator card is not supported").
 private val DXVK_VERSION: String
-    get() = if (switchFile(".ds-dxvk")?.startsWith("2.4") == true) DXVK_OLD else DXVK_NEW
+    get() = switchFile(".ds-dxvk").let {
+        when {
+            it?.startsWith("2.4") == true -> DXVK_OLD
+            it?.startsWith("3.2") == true -> DXVK_32
+            else -> DXVK_NEW
+        }
+    }
+// the 3.x builds (3.1.1, 3.2): Vulkan 1.4 and the info-level log in the game folder
+private val DXVK_IS_3: Boolean get() = DXVK_VERSION != DXVK_OLD
 
 private fun pickDxvk(context: Context) {
     com.jrees.wowcompanion.Settings.init(context)
     Timber.i("custom-thor: DXVK %s (graphics driver %s)", DXVK_VERSION, com.jrees.wowcompanion.Settings.graphicsDriver.id)
 }
-private val DXVK_VULKAN: String get() = if (DXVK_VERSION == DXVK_NEW) ",vulkanVersion=1.4" else ""
+private val DXVK_VULKAN: String get() = if (DXVK_IS_3) ",vulkanVersion=1.4" else ""
 
 // custom-thor: the Adreno 740 renders at 1280x720 like the 8xx (measured on the Thor: 1080p is GPU-bound at ~41-46 fps);
 // the game folder's ".ds-resolution" switch file ("WIDTHxHEIGHT") overrides it.
@@ -1541,7 +1551,7 @@ private fun containerConfig(gameRoot: File, gpu: GpuProfile, executablePath: Str
         // b-dxvk-load-crash: DXVK's own warnings into a private log (the container's vars come after DXVKHelper's "none")
         com.jrees.wowcompanion.DxvkLogs.ENV +
         // custom-thor: while testing DXVK 3.x its log goes to the game folder (Logs/) at info level, readable over adb
-        (if (DXVK_VERSION == DXVK_NEW) " DXVK_LOG_LEVEL=info DXVK_LOG_PATH=G:/_forever_/Logs DXVK_CONFIG_FILE=G:/_forever_/dxvk.conf" else "") +
+        (if (DXVK_IS_3) " DXVK_LOG_LEVEL=info DXVK_LOG_PATH=G:/_forever_/Logs DXVK_CONFIG_FILE=G:/_forever_/dxvk.conf" else "") +
         // #56 G1: DXVK's DXGI memory report capped (DXVK_CONFIG; the container's vars come after DXVKHelper's, so this one counts)
         (if (gfx.env.isNotEmpty()) " " + gfx.env else "")
     return JSONObject().apply {

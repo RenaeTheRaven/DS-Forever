@@ -1,0 +1,16 @@
+{
+  "type": "DXVK",
+  "versionName": "3.2-wow-aarch64-custom",
+  "versionCode": 1,
+  "description": "custom-thor: DXVK 3.2 (Windows ARM64), no mutable-format swapchain (Winlator wrapper), diagnostic log lines. Opt-in test build.",
+  "files": [
+    {
+      "source": "system32/dxgi.dll",
+      "target": "${system32}/dxgi.dll"
+    },
+    {
+      "source": "system32/d3d11.dll",
+      "target": "${system32}/d3d11.dll"
+    }
+  ]
+}
