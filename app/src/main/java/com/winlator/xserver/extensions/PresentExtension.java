@@ -165,7 +165,7 @@ public class PresentExtension implements Extension {
         choreographer.postFrameCallback(vsyncCallback);
     }
 
-    private static class WindowTiming { long nextIdleNs = 0; }
+    private static class WindowTiming { long nextIdleNs = 0; int lateResets = 0; }
     private final java.util.concurrent.ConcurrentHashMap<Integer, WindowTiming> windowTimings =
             new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -180,11 +180,20 @@ public class PresentExtension implements Extension {
         long now = System.nanoTime();
 
         WindowTiming wt = windowTimings.computeIfAbsent(window.id, k -> new WindowTiming());
-        if (wt.nextIdleNs <= now - frameNs) {
-            wt.nextIdleNs = now + frameNs;
-        } else {
-            wt.nextIdleNs += frameNs;
+        // custom-thor (2026-11-27): no catch-up. The old grid kept a late present on its slot (nextIdleNs += frameNs, already in
+        // the past), so the late frame and the next on-time one were released milliseconds apart. With native frame generation
+        // x2 at a 30 cap on the 60 Hz panel that burst is 4 frames for 2 refreshes: the swapchain runs dry, "dequeueBuffer timed
+        // out" and a 50-300 ms hitch (pace log: guest 31-32 + PANEL-BOUND just before each one). A late present is released at
+        // once and the grid restarts from it, so releases are never closer than one frame.
+        long slot = wt.nextIdleNs + frameNs;
+        if (slot < now) {
+            slot = now;
+            if (++wt.lateResets % 300 == 1) {
+                android.util.Log.i("PresentExtension", "custom-thor: pacing grid restarted after a late present ("
+                        + wt.lateResets + " so far, " + (1000 / targetFps) + " ms frames)");
+            }
         }
+        wt.nextIdleNs = slot;
         long fireTime = wt.nextIdleNs - FIRE_EARLY_NS;
 
         android.view.Choreographer ch = tryGetChoreographer(renderer);
