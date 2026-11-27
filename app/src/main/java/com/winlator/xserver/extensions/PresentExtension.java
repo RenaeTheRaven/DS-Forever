@@ -80,6 +80,45 @@ public class PresentExtension implements Extension {
 
     private static final long FIRE_EARLY_NS = 700_000L; // 0.7 ms
 
+    // custom-thor (2026-11-27): pacing telemetry, log only. Every 4 s: how evenly the guest's presents ARRIVE and how evenly
+    // the limiter RELEASES pixmaps, to find where the 31-32 fps bursts before the frame-gen stalls come from.
+    private static final class PacingStats {
+        static final long WINDOW_NS = 4_000_000_000L, SHORT_NS = 25_000_000L;
+        long start, lastPresent, lastRelease;
+        int presents, presentShort, releases, releaseShort, pastSlots, superseded;
+        long presentMin = Long.MAX_VALUE, presentMax, releaseMin = Long.MAX_VALUE, releaseMax;
+        synchronized void present(long now) {
+            if (lastPresent != 0) {
+                long g = now - lastPresent;
+                presentMin = Math.min(presentMin, g); presentMax = Math.max(presentMax, g);
+                if (g < SHORT_NS) presentShort++;
+            }
+            lastPresent = now; presents++;
+            if (start == 0) start = now;
+            if (now - start >= WINDOW_NS) flush(now);
+        }
+        synchronized void release(long now) {
+            if (lastRelease != 0) {
+                long g = now - lastRelease;
+                releaseMin = Math.min(releaseMin, g); releaseMax = Math.max(releaseMax, g);
+                if (g < SHORT_NS) releaseShort++;
+            }
+            lastRelease = now; releases++;
+        }
+        synchronized void pastSlot() { pastSlots++; }
+        synchronized void superseded() { superseded++; }
+        private void flush(long now) {
+            android.util.Log.i("PresentPacing", String.format(java.util.Locale.ROOT,
+                    "%.1fs presents %d (<25ms %d, gap %.1f-%.1f ms) releases %d (<25ms %d, gap %.1f-%.1f ms) pastSlots %d superseded %d",
+                    (now - start) / 1e9, presents, presentShort, ms(presentMin), presentMax / 1e6,
+                    releases, releaseShort, ms(releaseMin), releaseMax / 1e6, pastSlots, superseded));
+            start = now; presents = presentShort = releases = releaseShort = pastSlots = superseded = 0;
+            presentMin = releaseMin = Long.MAX_VALUE; presentMax = releaseMax = 0;
+        }
+        private static double ms(long v) { return v == Long.MAX_VALUE ? 0 : v / 1e6; }
+    }
+    private final PacingStats pacing = new PacingStats();
+
     public void setFrameRateLimit(int limit) {
         this.frameRateLimit = Math.max(0, limit);
     }
@@ -122,6 +161,7 @@ public class PresentExtension implements Extension {
                 long now = System.nanoTime();
                 if (now >= p.targetNs) {
                     if (cpuQueue.remove(p)) {
+                        pacing.release(System.nanoTime());
                         sendIdleNotify(p.window, p.pixmap, p.serial, p.idleFence);
                     }
                 } else {
@@ -150,6 +190,7 @@ public class PresentExtension implements Extension {
                     p.vsyncSkips--;
                     anyRemaining = true;
                 } else if (pendingIdles.remove(p.window.id, p)) {
+                    pacing.release(System.nanoTime());
                     sendIdleNotify(p.window, p.pixmap, p.serial, p.idleFence);
                 }
             } else {
@@ -186,12 +227,14 @@ public class PresentExtension implements Extension {
             wt.nextIdleNs += frameNs;
         }
         long fireTime = wt.nextIdleNs - FIRE_EARLY_NS;
+        if (fireTime <= now) pacing.pastSlot();
 
         android.view.Choreographer ch = tryGetChoreographer(renderer);
         if (ch != null) {
             PendingIdle superseded = pendingIdles.put(window.id,
                     new PendingIdle(window, pixmap, serial, idleFence, fireTime, 0));
             if (superseded != null) {
+                pacing.superseded();
                 if (eagerIdleRelease) {
                     sendIdleNotify(superseded.window, superseded.pixmap,
                             superseded.serial, superseded.idleFence);
@@ -316,6 +359,7 @@ public class PresentExtension implements Extension {
         final VulkanRenderer vr = (xr instanceof VulkanRenderer) ? (VulkanRenderer) xr : null;
         final ASurfaceRenderer asr = (xr instanceof ASurfaceRenderer) ? (ASurfaceRenderer) xr : null;
         final int targetFps = this.frameRateLimit;
+        if (targetFps > 0) pacing.present(System.nanoTime());
 
         long ust = System.nanoTime() / 1000;
         long msc = ust / (targetFps > 0 ? (1_000_000L / targetFps) : (1_000_000L / 60));
