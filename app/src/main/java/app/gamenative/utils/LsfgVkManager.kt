@@ -333,9 +333,21 @@ object LsfgVkManager {
         val flowPct = (flowScale(container) * 100f).toInt()
         val refreshHz = displayRefreshRate(context)
         val ctx = context.applicationContext
+        // custom-thor (2026-11-27): output-paced frame generation. With target 0 every real frame got exactly (multiplier - 1)
+        // generated ones, but the guest's presents arrive unevenly (PresentPacing telemetry: releases a steady 33.3 ms, presents
+        // 20-60 ms apart, 1-20 per 4 s closer than 25 ms), so two close frames meant 4 frames for 2 refreshes: the swapchain ran
+        // dry ("dequeueBuffer timed out" ~20/min) and the screen hitched. With the panel's rate as the target, the native pacer
+        // (lsfg_pacer.cpp) generates only what fits before the next refresh. The game folder's ".ds-fgpace" containing "fixed"
+        // goes back to target 0.
+        val fixedPace = runCatching {
+            java.io.File("/storage/emulated/0/WoW Forever/.ds-fgpace").takeIf { it.isFile }?.readText()?.trim() == "fixed"
+        }.getOrDefault(false)
+        val targetRate = if (fixedPace) 0 else Math.round(refreshHz)
+        Timber.i("custom-thor: frame generation x%d, target %d fps (%s)", multiplier, targetRate,
+            if (fixedPace) ".ds-fgpace fixed" else "paced to the panel")
         runtimeExecutor.execute {
             runCatching {
-                renderer.setFrameGenerationMode(multiplier.coerceAtLeast(2), 0, flowPct)
+                renderer.setFrameGenerationMode(multiplier.coerceAtLeast(2), targetRate, flowPct)
                 renderer.setFrameGenerationRefreshRate(refreshHz)
                 val cachePath = nativeCachePath
                 if (cachePath == null && enabled) {
