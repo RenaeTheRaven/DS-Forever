@@ -213,7 +213,9 @@ class ChatView(c: Context, @Suppress("UNUSED_PARAMETER") onSend: (String) -> Uni
     var cursorOnShow = true
         set(v) { field = v; if (!v) { pad.focus = null; adapter.notifyDataSetChanged(); invalidate() } }
 
-    private val history = ArrayList<Line>()
+    /** issue 622: this login's log only ([ChatSinceLogin]: a logout, a switch or a client restart clears it) */
+    private val book = ChatSinceLogin<Line>()
+    private val history get() = book.lines
     private val shown = ArrayList<Line>()
     private var selected: Line? = null
     /** the checklist's boxes (ChatFilter keys) where something for the player arrived unseen: a whisper or group chat */
@@ -527,9 +529,9 @@ class ChatView(c: Context, @Suppress("UNUSED_PARAMETER") onSend: (String) -> Uni
             val n = chat.optInt("n", -1)
             if (n == legacyN) return
             legacyN = n
-            history.clear()
+            book.clear()
             select(null)
-            for (k in 0 until lines.length()) lines.optJSONObject(k)?.let { history.add(Line(it)) }
+            for (k in 0 until lines.length()) lines.optJSONObject(k)?.let { book.add(0L, Line(it)) }
             lastS = 0L; lastI = 0
         } else {
             for (k in 0 until lines.length()) {
@@ -538,14 +540,13 @@ class ChatView(c: Context, @Suppress("UNUSED_PARAMETER") onSend: (String) -> Uni
                 if (s == lastS && i <= lastI) continue      // the ring again: already have it
                 lastS = s; lastI = i
                 val l = Line(o)
-                history.add(l)
-                fresh.add(l)
+                if (book.add(s, l)) fresh.add(l)           // a session over (before a logout) adds nothing
             }
             if (fresh.isEmpty()) return
         }
 
         while (history.size > KEEP) {
-            val gone = history.removeAt(0)
+            val gone = book.removeAt(0)
             if (gone === selected) select(null)
         }
 
@@ -563,6 +564,27 @@ class ChatView(c: Context, @Suppress("UNUSED_PARAMETER") onSend: (String) -> Uni
         head.invalidate()
         refill()
         showTyped()                             // the header may name what changed (Reply's person, a channel's name)
+    }
+
+    /**
+     * Issue 622: the character now (the host's CharKey, from each padmap; null = named with no key yet). A switch clears the old
+     * character's lines ([ChatSinceLogin.character]); the new login's first lines stay.
+     */
+    fun character(key: String?) { if (book.character(key)) cleared() }
+
+    /** the game's logout ("bye") or a client restart: the chat clears ([ChatSinceLogin.loggedOut]); the app's own reload never calls it */
+    fun loggedOut() { book.loggedOut(); cleared() }
+
+    /** a clear: the selection, the unread dots, Reply's person and the whisper target go with the lines */
+    private fun cleared() {
+        select(null)
+        unread.clear()
+        replyTo = ""
+        whisperName = ""
+        if (kinds().none { it.key == type }) { type = "SAY"; stream.setType(type) }      // Reply / the whisper went with them
+        head.invalidate()
+        refill()
+        showTyped()
     }
 
     private fun refill() {

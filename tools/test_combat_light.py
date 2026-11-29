@@ -4,11 +4,12 @@ Core.lua (core2) in Lua 5.1 (lupa) under the shared stubbed game (wowstub.GAME),
   - sink2: the throttle's interval 0.2 s out of a fight, 0.3 s in one (InCombatLockdown); measured: the flushes a second of a stream of
     pushes every 0.1 s (the position ticker while walking), out of a fight and in one
   - sink2: WC.push makes no closure per call (the end-of-frame callback is the same function every time)
-  - core2: the 15 s heartbeat out of a fight = the full snapshot (in stages: WC.heartbeatStaged); in a fight = one tiny {"type":"beat"} and NO snapshot;
+  - core2: the 15 s heartbeat out of a fight = the full snapshot (as before); in a fight = one tiny {"type":"beat"} and NO snapshot;
     the snapshot owed goes out at PLAYER_REGEN_ENABLED, once; a fight's end with nothing owed = the usual (deduped) snapshot
-  - the staged heartbeat: one collect per frame (bar, equipment, player + map, bags, then the emit), the same "full" document
-    WC.snapshot("heartbeat") sends, and a second heartbeat while one is under way is dropped; a snapshot that emits mid-chain makes the
-    last stage skip its (older) emit; a fight that starts mid-chain stops it and owes the heartbeat
+  - core3 (PR 615, based on a pull request by RenaeTheRaven): the heartbeat in stages (WC.heartbeatStaged), one collect per frame (bar,
+    equipment, player + map, bags, then the emit), the same "full" document, a second heartbeat while one runs dropped; and our two
+    fixes: a full snapshot sent mid-chain makes the last stage send nothing (no older bar after the newer one, lastBar kept), and a
+    fight that starts mid-chain stops it at the next stage (heartOwed set, nothing more collected)
   - nothing of the game written (wowstub's spies)
 Run: python -B tools/test_combat_light.py
 """
@@ -53,7 +54,7 @@ WowCompanion.heartbeatStaged = function() SNAPS2[#SNAPS2 + 1] = "heartbeat" end
 sink = open(os.path.join(ADDON, 'Sink.lua'), encoding='utf-8').read()
 core = open(os.path.join(ADDON, 'Core.lua'), encoding='utf-8').read()
 check('WC.SINKV = "sink2"' in sink, 'Sink.lua carries sink2')
-check('local COREV = "core2"' in core, 'Core.lua carries core2')
+check('local COREV = "core3"' in core, 'Core.lua carries core3 (the heartbeat in stages)')
 
 W = L.eval('WowCompanion')
 L.execute('COMBAT = false')
@@ -136,7 +137,7 @@ hb.fn(); L.execute('runTimers(NOW + 1)')
 hb.fn(); L.execute('runTimers(NOW + 1)')
 d = docs_since(n0)
 check(int(L.eval('#SNAPS2')) == 0, 'in a fight: no full snapshot built', list(L.eval('SNAPS2').values()))
-check(d == [{'type': 'beat', 'v': 'core2'}, {'type': 'beat', 'v': 'core2'}], 'in a fight: one tiny beat a heartbeat (the app\'s live clock)', d)
+check(d == [{'type': 'beat', 'v': 'core3'}, {'type': 'beat', 'v': 'core3'}], 'in a fight: one tiny beat a heartbeat (the app\'s live clock)', d)
 check(pad_bursts(n0) >= 1, 'the beat is flushed (it reaches the app)', pad_bursts(n0))
 
 L.execute('COMBAT = false; fire("PLAYER_REGEN_ENABLED")')
@@ -144,11 +145,12 @@ check(list(L.eval('SNAPS2').values()) == ['heartbeat'], 'the fight ends: the owe
 L.execute('SNAPS2 = {}; fire("PLAYER_REGEN_ENABLED")')
 check(list(L.eval('SNAPS2').values()) == ['PLAYER_REGEN_ENABLED'], 'a fight end with nothing owed: the usual snapshot (deduped there)', list(L.eval('SNAPS2').values()))
 
-# ------------------------------------------------------------------ the staged heartbeat: one stage per frame
+# ------------------------------------------------------------------ core3: the staged heartbeat, one stage per frame
 L.execute(r'''
 WC = WowCompanion
 ORDER = {}
-WC.collectActionBar = function() ORDER[#ORDER + 1] = "bar"; return { { slot = 1 } } end
+BARN = 1
+WC.collectActionBar = function() ORDER[#ORDER + 1] = "bar"; return { { slot = BARN } } end
 WC.collectEquipped = function() ORDER[#ORDER + 1] = "equipped"; return { head = 1 } end
 WC.collectPlayer = function() ORDER[#ORDER + 1] = "player"; return { hp = 1 } end
 WC.collectMapSafe = function() ORDER[#ORDER + 1] = "map"; return { ok = true } end
@@ -164,7 +166,7 @@ function oneFrame()
 end
 function orderText() local t = {} for i, v in ipairs(ORDER) do t[i] = v end return table.concat(t, ",") end
 ''')
-L.execute('runTimers(NOW + 60); TIMERS = {}; REAL_HB()')
+L.execute('COMBAT = false; runTimers(NOW + 60); TIMERS = {}; REAL_HB()')
 check(L.eval('orderText()') == '', 'staged: nothing collected in the frame the heartbeat fires', L.eval('orderText()'))
 L.execute('REAL_HB()')
 frames = []
@@ -179,20 +181,32 @@ check(int(L.eval('#EMITS')) == 1 and L.eval('EMITS[1].type') == 'full' and L.eva
 L.execute('oneFrame(); ORDER = {}; REAL_HB(); for i = 1, 5 do oneFrame() end')
 check(L.eval('orderText()') == 'bar,equipped,player,map,bags' and int(L.eval('#EMITS')) == 2, 'staged: the next heartbeat runs again once done',
       L.eval('orderText()'))
-# a snapshot that emits between stage 1 and stage 5: the heartbeat must not send its older bar after it
-L.execute('EMITS = {}; ORDER = {}; REAL_HB(); oneFrame(); oneFrame()')
-check(bool(L.eval('REAL_SNAP("manual")')), 'mid-chain: a real snapshot emits', None)
+
+# fix (a): an event's snapshot mid-chain (a newer bar): the last stage sends nothing, and the dedup key stays the NEWER bar
+L.execute('EMITS = {}; ORDER = {}; BARN = 1; REAL_HB(); oneFrame(); oneFrame()')     # stage 1 collected the OLD bar (slot 1)
+L.execute('BARN = 2; REAL_SNAP("ACTIONBAR_SLOT_CHANGED")')                          # the newer bar goes out now
+check(int(L.eval('#EMITS')) == 1 and L.eval('EMITS[1].reason') == 'ACTIONBAR_SLOT_CHANGED' and L.eval('EMITS[1].actionbar[1].slot') == 2,
+      'race: the event snapshot mid-chain sends the newer bar', int(L.eval('#EMITS')))
 L.execute('for i = 1, 4 do oneFrame() end')
-check(int(L.eval('#EMITS')) == 1 and L.eval('EMITS[1].reason') == 'manual',
-      'mid-chain: stage 5 skips its emit after a newer snapshot (only the snapshot\'s document went out)',
-      [L.eval('EMITS[%d].reason' % i) for i in range(1, int(L.eval('#EMITS')) + 1)])
-# a fight that starts mid-chain: the chain stops, the heartbeat is owed, and the next one runs after the fight
-L.execute('EMITS = {}; ORDER = {}; WC.heartOwed = false; REAL_HB(); oneFrame(); oneFrame(); COMBAT = true; for i = 1, 4 do oneFrame() end')
-check(int(L.eval('#EMITS')) == 0 and L.eval('orderText()') == 'bar,equipped' and L.eval('WC.heartOwed') is True,
-      'mid-chain fight: no more collects, no emit, the heartbeat owed', (L.eval('orderText()'), int(L.eval('#EMITS'))))
-L.execute('COMBAT = false; ORDER = {}; REAL_HB(); for i = 1, 5 do oneFrame() end')
-check(int(L.eval('#EMITS')) == 1 and L.eval('EMITS[1].reason') == 'heartbeat', 'after the fight: a heartbeat runs again (not stuck busy)',
+check(int(L.eval('#EMITS')) == 1, 'race: the chain\'s last stage sends NOTHING after it (no older bar after the newer one)', int(L.eval('#EMITS')))
+check(L.eval('REAL_SNAP("ACTIONBAR_SLOT_CHANGED")') is False and int(L.eval('#EMITS')) == 1,
+      'race: lastBar is still the newer bar (the same bar again is deduped, not resent)', int(L.eval('#EMITS')))
+L.execute('BARN = 1; REAL_HB(); for i = 1, 5 do oneFrame() end')
+check(int(L.eval('#EMITS')) == 2 and L.eval('EMITS[2].reason') == 'heartbeat', 'race: the next heartbeat with nothing in between sends as usual',
       int(L.eval('#EMITS')))
+
+# fix (b): a fight that starts mid-chain stops it at the next stage; the heartbeat is owed and goes out at the fight's end
+L.execute('EMITS = {}; ORDER = {}; WC.heartOwed = false; COMBAT = false; REAL_HB(); oneFrame(); oneFrame()')
+L.execute('COMBAT = true; for i = 1, 5 do oneFrame() end')
+check(L.eval('orderText()') == 'bar,equipped' and int(L.eval('#EMITS')) == 0,
+      'combat mid-chain: nothing more collected and nothing sent once the fight began', L.eval('orderText()'))
+check(L.eval('WC.heartOwed') is True, 'combat mid-chain: the heartbeat is owed (core2: it goes out at PLAYER_REGEN_ENABLED)')
+L.execute('SNAPS2 = {}; COMBAT = false; fire("PLAYER_REGEN_ENABLED")')
+check(list(L.eval('SNAPS2').values()) == ['heartbeat'] and L.eval('WC.heartOwed') is False, 'combat mid-chain: the fight ends, the owed heartbeat starts',
+      list(L.eval('SNAPS2').values()))
+L.execute('runTimers(NOW + 1); ORDER = {}; REAL_HB(); for i = 1, 5 do oneFrame() end')
+check(L.eval('orderText()') == 'bar,equipped,player,map,bags' and int(L.eval('#EMITS')) == 1, 'combat mid-chain: a stopped chain frees the next one',
+      L.eval('orderText()'))
 L.execute('WC.emit = REAL_EMIT')
 
 spy = [L.eval('SPY[%d]' % i) for i in range(1, int(L.eval('#SPY')) + 1)]
