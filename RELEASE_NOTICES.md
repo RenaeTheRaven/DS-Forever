@@ -6,7 +6,8 @@ Application fork: GPL-3.0; LICENSE retained. Ancestry: WoW Forever for Android,
 GameNative, Pluvia and Winlator contributors; inherited THIRD_PARTY_NOTICES kept.
 No old private repository history is part of this source snapshot.
 Contributed changes ported in: PR 615 by RenaeTheRaven (frame limit with native frame generation, 30 fps choice,
-ResampleQuality, staged heartbeat, fixed X surface, render size); see THIRD_PARTY_NOTICES.
+ResampleQuality, staged heartbeat, fixed X surface, render size); PR 628 by divinesitcom (newer third-party add-on
+pins and the checks before an add-on goes in); see THIRD_PARTY_NOTICES.
 
 ## Four Pinned Runtime Archives
 
@@ -94,6 +95,42 @@ what ships.
 - libsteambootstrap and steamhost/eahost/rgschost archives must not be described
   as shipped unless the exact APK inventory finds them. Inherited sections are
   preserved as historical attribution, not substituted for that inventory.
+
+## Third-Party Add-ons Downloaded At Setup (Never In The APK)
+
+Settings > Add-ons downloads these from their own publishers' releases only when the player installs them
+(Polestar: the quest-guide prompt), each checked for its pinned size and SHA-256 before it goes in. None is
+inside the APK or redistributed by DS Forever; each package's own licence and notice files go into the game's
+AddOns with it. Pins as of 2026-11-29 (sizes and digests are GitHub's own, read from the GitHub API; the
+Polestar, Spoken and Manners pins were brought up to date by PR 628 by divinesitcom):
+
+| Add-on | Version (tag) | Asset | Bytes | SHA-256 | Source | Licence |
+|---|---|---|---|---|---|---|
+| Polestar | v0.4.3.1 | Polestar-0.4.3.1.zip | 95,176,554 | 03931b56f86c6c31325ab7f4fa19b8ae482fdef6185c010b4341190dbe3863e1 | github.com/fitzforge/polestar releases | GPL-3.0 (Polestar_Nav GPL-3.0-or-later), with its section 7 exceptions |
+| Spoken | spoken/v3.13.2 | Spoken-3.13.2.zip | 72,638,495 | d3861be4c71648ed48de56e1bb62e127a3f140f4f7b275fa76c3182e398c4808 | github.com/rusty-key/spoken-wow releases | MIT (Rusty Key) |
+| Spoken Quests | quests-audio/v2.5.0 | SpokenQuestsAudioAll-2.5.0.zip | 1,479,966,451 | bbe702b71f00f8c3586b6fd1c7d74ba67581449513b558627dfdc9787b0eb790 | github.com/rusty-key/spoken-wow releases | MIT (Rusty Key) |
+| Spoken Places (was Zones) | places-audio/v2.1.0 | SpokenPlacesAudio-2.1.0.zip | 456,216,109 | dc61d74619f40d7f91fa2ab8e547046a43dadac82d6095e07dd82ea335196e4b | github.com/rusty-key/spoken-wow releases | MIT (Rusty Key) |
+| Spoken Readables (was Books) | readables-audio/v2.3.0 | SpokenReadablesAudio-2.3.0.zip | 475,448,118 | 7ef8d681a54b8b36c3096763795d45ec85f086df1135a70668f9fe7695bebbfa | github.com/rusty-key/spoken-wow releases | MIT (Rusty Key) |
+| Spoken Bosses (new, opt-in) | bosses-audio/v1.0.0 | SpokenBossesAudio-1.0.0.zip | 157,070,901 | 9d023d923bbf7894d0f92fec025ff99bbfb64cba42b86d1659874f422e1e71d6 | github.com/rusty-key/spoken-wow releases | MIT (Rusty Key) |
+| Manners | v1.12.6 | Manners-v1.12.6.zip | 16,270,902 | 4b5e2845dbf53946b6092caf7461cd896fac192c0dd8e36b685d8300634bdaf6 | github.com/fpsacha/Manners releases (was CurseForge's CDN) | MIT (Sacha); bundled Ace3, LibStub, LibDataBroker, LibDBIcon, LibRangeCheck, LibSharedMedia (LGPL-2.1), listed in its THIRD-PARTY-NOTICES.md |
+| Forever Loot Sparkles (new, optional, off) | v2.1.0 | ForeverLootSparkles-v2.1.0-forever.zip | 27,113 | 84feef6c7096fce387880bad14c3ba8ede5b8882e4d90de076bd2287629d06af | github.com/svengabr/ForeverLootSparkles releases | GPL-3.0-or-later (Sven, "conoar" on CurseForge; LICENSE is the GPL-3.0 text) |
+| QuestTrail (unchanged) | 3.2.1 | QuestTrail-3.2.1.zip | 7,656,314 | 3e1c72b7a159d2d895d8bee46c059d49c02fe0d54e3098b4abe5342fd98ad8b2 | CurseForge file CDN, file 9234965 | MIT (Krom) |
+
+Forever Loot Sparkles (added 2026-11-30; CurseForge project 1729017, its .toc's X-Curse-Project-ID; the repo's README
+names the author's CurseForge account, conoar): off until the player presses Install. It sets the game's CVar
+outlineModeShowLootEffectWhenDisabled to 1 at login and after a graphics preset change; the game keeps that setting
+after the add-on is removed (its card says how to switch it back). DS Forever writes no CVar for it. The pin is 2.0 or
+newer on purpose: 1.2.0 - 1.3.1 changed the soft-target / interact-key settings (self-cast and interact key issues);
+2.0.0 removed that. The SHA-256 is GitHub's digest and was recomputed from one download of the pinned zip.
+
+Manners' GitHub v1.11.0 asset digest equals the old CurseForge pin's (20dc080b...), so the source move keeps the
+same publisher.
+
+Newer releases (2026-11-29): the app reads GitHub's release metadata for the installed Polestar, Spoken,
+Manners and Forever Loot Sparkles packages (at most every 6 hours, metadata only) and shows "A newer version is out" in Settings > Add-ons.
+A newer version is downloaded only when the player presses Update, is checked for GitHub's size and digest and
+the same install checks, is marked as not tested by DS Forever, and can be undone ("Go back" to the pinned,
+tested version). DS Forever Desktop always takes the pins above.
 
 ## Artwork And Publication Boundary
 

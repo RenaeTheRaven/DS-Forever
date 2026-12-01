@@ -34,8 +34,10 @@ object DocMemory {
         "radialstick", "gamewheel", "pauseack", "gamemenu", "gmack", "radialpinack", "guestack", "questack", "auraack", "cappad",
         "barcmd", "interactack", "dialogack", "dialogpad", "padrx", "atkgo", "poi", "qg", "hello", "socialack", "socialpad",
         "gfcat", "gfack", "gfpad", "spellsctl", "spellsack", "profack", "profmade", "profpad", "calack", "macack", "macpad", "calpad",
-        "talentsctl", "talentsack", "castcd", "castbarack", "facecd", "facewatch", "facecast", "holdmap", "holdcast", "holdcd",
+        "talentsctl", "talentsack", "castcd", "castbarack", "facecd", "trigcd", "facewatch", "facecast", "holdmap", "holdcast", "holdcd",
         "faceswap", "smartyack", "padack", "svkeep", "dsfreset", "padclean", "padtabctl",
+        "mirror",                                                     // hub81: current only (the add-on resyncs a running timer every 5 s)
+        "castev",                                                     // ActionBar cb18: a cast event (the host flashes it only while current)
     )
 
     fun keeps(type: String): Boolean = type in KEEP

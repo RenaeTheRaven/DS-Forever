@@ -31,7 +31,10 @@ import kotlin.math.abs
  *    Polestar and QoL switches - the design's section 5; Spoken's modules and stop rules). A line that cannot act now is not drawn (C10).
  *  - The labels are fitted one by one from Top's 25 px, as Top's band does (one short word per option, so none shrinks in English).
  *  - The status line says only state the value word does not (Restarting..., No Wi-Fi, No space), never what a setting does. No
- *    by-line (design section 5).
+ *    by-line (design section 5). NEWER VERSIONS (the user, 2026-11-29: "new version notices that can be updated from the apps addons"):
+ *    the status line carries ThirdPartyAddons.updateLine ("A newer version is out: Polestar 0.4.4 (you have 0.4.3.1)", "Polestar 0.4.4
+ *    is not tested by DS Forever", ...), and the band two lines of its own: "Not tested / by DS Forever" with Update (its size) while a
+ *    notice stands, "Tested version" with Go back once an Update was pressed. The Version under the label is the one in the game.
  *
  * The writes are the old rows' own (ThirdPartyAddons.setCore / setModule / setOption / retry, PolestarGuide.set, PolestarQol.set, the
  * host's Restart and add-on settings): only where and how they are drawn changed. Voice models and Imported keep their compact rows
@@ -97,7 +100,7 @@ object AddonCards {
     /** Polestar's QoL switches (per character: PolestarQol), in the old rows' order */
     val PQ = listOf(PolestarQol.QUEST to "Auto quest", PolestarQol.VENDOR to "Auto vendor", PolestarQol.REPAIR to "Auto repair")
 
-    /** something of [a] is downloaded and waits for the game to start again */
+    /** something of [a] is downloaded and waits for the game to start again (a pressed Update, a way back too) */
     fun waitsForStart(a: ThirdPartyAddons.Addon): Boolean =
         a.pkgs().any { (k, _) -> ThirdPartyAddons.status(a, k).kind == ThirdPartyAddons.Kind.DOWNLOADED } ||
             ThirdPartyAddons.status(a, "core").kind == ThirdPartyAddons.Kind.REMOVING
@@ -122,7 +125,7 @@ object AddonCards {
         if (a.base) {
             // the quest guide's own On / Off (PolestarGuide; none lit while not asked yet); its download's % under the label
             val g = Settings.polestarGuide
-            out += Line("core", "Quest guide", if (pct >= 0) "$pct%" else a.version, listOf("On", "Off"),
+            out += Line("core", "Quest guide", if (pct >= 0) "$pct%" else ThirdPartyAddons.versionNow(a), listOf("On", "Off"),
                 when (g) { PolestarGuide.ON -> 0; PolestarGuide.OFF -> 1; else -> -1 })
             if (failed) out += Line("retry", "", null, listOf("Try again"), action = true)
         } else {
@@ -134,8 +137,16 @@ object AddonCards {
                 wanted -> "Cancel"                                                  // waiting / downloaded
                 else -> "Install"
             }
-            out += if (act != null) Line("core", "Version", a.version, listOf(act), action = true, armed = armedOut && installed && wanted)
-                   else Line("core", "Version", a.version, listOf(""), bar = pct)
+            val ver = ThirdPartyAddons.versionNow(a)
+            out += if (act != null) Line("core", "Version", ver, listOf(act), action = true, armed = armedOut && installed && wanted)
+                   else Line("core", "Version", ver, listOf(""), bar = pct)
+        }
+        // newer versions (2026-11-29): the player's Update (marked not tested by DS Forever; only on the press does anything download),
+        // and once pressed, the way back to the version DS Forever tested
+        if (installed && wanted) {
+            if (ThirdPartyAddons.notices(a).isNotEmpty())
+                out += Line("update", "Not tested", "by DS Forever", listOf("Update (${ThirdPartyAddons.size(ThirdPartyAddons.updateMb(a))})"), action = true)
+            if (ThirdPartyAddons.updateTaken(a)) out += Line("goback", "Tested version", a.version, listOf("Go back"), action = true)
         }
         if (env.gameRunning && !env.restarting && waitsForStart(a)) out += Line("restart", "", null, listOf("Restart game"), action = true)
         if (!installed || !wanted) return out
@@ -164,6 +175,19 @@ object AddonCards {
         return out
     }
 
+    /** [s] broken into lines no wider than [maxW] by [measure], at spaces (a word wider than a line stands alone, never cut): an
+     *  add-on's note is shown in full (Forever Loot Sparkles: the game setting it leaves on, and the console line that switches it back) */
+    fun wrap(s: String, maxW: Float, measure: (String) -> Float): List<String> {
+        val out = ArrayList<String>()
+        var cur = ""
+        for (w in s.split(' ').filter { it.isNotEmpty() }) {
+            val next = if (cur.isEmpty()) w else "$cur $w"
+            if (cur.isNotEmpty() && measure(next) > maxW) { out += cur; cur = w } else cur = next
+        }
+        if (cur.isNotEmpty()) out += cur
+        return out
+    }
+
     /** the band's one status line: state the card's value word does not already say, in two words at most (the terse rule, design
      *  0.2: "used only for state, never for explanations"): Restarting..., No Wi-Fi, No space; otherwise empty (a download's % is the
      *  card's value, its bar the first line's action place) */
@@ -172,7 +196,7 @@ object AddonCards {
         return when (ThirdPartyAddons.status(a, "core").kind) {
             ThirdPartyAddons.Kind.WAITING_WIFI -> tr("No Wi-Fi")
             ThirdPartyAddons.Kind.NO_SPACE -> tr("No space")
-            else -> ""
+            else -> ThirdPartyAddons.updateLine(a)?.let(tr) ?: ""
         }
     }
 }
@@ -219,7 +243,7 @@ class AddonTiles(context: Context, private val host: SettingsView) : View(contex
 
     /** the cards' layout at [w]: the slots, the grid, the open band and its lines */
     private class Layout(val slots: List<ThirdPartyAddons.Addon>, val grid: GameUiTiles.Grid, val band: GameUiTiles.Band?,
-                         val lines: List<AddonCards.Line>, val buttons: List<List<RectF>>)
+                         val lines: List<AddonCards.Line>, val buttons: List<List<RectF>>, val note: List<String> = emptyList())
 
     private fun layout(w: Float): Layout {
         val ids = slots()
@@ -227,9 +251,15 @@ class AddonTiles(context: Context, private val host: SettingsView) : View(contex
         val lines = if (open >= 0) AddonCards.lines(ids[open], env()) else emptyList()
         val gl = lines.map { GameUiTiles.Line(it.key, it.words.size, it.label != null) }
         val bw = w - 2f * GameUiTiles.MARGIN
-        val bandH = if (open >= 0) GameUiTiles.band(GameUiTiles.MARGIN, 0f, bw, gl).height else 0f
+        // the open add-on's note (Forever Loot Sparkles), in full: wrapped to the band's width at the status line's size
+        val note = ids.getOrNull(open)?.note?.let { n ->
+            fonts(); pSub.textSize = NOTE_SIZE
+            AddonCards.wrap(Tr.t(n), bw - 2f * GameUiTiles.BAND_PAD - 8f) { pSub.measureText(it) }
+        } ?: emptyList()
+        val noteH = if (note.isEmpty()) 0f else note.size * NOTE_LH + 8f
+        val bandH = if (open >= 0) GameUiTiles.band(GameUiTiles.MARGIN, 0f, bw, gl, noteH).height else 0f
         val grid = GameUiTiles.grid(ids.size, w, open, bandH)
-        val band = grid.band?.let { GameUiTiles.band(it.l, it.t, it.w, gl) }
+        val band = grid.band?.let { GameUiTiles.band(it.l, it.t, it.w, gl, noteH) }
         // an action's ONE button keeps the red button's own proportions (a 600 px plate reads as a bar, not a button)
         val buttons = band?.lines?.mapIndexed { i, lb ->
             lb.buttons.map { b ->
@@ -239,7 +269,7 @@ class AddonTiles(context: Context, private val host: SettingsView) : View(contex
                 r
             }
         } ?: emptyList()
-        return Layout(ids, grid, band, lines, buttons)
+        return Layout(ids, grid, band, lines, buttons, note)
     }
 
     private fun GameUiTiles.Box.rect() = RectF(l, t, r, b)
@@ -264,6 +294,11 @@ class AddonTiles(context: Context, private val host: SettingsView) : View(contex
 
     /** the cards there are (Spoken and Manners always) */
     fun hasContent(): Boolean = slots().isNotEmpty()
+
+    /** the open band's note as drawn, line by line (the tests); empty = none */
+    fun noteLines(): List<String> = layout(width.toFloat()).note
+    /** the open band's note box (the tests), null = none */
+    fun noteBox(): RectF? = layout(width.toFloat()).band?.note?.rect()
 
     /** the add-on ids drawn now, in order (the room's tests) */
     fun cardIds(): List<String> = slots().map { it.id }
@@ -326,6 +361,8 @@ class AddonTiles(context: Context, private val host: SettingsView) : View(contex
             line.key == "restart" -> { restartAt = now; host.onRestart(); postDelayed({ refresh() }, RESTART_MS + 50) }
             line.key == "settings" -> host.onAddonSettings(a)
             line.key == "retry" -> ThirdPartyAddons.retry(a)                                         // its Try again (#135)
+            line.key == "update" -> ThirdPartyAddons.takeUpdate(a)                                   // the ONLY way a newer version downloads
+            line.key == "goback" -> ThirdPartyAddons.goBack(a)                                       // "Go back to the tested version"
             line.key == "qt" -> PolestarGuide.set(Settings.QUEST_TRACKING.getOrNull(k) == "polestar")   // Vanilla / Polestar
             line.key.startsWith("pq.") -> PolestarQol.set(GameUi.character, line.key.removePrefix("pq.").toInt(), on)
             line.key.startsWith("m.") -> a.modules.firstOrNull { it.id == line.key.removePrefix("m.") }?.let { ThirdPartyAddons.setModule(a, it, on) }
@@ -449,6 +486,11 @@ class AddonTiles(context: Context, private val host: SettingsView) : View(contex
         pSub.color = Theme.textDim
         val words = AddonCards.status(a, env()) { Tr.t(it) }
         if (words.isNotEmpty()) c.drawText(fitText(pSub, words, st.w - 8f, 22f, 18f), st.l + 4f, st.cy + 8f, pSub)
+        band.note?.let { nb ->
+            pSub.textSize = NOTE_SIZE; pSub.color = Theme.text
+            for ((i, t) in l.note.withIndex()) c.drawText(t, nb.l + 4f, nb.t + (i + 1) * NOTE_LH - 6f, pSub)
+            pSub.color = Theme.textDim
+        }
         pSub.textSize = 22f
     }
 
@@ -490,6 +532,9 @@ class AddonTiles(context: Context, private val host: SettingsView) : View(contex
         const val NAME_MIN = 18f
         /** a band label shrinks no further than this (Top's) */
         const val LABEL_MIN = 18f
+        /** an add-on's note: the status line's size, its line height */
+        const val NOTE_SIZE = 22f
+        const val NOTE_LH = 30f
         /** an action's one button at most this wide */
         const val ACTION_W = 320f
         /** Uninstall's two-tap window (Reload's) */

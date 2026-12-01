@@ -529,6 +529,36 @@ where noted:
   PR's 1280x720 container screen mechanism; from PR by RenaeTheRaven.
 The PR's DXVK 3.1.1 and rebuilt test driver are not included.
 
+## Add-on pins and install checks (PR 628 by divinesitcom)
+
+Ported from DS Forever PR 628 ("Add-ons kept up to date from GitHub") by divinesitcom on 2026-11-29, GPL-3.0, with
+our own changes where noted:
+- `ThirdPartyAddons.kt`: the newer pins (Polestar 0.4.3.1, Spoken 3.13.2 and its Quests / Places / Readables /
+  Bosses packs, Manners 1.12.6 from its own GitHub releases); from PR by divinesitcom.
+- `ThirdPartyAddons.kt`: the checks before an add-on goes in (only the add-on's own folders, made for WoW Forever,
+  every name DS Forever's add-ons call in it still there), an older version's leftover folders to the backup,
+  Spoken's renamed packs carrying the player's choice over, the larger unpack limit, the post-move check; from PR
+  by divinesitcom (the post-move check made durable by us: synced files, a content read-back).
+- `DependencyAddons.kt`: the QuestieDB contract hold; from PR by divinesitcom.
+- The Android regex brace test (`ThirdPartyAddonsTest`); from PR by divinesitcom.
+- Desktop `PcAddons.cs`: Manners from its GitHub releases; from PR by divinesitcom.
+The PR's automatic following of newer releases and its What's Training card are not included.
+
+## Forever Loot Sparkles (optional add-on, 2026-11-30)
+
+Forever Loot Sparkles v2.1.0 (github.com/svengabr/ForeverLootSparkles; by Sven, "conoar" on CurseForge, project
+1729017; GPL-3.0-or-later) is offered in Settings > Add-ons, off until the player presses Install. It is not part of
+DS Forever and is not in the APK: the app downloads ForeverLootSparkles-v2.1.0-forever.zip (27,113 bytes, SHA-256
+84feef6c7096fce387880bad14c3ba8ede5b8882e4d90de076bd2287629d06af) from the project's own release, and its LICENSE
+goes into the game's AddOns with it. DS Forever Desktop takes the same pin on the PC.
+
+The add-ons themselves (Polestar: GPL-3.0, fitzforge; Spoken: MIT, Rusty Key; Manners: MIT, Sacha, with the
+libraries its THIRD-PARTY-NOTICES.md lists, LibSharedMedia under LGPL-2.1; QuestTrail: MIT, Krom; Forever Loot
+Sparkles: GPL-3.0-or-later, Sven) are not part of
+DS Forever and are not in the APK: the app downloads each from its publisher's own release when the player
+installs it, and its licence files go into the game's AddOns with it. Versions, sources and SHA-256 values are
+listed in RELEASE_NOTICES.md.
+
 ## Samsung Performance SDK
 
 This project bundles `app/src/main/lib/perfsdk-v1.0.0.jar`, the Samsung Performance SDK

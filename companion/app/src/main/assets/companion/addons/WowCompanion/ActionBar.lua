@@ -2,6 +2,35 @@
 -- nbar1 (issue #195 "Adaptative layout for action bars port to main screen", the user 2026-11-12: a "Nintendo" choice next to On / Off /
 -- Dynamic for the top screen's action bar, DS Forever's Nintendo-layout bar REPLACING the stock one in the same spot, the live layer
 -- only, cooldown + charge sweeps by the duration-object route with a dim fallback): WC.nbar / WC.nbarSet, at "THE NINTENDO BAR" below.
+-- nbar36 THE 1546 MERGE OF fix/issue-636's nbar35 AND fix/castbar-feedback's cb18 (both changed this file): one tag above both;
+-- nbar35's Stance Bar trigger layer (NB.resolve, trigcd's places) and cb18's tap-to-cast feedback (castcd, castev, hudS.fs) kept
+-- as each branch had them - they share no function. Nothing else changed.
+-- nbar35 THE STANCE BAR'S LAYER IN A FORM (issue 636, a Druid on 1.0.43: "ZR+X and ZR+Up: show the Caster spells, or nothing"): in a
+-- fight in a form, a trigger layer the game's Stance Bar lies over (GamepadStanceBarOverride: the live layer's override "stance") shows
+-- the form's own entry for the place, else the form bar's own slot - never the caster's In-combat entry there, which the router does
+-- not cast on a form bar's slot (PadMap m204); trigcd resolves the same places, so that button's cooldown is the form bar slot's.
+-- Nothing else changed.
+-- nbar34 / cb17 / tcd1 COOLDOWNS ON THE TRIGGER LAYERS AND THE TAP-TO-CAST BAR (GitHub issues 602 and 630; the user: build it): the
+-- ZL / ZR / ZL+ZR places' running cooldowns and GCD in a fight as their own document `trigcd` (facecd's shape; at "tcd1 THE TRIGGER
+-- LAYERS' COOLDOWNS"), the top bar's trigger buttons on that estimate when the duration object is missing or refused (a pet action
+-- on its spell's duration object, an action slot falling back to its spell's), and `castcd` for every tap-to-cast kind that casts a
+-- spell - a macro (the spell it casts now), a mount (its summon spell), a pet's spell (the pet bar's plain read, its own cast) - at
+-- "cb17". Read-only reads; no attribute, binding, macro or CVar; no cooldown seconds in any secure row's key.
+-- cb18 THE TAP-TO-CAST BAR'S CAST FEEDBACK (the 1545 hunter: "After using rapid fire from my in combat tap to cast it did not show the
+-- cooldown, and it was not even obvious that the spell had been cast. For others there's no like low mana indicator or casting
+-- indicator"): castcd's length for a spell never cast out of a fight from its tooltip (read out of a fight, prefetched; trigcd's rules),
+-- a cast's override id matched, the document `castev` (the slots' start / ok / fail / cut / stop and the slots being cast now) and the
+-- bar's spells in hudS.fs (their usable / power / range by spell id). At "cb18" in THE TAP-TO-CAST BAR. Read only, nothing written.
+-- nbar33 THE USER'S PICKS ON nbar32 (2026-11-28): (1) "match the bottom" - the same button held again while its takeover has the face:
+-- the badge comes back to its corner (its size, alpha 1, brown) with its filling ring (b.hpeel; the face stays), and at the fill it
+-- runs the morph into the face again (b.hbm: the badge's own clock, the face untouched); (2) the ring FADES OUT quickly as it grows -
+-- gone by NB.HOLD_RING_FADE (0.4) of the badge's morph, the gold casting ring takes over.
+-- nbar32 THE CHARGE RING IS THE HOLD'S (fix/charge-ring, 2026-11-28; the user on test 1540: "So for some reason with the new hold to
+-- cast animation we removed the charge up circle?"): nbar31 had tied the ring (hb.ring) to the morph - scaled with the badge and its
+-- alpha (1 - the face's) x (1 - smooth(m / 0.7)), gone by 0.7 of the morph, so the full ring vanished as the fill started it. Now
+-- NB.ringPlace: while a press FILLS it stays round the badge's corner at its own size, alpha 1 (int/1539's look, whatever the morph);
+-- from the fill (charged) it rides the growing badge in full and hands its gold to the checked face's ring as that fades in (1 - the
+-- face's alpha); home: hidden, alpha 1, its own size. Only our plain frame's points / scale / alpha.
 -- nbar31 THE HOLD MORPH (feat/hold-morph, 2026-11-27; the user: "I want there to be a slick transition on a button hold, I want the
 -- button hold to transition that small circle into the big one and then back after the cast is complete or canceled"): when a hold's
 -- takeover starts (the fill, or the release) the small hold badge GROWS and MOVES from its corner into the big face (NB.HOLD_MORPH_IN
@@ -1119,7 +1148,7 @@ end
 -- party set is never armed and a party-layer edit is refused "cb-phidden"; the party slots are KEPT (the D5 rule). The document says
 -- `p` (the party slots, their cells 17-24 while built), `ps` = 1 while Bar in Party mode is on, `pl` = 1 (this add-on has the layer).
 do
-local CBV = "cb16"     -- cb16 NO PARTIAL CHARACTER KEY (the 11-20 hunter, test build 1513: an empty GetRealmName() put castBar / castBarFight / castBarParty under "Name-?"): cbWho() is Safety k6's WC.charKey(), nil until the realm is known; cb15 THE PARTY MODE LAYER (header: castBarParty, 25 cells, the secure Party > In combat > own swap, unit = Party mode's pick, `p` / `ps` / `pl`); cb14 THE IN-COMBAT LAYER (header: castBarFight, 17 cells, the secure [combat] swap, `f` / `show`); cb13 A PLAYER'S MACRO (#553): { k = "macro", n } by name, its own text as our cell's macrotext (Book b69 puts it, WC.castBarMacro); cb12 PET RECALL ONLY (header: cb11's Smart pet casts removed, cb10's cells again); cb10 PET SPELLS (#234, the user: "build it"): a pet's spell on the bar (the Bind box's Cast bar tab, the Controller room's chooser) is cast by its NAME (CastSpellByName, the game's own /cast; WC.spellsPetName from Spells s10), never CastSpellByID
+local CBV = "cb18"     -- cb18 THE CAST FEEDBACK (the 1545 hunter: Rapid Fire showed no cooldown, no sign of a cast, no low mana): the tooltip's length (CB.tip, out of a fight, prefetched) in castcd's estimate as trigcd's; `castev` (start / ok / fail / cut / stop, the slots cast now); the bar's spells in hudS.fs (WC.castBarStateSpells); a macro slot's `ms`; cb17 EVERY KIND'S COOLDOWN (issues 602 / 630): castcd for a macro's spell, a mount's summon spell and a pet's spell (the pet bar's plain read; its cast landing on the pet's UNIT_SPELLCAST_SUCCEEDED) as for a spell; cb16 NO PARTIAL CHARACTER KEY (the 11-20 hunter, test build 1513: an empty GetRealmName() put castBar / castBarFight / castBarParty under "Name-?"): cbWho() is Safety k6's WC.charKey(), nil until the realm is known; cb15 THE PARTY MODE LAYER (header: castBarParty, 25 cells, the secure Party > In combat > own swap, unit = Party mode's pick, `p` / `ps` / `pl`); cb14 THE IN-COMBAT LAYER (header: castBarFight, 17 cells, the secure [combat] swap, `f` / `show`); cb13 A PLAYER'S MACRO (#553): { k = "macro", n } by name, its own text as our cell's macrotext (Book b69 puts it, WC.castBarMacro); cb12 PET RECALL ONLY (header: cb11's Smart pet casts removed, cb10's cells again); cb10 PET SPELLS (#234, the user: "build it"): a pet's spell on the bar (the Bind box's Cast bar tab, the Controller room's chooser) is cast by its NAME (CastSpellByName, the game's own /cast; WC.spellsPetName from Spells s10), never CastSpellByID
 local CB_PADTAB_PICK = { 39, 19 }        -- cb2: padtab 39 (the one-shot pick) then 19 (its cast bar code): Book b55 -> WC.castBarPick
 local CB_N, CB_PICK_COL, CB_PICK_S = 8, 8, 2   -- cb6: 8 slots (cells 0-7), the pick cell 8
 local CB_OLD_N = 12                      -- cb3: the slots a cb1 / cb2 store may hold (cb6: migrated to the first 8)
@@ -1516,6 +1545,7 @@ local function cbEntries(layer)
             elseif x.k == "macro" then                   -- cb13: by name; a gone (or empty) macro has no cell (`miss`)
                 local m = cbMacro(x.n)
                 r.k, r.n, r.i, r.miss = "macro", x.n, m and m.i or nil, (not m) and 1 or nil
+                if m then r.ms = CB.cdSpell(x) end       -- cb18: the spell it casts now (its state by spell id: hudS.fs)
             else
                 local c = cbCmd(x.key)
                 r.k, r.key, r.n, r.i = "command", x.key, c and type(c.n) == "string" and c.n or nil, c and cbId(c.i) and c.i or nil
@@ -1724,14 +1754,73 @@ WC.castBarSlots = CB_N
 function WC.castBarMacro(slot, name) return CB.put(slot, "macro", name) end
 
 -- ---------------------------------------------------------------- the cooldowns ("castcd": the spells' slots; an item's is `itemcd`)
+-- cb18 (the 1545 hunter: "After using rapid fire from my in combat tap to cast it did not show the cooldown"): a spell never cast out of a
+-- fight had NO length here (learned, else PadMap's faceCd only): in the fight its secret times left the GCD then nothing ("running,
+-- length unknown"). NOW trigcd's rules (tcd1): learned here, trigcd's learned, PadMap's learned table, the spell tooltip's own
+-- "N sec cooldown" (read OUT of a fight only, kept: CB.tips, every bar spell read before a fight by CB.prefetch), the GCD's 1.5 s
 local function cbLearned(id)
     local v = CB.learned[id]
     if v then return v end
+    local tc = rawget(WC, "trigCd")
+    local tl = type(tc) == "table" and type(tc.learned) == "table" and rawget(tc.learned, id) or nil
+    if type(tl) == "number" and tl > 0 then return tl end
     local n = cbStr(function() return cbSpellApi("GetSpellName")(id) end)
     local db = rawget(_G, "WowCompanionSpellsDB")
     local fc = type(db) == "table" and type(db.faceCd) == "table" and n and rawget(db.faceCd, n)   -- PadMap's learned lengths, read only
     if type(fc) == "number" and fc > 0 then return fc end
+    return CB.tip(id)
+end
+-- cb18: "%.3g sec cooldown" (the game's own words) -> a pattern catching the number (tcd1's TCD.pat)
+CB.tips, CB.tipAt, CB.tipReads, CB.gcd0 = {}, {}, 0, {}
+function CB.pat(g)
+    local f = rawget(_G, g)
+    if type(f) ~= "string" or f == "" or not WC.isPlain(f) then return nil end
+    local a, b = f:find("%%[%-%d%.]*[gfds]")
+    if not a then return nil end
+    local function esc(x) return (x:gsub("([%%%^%$%(%)%.%[%]%*%+%-%?])", "%%%1")) end
+    return "^" .. esc(f:sub(1, a - 1)) .. "([%d%.]+)" .. esc(f:sub(b + 1)) .. "$"
+end
+-- cb18: the spell tooltip's own cooldown (seconds) or nil: read out of a fight only, once per spell (a failed read again after 30 s)
+function CB.tip(id)
+    if not cbId(id) then return nil end
+    local v, now = CB.tips[id], cbNow()
+    if v ~= nil and (v ~= false or now - (CB.tipAt[id] or 0) < 30) then return (v and v > 0) and v or nil end
+    if S(InCombatLockdown) ~= false then return nil end
+    CB.tips[id], CB.tipAt[id] = false, now
+    local tt = rawget(_G, "C_TooltipInfo")
+    if type(tt) ~= "table" or type(tt.GetSpellByID) ~= "function" then return nil end
+    CB.tipReads = CB.tipReads + 1
+    local ok, data = pcall(tt.GetSpellByID, id)
+    local lines = ok and type(data) == "table" and S(function() return data.lines end) or nil
+    if type(lines) ~= "table" then return nil end
+    local ps, pm = CB.pat("SPELL_RECAST_TIME_SEC"), CB.pat("SPELL_RECAST_TIME_MIN")
+    CB.tips[id] = 0                                      -- read plainly: no cooldown line = none (not asked again until SPELLS_CHANGED)
+    for n = 1, 12 do
+        local line = S(function() return lines[n] end)
+        if type(line) ~= "table" then break end
+        for _, side in ipairs({ "rightText", "leftText" }) do
+            local s = cbStr(function() return line[side] end)
+            if s then
+                s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+                local x = ps and tonumber(s:match(ps) or "") or nil
+                if not x and pm then x = tonumber(s:match(pm) or ""); x = x and x * 60 or nil end
+                if x and x > 0 then CB.tips[id] = x; return x end
+            end
+        end
+    end
     return nil
+end
+-- cb18: every bar spell's tooltip length read while it still can be (out of a fight: the login, each edit's cooldown pass, the fight's
+-- first edge PLAYER_REGEN_DISABLED, before the lockdown): the bar's own slots, its In-combat and Party mode slots
+function CB.prefetch()
+    if S(InCombatLockdown) ~= false then return end
+    for _, layer in ipairs({ false, "f", "p" }) do
+        local v = cbView(layer or nil)
+        for i = 1, CB_N do
+            local id = CB.cdSpell(v[i])
+            if id and not CB.learned[id] then CB.tip(id) end
+        end
+    end
 end
 local function cbCdSend()
     if type(WC.encode) ~= "function" or type(WC.send) ~= "function" then return end
@@ -1743,19 +1832,58 @@ local function cbCdSend()
     WC.send(WC.encode({ type = "castcd", v = CBV, k = next(k) and k or nil }))
     if type(WC.push) == "function" then WC.push() end
 end
--- SPELL_UPDATE_COOLDOWN: each spell slot's spell, its flags now
+-- cb17: the spell a slot's thing casts (its cooldown's): a spell's own; a mount's summon spell; a player's macro's spell now (PadMap
+-- m165's look, else the game's GetMacroSpell); an item's is `itemcd`, a command has none -> nil
+function CB.cdSpell(e)
+    if e == nil then return nil end
+    if e.k == "spell" then return e.id end
+    if e.k == "mount" then local m = cbMount(e.id); return m and m.sid or nil end
+    if e.k == "macro" then
+        local pm = WC.padMap
+        if type(pm) == "table" and type(pm.macLook) == "function" then
+            local ok, l = pcall(pm.macLook, e.n)
+            if ok and type(l) == "table" and cbId(l.ms) then return l.ms end
+        end
+        local mi = cbNum(function() return GetMacroIndexByName(e.n) end)
+        return mi and cbNum(function() return GetMacroSpell(mi) end) or nil
+    end
+    return nil
+end
+-- cb17: a pet's spell (Spells s10 knows its name) on the pet bar -> the pet bar's own cooldown while it reads plainly: true / false, the
+-- length, the start; nil = not a pet's spell, or no plain answer
+function CB.petCd(id)
+    local fn = rawget(WC, "spellsPetName")
+    local okn, pn = false, nil
+    if type(fn) == "function" then okn, pn = pcall(fn, id) end
+    if not (okn and type(pn) == "string") then return nil end
+    for s = 1, 10 do
+        local okp, name, _, _, _, _, _, sid = CALL(_G.GetPetActionInfo, s)
+        if okp and (cbNum(function() return sid end) == id or cbStr(function() return name end) == pn) then
+            local okc, a, b = CALL(_G.GetPetActionCooldown, s)
+            local st, d = cbNum(function() return a end), SN(function() return b end)
+            if not (okc and type(d) == "number") then return nil end
+            return d > 0, d, st
+        end
+    end
+    return nil
+end
+-- SPELL_UPDATE_COOLDOWN: each slot's spell (cb17: every kind that casts one), its flags now
 function CB.cooldowns()
     local now, changed = cbNow(), false
+    CB.prefetch()                                        -- cb18: the tooltip lengths while out of a fight (cached: no read twice)
     local v = cbLiveView()                               -- cb14: a fight's set slot casts its fight spell
     local get = cbSpellApi("GetSpellCooldown")
     for i = 1, CB_N do
-        local id, cur = cbSpell(v[i]), CB.cd[i]
+        local id, cur = CB.cdSpell(v[i]), CB.cd[i]
         if cur and (cur.id ~= id or now >= cur.t0 + cur.d) then CB.cd[i] = nil; cur = nil; changed = true end
         if id then
             local ok, t = CALL(get, id)
             local tab = ok and type(t) == "table"
             local active = tab and S(function() return t.isActive end) == true
             local gcd = tab and S(function() return t.isOnGCD end) == true
+            local pa, pd, pst = nil, nil, nil
+            if not active then pa, pd, pst = CB.petCd(id) end      -- cb17: a pet's spell: the pet bar's plain read
+            if pa then active, gcd = true, pd <= 1.5; t = { duration = pd, startTime = pst } end
             local held = cur and cur.cast and now < cur.t0 + cur.d - 0.2 and (not active or gcd)
             if held then
             elseif not active then
@@ -1769,6 +1897,10 @@ function CB.cooldowns()
                     local d = plain and dur or (gcd and (CB.learned["@gcd"] or 1.5) or cbLearned(id))
                     local t0 = (plain and st) or now
                     if not plain and not gcd and cur and cur.g and now - cur.t0 < cur.d then t0 = cur.t0 end
+                    -- cb18: the GCD that ran out just now (its entry dropped at its end, above): its own counted from that GCD's start
+                    local g0 = CB.gcd0[i]
+                    if not plain and not gcd and not cur and g0 and g0.id == id and now - g0.t0 <= g0.d + 0.35 then t0 = g0.t0 end
+                    if gcd then CB.gcd0[i] = { id = id, t0 = t0, d = d or 1.5 } end
                     if d and d > 0 then CB.cd[i] = { id = id, d = d, t0 = t0, g = gcd or nil, e = (not plain) or nil }
                     else CB.cd[i] = nil end                  -- running, length unknown: nothing drawn rather than a guess
                     changed = true
@@ -1787,18 +1919,104 @@ function CB.castLanded(spellID)
     local now, hit = cbNow(), false
     local v = cbLiveView()
     for i = 1, CB_N do
-        if cbSpell(v[i]) == id then
-            local d = cbLearned(id)
-            if d and d > 1.5 then CB.cd[i] = { id = id, d = d, t0 = now, e = true, cast = true }; hit = true end
+        local sid = CB.cdSpell(v[i])
+        if CB.casts(sid, id) then                        -- cb18: its override too (a talent's replacement lands by its own id)
+            local d = cbLearned(id) or (sid ~= id and cbLearned(sid)) or nil
+            -- (cb18: kept under the slot's own spell, the id the cooldown pass reads: an override's entry is not dropped by it)
+            if d and d > 1.5 then CB.cd[i] = { id = sid, d = d, t0 = now, e = true, cast = true }; hit = true end
         end
     end
     if hit then cbCdSend() end
 end
 
+-- cb18: the slot's spell [sid] is the cast [id]: the same id, or the spell it is replaced by now (C_Spell.GetOverrideSpell, plain only)
+function CB.casts(sid, id)
+    if not (sid and id) then return false end
+    if sid == id then return true end
+    local ov = cbSpellApi("GetOverrideSpell")
+    return type(ov) == "function" and cbNum(function() return ov(sid) end) == id
+end
+-- cb18: the slots (1-8, in order) whose thing casts [id] now; nil = none
+function CB.slotsOf(id)
+    if not id then return nil end
+    local v, out = cbLiveView(), nil
+    for i = 1, CB_N do
+        if CB.casts(CB.cdSpell(v[i]), id) then out = out or {}; out[#out + 1] = i end
+    end
+    return out
+end
+-- cb18 THE CAST FEEDBACK (the 1545 hunter: "it was not even obvious that the spell had been cast. For others there's no like low mana
+-- indicator or casting indicator"): the player's own cast / channel now (UnitCastingInfo / UnitChannelInfo: plain for "player") ->
+-- its slots, its length and what is left (seconds, our plain numbers), 1 for a channel; nil = nothing of the bar's is being cast
+function CB.castingNow()
+    for _, ch in ipairs({ false, true }) do
+        local fn = rawget(_G, ch and "UnitChannelInfo" or "UnitCastingInfo")
+        if type(fn) == "function" then
+            local id = cbNum(function() return select(ch and 8 or 9, fn("player")) end)
+            if id then
+                local slots = CB.slotsOf(id)
+                if not slots then return nil end
+                local st = SN(function() return select(4, fn("player")) end)
+                local en = SN(function() return select(5, fn("player")) end)
+                local d, l = nil, nil
+                if st and en and en > st then
+                    d = math.floor(en - st + 0.5) / 1000
+                    l = math.max(0, math.floor(en - cbNow() * 1000 + 0.5) / 1000)
+                end
+                return slots, d, l, ch and 1 or nil
+            end
+        end
+    end
+    return nil
+end
+-- the game's word on a cast -> the document `castev`: e = "start" (a cast / channel began), "ok" (it went off: SUCCEEDED), "fail" (the
+-- game refused it: not enough mana, out of range, not ready), "cut" (interrupted), "stop" (it ended); s = the slots whose thing it is;
+-- c = the slots being cast NOW (d its length, l left, h = 1 a channel). Read only; no cooldown seconds in any secure row's key.
+local CB_EV = { UNIT_SPELLCAST_START = "start", UNIT_SPELLCAST_CHANNEL_START = "start", UNIT_SPELLCAST_EMPOWER_START = "start",
+                UNIT_SPELLCAST_SUCCEEDED = "ok", UNIT_SPELLCAST_FAILED = "fail", UNIT_SPELLCAST_INTERRUPTED = "cut",
+                UNIT_SPELLCAST_STOP = "stop", UNIT_SPELLCAST_CHANNEL_STOP = "stop", UNIT_SPELLCAST_EMPOWER_STOP = "stop" }
+CB.castSig = nil
+function CB.castEv(ev, unit, spellID)
+    local e = CB_EV[ev]
+    if not e or type(WC.encode) ~= "function" or type(WC.send) ~= "function" then return end
+    local u = cbStr(function() return unit end)
+    local slots = CB.slotsOf(cbNum(function() return spellID end))
+    if u ~= "player" then
+        if u ~= "pet" or e ~= "ok" then return end       -- a pet's spell: only its landing
+    end
+    local c, d, l, h = nil, nil, nil, nil
+    if u == "player" then c, d, l, h = CB.castingNow() end
+    local sig = c and (table.concat(c, ",") .. (h and "h" or "")) or ""
+    if not slots and sig == (CB.castSig or "") then return end   -- nothing of the bar's: no word
+    CB.castSig = sig
+    WC.send(WC.encode({ type = "castev", v = CBV, e = e, s = slots, c = c, d = c and d or nil, l = c and l or nil, h = c and h or nil }))
+    if type(WC.push) == "function" then WC.push() end
+end
+-- cb18 THE BAR'S STATES (usable / not enough power / in range): the spells the bar's slots cast, for ActionBar's hudS.fs (by spell id,
+-- the In-combat spells' own fields and range poll): the bar's own slots, its In-combat ones with Show on, its Party mode ones with that on
+function WC.castBarStateSpells()
+    local out, seen = {}, {}
+    for _, layer in ipairs({ false, "f", "p" }) do
+        if not layer or (layer == "f" and cbShow()) or (layer == "p" and cbPShow()) then
+            local v = cbView(layer or nil)
+            for i = 1, CB_N do
+                local id = CB.cdSpell(v[i])
+                if id and not seen[id] then seen[id] = true; out[#out + 1] = id end
+            end
+        end
+    end
+    return out
+end
+
 local cbF = CreateFrame("Frame")
 for _, ev in ipairs({ "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED",
-                      "SPELL_UPDATE_COOLDOWN", "SPELLS_CHANGED", "BAG_UPDATE_DELAYED", "UPDATE_MACROS" }) do pcall(cbF.RegisterEvent, cbF, ev) end
-pcall(function() cbF:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player") end)
+                      "SPELL_UPDATE_COOLDOWN", "SPELLS_CHANGED", "BAG_UPDATE_DELAYED", "UPDATE_MACROS",
+                      "PET_BAR_UPDATE_COOLDOWN" }) do pcall(cbF.RegisterEvent, cbF, ev) end      -- cb17: a pet's spell
+pcall(function() cbF:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "pet") end)   -- cb17: a pet's spell lands on the pet
+for _, ev in ipairs({ "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_CHANNEL_START", "UNIT_SPELLCAST_EMPOWER_START", "UNIT_SPELLCAST_FAILED",
+                      "UNIT_SPELLCAST_INTERRUPTED", "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_CHANNEL_STOP", "UNIT_SPELLCAST_EMPOWER_STOP" }) do
+    pcall(function() cbF:RegisterUnitEvent(ev, "player") end)                -- cb18: the cast feedback (`castev`)
+end
 cbF:SetScript("OnEvent", function(_, ev, a1, a2, a3)
     pcall(function()
         if ev == "PLAYER_LOGIN" or ev == "PLAYER_ENTERING_WORLD" then
@@ -1816,15 +2034,19 @@ cbF:SetScript("OnEvent", function(_, ev, a1, a2, a3)
         elseif ev == "PLAYER_REGEN_DISABLED" then
             CB.send()
             CB.cooldowns()                               -- cb14: the fight slots' cooldowns now
-        elseif ev == "SPELL_UPDATE_COOLDOWN" then
+        elseif ev == "SPELL_UPDATE_COOLDOWN" or ev == "PET_BAR_UPDATE_COOLDOWN" then
             CB.cooldowns()
         elseif ev == "SPELLS_CHANGED" or ev == "UPDATE_MACROS" then   -- cb13: a macro edited / renamed / deleted: its cell again
             if not cbFight() then CB.sync() end
+            if ev == "SPELLS_CHANGED" and not cbFight() then CB.tips, CB.tipAt = {}, {} end   -- cb18: a talent may change a length
             CB.send()
         elseif ev == "BAG_UPDATE_DELAYED" then
             CB.send()                                    -- cb9: an item's count (a repeat of the same document is dropped)
         elseif ev == "UNIT_SPELLCAST_SUCCEEDED" then
             CB.castLanded(a3)
+            CB.castEv(ev, a1, a3)                        -- cb18: the slot's "it went off" pulse
+        elseif CB_EV[ev] then
+            CB.castEv(ev, a1, a3)                        -- cb18: casting / refused / ended
         end
     end)
 end)
@@ -2366,7 +2588,16 @@ local function buildState()
     -- game's per-slot state never covered them. hudS.fs = their state by spell id, the bars' own fields: u usable, m not enough mana
     -- (the blue tint), r in range (with a target), chk selected for casting (waiting for a target / auto-repeat / next swing)
     local okf, fspells = pcall(function() return type(WC.padMapFightSpells) == "function" and WC.padMapFightSpells() or nil end)
-    if okf and type(fspells) == "table" and #fspells > 0 then
+    if not (okf and type(fspells) == "table") then okf, fspells = true, {} end
+    -- cb18: the tap-to-cast bar's spells too (its slots' not enough power blue, out of range red, not usable dim; the range poll's)
+    local okc, cbs = pcall(function() return type(WC.castBarStateSpells) == "function" and WC.castBarStateSpells() or nil end)
+    if okc and type(cbs) == "table" and #cbs > 0 then
+        local seen, all = {}, {}
+        for _, id in ipairs(fspells) do if not seen[id] then seen[id] = true; all[#all + 1] = id end end
+        for _, id in ipairs(cbs) do if not seen[id] then seen[id] = true; all[#all + 1] = id end end
+        fspells = all
+    end
+    if #fspells > 0 then
         local fs = {}
         for _, id in ipairs(fspells) do fs[#fs + 1] = spellState(id, hasTarget) end
         st.fs = fs
@@ -2635,7 +2866,7 @@ end
 -- nbar7: the fight form "Wings" (NB.TOP / NB.top, after WC.nbarSet), the halves placed by NB.hx / NB.hy (the joined bar: -DX / DX)
 -- nbar11: B the square (D-pad) slot, BC the round (face) slot - the band's 40 / 38 units x 1.15; INSET the icon inside its ring; GLYPH the
 -- badge at the ring's top-right (GLYPH_AT: its centre from the slot's, circles lower as drawSlot's), FOCUS the glow past the slot
-local NB = { V = "nbar31", on = false, built = false, B = 46, BC = 44, INSET = 3.5, GLYPH_AT = { 13.2, 13.2, 9.8 }, FOCUS = 30,
+local NB = { V = "nbar36", on = false, built = false, B = 46, BC = 44, INSET = 3.5, GLYPH_AT = { 13.2, 13.2, 9.8 }, FOCUS = 30,
              -- nbar13: the game's controller events after which NB.idx (the held layer's button numbers) is looked up again
              PAD_EV = { "GAME_PAD_CONNECTED", "GAME_PAD_DISCONNECTED", "GAME_PAD_ACTIVE_CHANGED", "GAME_PAD_CONFIGS_CHANGED" },
              PAD_SET = { GAME_PAD_CONNECTED = true, GAME_PAD_DISCONNECTED = true, GAME_PAD_ACTIVE_CHANGED = true, GAME_PAD_CONFIGS_CHANGED = true },
@@ -2689,7 +2920,7 @@ NB.HOLD_OUT = { [0] = { -1, -1 }, [1] = { -1, 1 }, [2] = { 1, 1 } }          -- 
 -- the tap's art this much smaller at the full morph
 NB.HOLD_MORPH_IN, NB.HOLD_MORPH_OUT, NB.HOLD_MORPH_FACE, NB.HOLD_TAP_SHRINK = 0.18, 0.2, 0.6, 0.4
 NB.HOLD_BROWN = { 110 / 255, 89 / 255, 66 / 255 }
-NB.HOLD_RING_TO = 0.7                                                   -- nbar31: the charge ring gone by this morph (Home's RING_TO)
+NB.HOLD_RING_FADE = 0.4                                                 -- nbar33: the riding charge ring gone by this much of the morph
 function NB.holdSpot(b, lay)
     local a = (lay == "swap" and NB.AT_SWAP[b.p]) or NB.AT[b.p]
     local k = (a[2] == 1 and 0) or (a[1] == 1 and 2) or 1                  -- top / up; right; left / bottom / down
@@ -2839,7 +3070,7 @@ function NB.holdShow(b, set, page)
     local hb = NB.holdBadge(b)
     local x, y = NB.holdSpot(b, NB.layout())
     b.hbx, b.hby, b.hbAt = x, y, nil                                    -- nbar31: its corner; the morph places it (NB.hbPlace)
-    NB.hbPlace(b, b.hmV or 0)
+    NB.hbPlace(b, b.hbV or b.hmV or 0)                                  -- (nbar33: the badge's own value)
     b.hold = e
     -- nbar25 (the user on test 1532: "... so its not confusing"): always the hold spell on its badge - while its takeover has the face the
     -- badge FADES OUT (NB.holdOver: 1 - the face's alpha), never the tap spell on it (nbar21's swap retired)
@@ -2873,7 +3104,7 @@ function NB.holdLook(b, e)
     hb.icon:SetVertexColor(sh[1], sh[2], sh[3])
     b.hlook = look
     b.hrange = r ~= 0
-    local dc = NB.discCol(b.hmV or 0)                                    -- nbar31: brown at rest, gold as it grows into the face
+    local dc = NB.discCol(b.hbV or b.hmV or 0)                                    -- nbar31: brown at rest, gold as it grows into the face
     pcall(hb.disc.SetColorTexture, hb.disc, dc[1], dc[2], dc[3], 1)
 end
 -- the router ran a hold spell at game position [pos] (PadMap's post-click on the kept press's release): THE TAKEOVER starts
@@ -2980,6 +3211,7 @@ end
 function NB.holdOver(b, now)
     local o = b.hto
     if not o then
+        b.hpeel, b.hbm, b.hbmAt = nil, nil, nil                                       -- nbar33: no takeover, no badge of its own
         if b.hm then b.hm = nil; NB.morphApply(b, 0) end                -- nbar31: a morph left over: home
         return
     end
@@ -2990,6 +3222,7 @@ function NB.holdOver(b, now)
     if a <= 0 then
         b.hto = nil
         b.hm = nil
+        b.hpeel, b.hbm, b.hbmAt = nil, nil, nil                                       -- nbar33
         NB.morphApply(b, 0)                                             -- nbar31: the badge home, the tap back in full
         NB.holdFace(b, false)
         if b.hb and b.hold then NB.paint(b.hb.icon, NB.holdIcon(b.hold)) end      -- the badge: the hold spell
@@ -3035,8 +3268,8 @@ function NB.discCol(m)
     local c0, c1 = NB.HOLD_BROWN, NB.HOLD_GOLD
     return { c0[1] + (c1[1] - c0[1]) * m, c0[2] + (c1[2] - c0[2]) * m, c0[3] + (c1[3] - c0[3]) * m }
 end
--- the badge (and its glowing ring, anchored to it) at morph [m]: from its corner (b.hbx / b.hby) into the middle, scaled from its own
--- size to the face's icon (SetScale on OUR plain frames; the point's offset is in the scaled frame's own units)
+-- the badge at morph [m]: from its corner (b.hbx / b.hby) into the middle, scaled from its own size to the face's icon (SetScale on
+-- OUR plain frames; the point's offset is in the scaled frame's own units). nbar32: its charge ring is placed by NB.ringPlace
 function NB.hbPlace(b, m)
     local hb = b.hb
     if not hb then return end
@@ -3044,12 +3277,37 @@ function NB.hbPlace(b, m)
     if b.hbS ~= s then
         b.hbS = s
         pcall(hb.SetScale, hb, s)
-        if hb.ring then pcall(hb.ring.SetScale, hb.ring, s) end
     end
-    if b.hbAt == m then return end
-    b.hbAt = m
-    pcall(hb.ClearAllPoints, hb)
-    hb:SetPoint("CENTER", b, "CENTER", (b.hbx or 0) * (1 - m) / s, (b.hby or 0) * (1 - m) / s)
+    if b.hbAt ~= m then
+        b.hbAt = m
+        pcall(hb.ClearAllPoints, hb)
+        hb:SetPoint("CENTER", b, "CENTER", (b.hbx or 0) * (1 - m) / s, (b.hby or 0) * (1 - m) / s)
+    end
+    NB.ringPlace(b)
+end
+-- nbar32 THE CHARGE RING IS THE HOLD'S (the user on test 1540: "... we removed the charge up circle?"): while a press FILLS the ring
+-- (hb.ring: our plain frame, a child of the bar, not of the badge) sits round the badge's CORNER at its own size and alpha 1 - int/1539's
+-- look, whatever the morph is doing; from the fill (charged) it rides the moving badge (its centre, its scale) in full and hands its
+-- gold to the checked face's ring as that fades in (b.hfa: the face's alpha); hidden, it waits on the badge at alpha 1. Set on a change
+function NB.ringPlace(b)
+    local hb = b.hb
+    local rg = hb and hb.ring
+    if not rg then return end
+    -- (riding only once THIS press's fill started the takeover - a previous one still easing on the face is not its)
+    -- nbar33: or the badge's own morph this press's fill started over a takeover still on the face (b.hbm)
+    local own = rg.charged and b.hdAt and ((b.hto and b.hto.t >= b.hdAt) or b.hbmAt == b.hdAt)
+    local fill = rg.on == true and not own
+    if rg.place ~= fill or (fill and (rg.px ~= b.hbx or rg.py ~= b.hby)) then
+        rg.place, rg.px, rg.py = fill, b.hbx, b.hby
+        pcall(rg.ClearAllPoints, rg)
+        if fill then rg:SetPoint("CENTER", b, "CENTER", b.hbx or 0, b.hby or 0)
+        else rg:SetPoint("CENTER", hb, "CENTER", 0, 0) end
+    end
+    local s = fill and 1 or (b.hbS or 1)
+    if rg.sc ~= s then rg.sc = s; pcall(rg.SetScale, rg, s) end
+    -- nbar33 (the user's pick: "FADE the charge ring out quickly as it grows"): gone by NB.HOLD_RING_FADE of the badge's morph
+    local a = (fill or not rg.on) and 1 or (1 - (b.hfa or 0)) * (1 - NB.smooth((b.hbV or 0) / NB.HOLD_RING_FADE))
+    if rg.al ~= a then rg.al = a; pcall(rg.SetAlpha, rg, a) end
 end
 -- the tap's icon at morph [m]: smaller (its box inset) and fading out; its cooldown sweeps follow it (anchored to it)
 function NB.iconAlpha(b) return (b.ia or 1) * (b.tapK or 1) end
@@ -3070,16 +3328,39 @@ function NB.morphApply(b, m)
     b.hmV = m
     local fa = (m <= NB.HOLD_MORPH_FACE) and 0 or NB.smooth((m - NB.HOLD_MORPH_FACE) / (1 - NB.HOLD_MORPH_FACE))
     if fa > 0 then NB.holdFace(b, true, fa) else NB.holdFace(b, false) end
+    -- nbar33: the BADGE's own value - at its corner while a press held again over the takeover fills (b.hpeel), then its own way
+    -- back into the face from that press's fill (b.hbm); never past the takeover's own (it goes home with it)
+    local mb = m
+    if b.hpeel then mb = 0
+    elseif b.hbm then
+        mb = math.min(m, NB.morphVal(b.hbm, SN(GetTime) or 0))
+        if not NB.morphMoving(b.hbm, SN(GetTime) or 0) then b.hbm = nil end
+    end
+    b.hbV = mb
+    local fb = (mb <= NB.HOLD_MORPH_FACE) and 0 or NB.smooth((mb - NB.HOLD_MORPH_FACE) / (1 - NB.HOLD_MORPH_FACE))
     local hb = b.hb
     if hb then
-        pcall(hb.SetAlpha, hb, 1 - fa)                                  -- the badge hands its look to the face as it lands
-        -- its glowing ring rides with it, fading as it grows (the checked face's gold ring takes over)
-        if hb.ring then pcall(hb.ring.SetAlpha, hb.ring, (1 - fa) * (1 - NB.smooth(m / NB.HOLD_RING_TO))) end
-        NB.hbPlace(b, m)
-        local dc = NB.discCol(m)
+        pcall(hb.SetAlpha, hb, 1 - fb)                                  -- the badge hands its look to the face as it lands
+        -- nbar32: its charge ring (NB.ringPlace, from NB.hbPlace) rides it from the fill (nbar33: fading out as it grows)
+        b.hfa = fb
+        NB.hbPlace(b, mb)
+        local dc = NB.discCol(mb)
         pcall(hb.disc.SetColorTexture, hb.disc, dc[1], dc[2], dc[3], 1)
     end
     NB.tapMorph(b, m)
+end
+-- nbar33 (the user's pick, "match the bottom"): the same button held again while its takeover has the face - its badge back at the
+-- corner with the filling ring while the press fills (the face stays), then the badge's own morph into the face from the fill (or
+-- from a release before it). [peel] = that press is filling now
+function NB.holdPeel(b, peel, now)
+    if peel and not b.hpeel then
+        b.hpeel, b.hbm = true, nil
+    elseif not peel and b.hpeel then
+        b.hpeel = nil
+        if b.hto then b.hbm, b.hbmAt = { from = 0, at = now, dir = 1 }, b.hdAt end
+    else return end
+    NB.morphs = true
+    if b.hto then NB.morphApply(b, b.hmV or 0) end
 end
 -- every frame while a takeover runs or a morph moves (NB.tick, before its 0.05 s poll): the morph at the frame's time
 function NB.morphFrame()
@@ -3118,13 +3399,17 @@ function NB.holdCharge(b, now, sure)
     local kept = type(WC.padMapKept) ~= "function" or WC.padMapKept(b.p) == true
     local frac, charged = nil, false
     -- (nbar22, the 1531 audit: only on the layer the press took - the router keeps that layer's press, its release runs that hold)
-    if b.hold and (not b.hto or b.hto.opt) and kept and t >= NB.HOLD_DELAY and hb:IsShown() and (b.hdSet == nil or b.hdSet == (NB.set or 1)) then
+    -- nbar33: or a press that came after the takeover started (the same button held again: its ring, as Home's)
+    local again = b.hto and not b.hto.opt and b.hdAt and b.hdAt > b.hto.t
+    if b.hold and (not b.hto or b.hto.opt or again) and kept and t >= NB.HOLD_DELAY and hb:IsShown() and (b.hdSet == nil or b.hdSet == (NB.set or 1)) then
         if b.hdReady or (t >= sure and not b.hdGame) then charged, frac = true, 1
         else frac = math.max(0, math.min(b.hdGame and NB.HOLD_GAME_MAX or 1, (t - NB.HOLD_DELAY) / math.max(0.01, sure - NB.HOLD_DELAY))) end
     end
     if not frac then
         if rg.on then rg.on = nil; rg.charged = nil; pcall(rg.cd.Clear, rg.cd); rg.full:Hide(); rg:Hide() end
         b.hcharge = 0
+        NB.holdPeel(b, false, now)                                      -- nbar33: a press held again let go before its fill
+        NB.ringPlace(b)                                                 -- nbar32: back on the badge, alpha 1
         return
     end
     if not rg.on then
@@ -3140,6 +3425,8 @@ function NB.holdCharge(b, now, sure)
         -- nbar30: the casting look at the fill, held (the takeover, opt: its own words follow it, a tap's word takes it back)
         if b.hdDown and not b.hto and type(WC.holdFired) == "function" then pcall(WC.holdFired, b.p, nil, true) end
     end
+    NB.holdPeel(b, again and not rg.charged or false, now)              -- nbar33: its badge at the corner while it fills
+    NB.ringPlace(b)                                                     -- nbar32: filling round the corner, from the fill on the badge
     local ga = charged and 0.95 or (0.25 + 0.55 * frac)
     -- nbar28: the glow's discs, the inner one at ga, the outer ones fainter (a soft edge)
     for i, g in ipairs(rg.glows or { rg.glow }) do pcall(g.SetAlpha, g, ga * (NB.HOLD_GLOW_A[i] or 1) * 0.6) end
@@ -3705,6 +3992,10 @@ function NB.resolve(set, p, lay, page, fight, dpadOn, hasTarget, form)
         -- nbar28 (PadMap m204): on every layer (the set's own place)
         local ok, e = pcall(pm.formFight, form, p, set)
         if ok and type(e) == "table" then return refEntry(e) end
+        -- nbar35 (issue 636): on the trigger layer the game's Stance Bar lies over (the live layer's override "stance"), the press is
+        -- the form bar's own button - the router's fallback is the live slot's fight text, and a form bar's slot has none of the
+        -- caster's - so its slot is the picture (and trigcd's place), never the caster's In-combat entry / command for that place
+        if set ~= 1 and type(lay) == "table" and lay.ov == "stance" then return slotEntry(d, hasTarget) end
     end
     if set == 1 and p <= 4 then
         -- the bare D-pad: the fight layer's In-combat spell in a fight, else DS Forever's toolbar while the router holds it
@@ -3755,18 +4046,30 @@ local function spellCooling(id)
 end
 
 -- THE SWEEPS: a duration object straight to the swipe (never read, compared or computed); else the dim. -> the route used
-function NB.cool(b, e, st)
+-- nbar34 (issues 602 / 630): a PET action takes its spell's duration object (GetPetActionInfo's spellID; it had none at all); an action
+-- slot whose action object is missing or refused tries its spell's; then a trigger layer's place ([tk], tcd1's key) with no object
+-- takes tcd1's estimate on its own swipe - OUR plain numbers (the learned start / length, as the hold ring's SetCooldown), set once
+-- per estimate - and the dim is left for a cooling place with no length known
+function NB.cool(b, e, st, tk)
     local cdf, chf = b.cd, b.ch
     local setDur = type(field(cdf, "SetCooldownFromDurationObject")) == "function"
-    local getCd, getCh, arg = nil, nil, nil
+    local getCd, getCh, arg, sid = nil, nil, nil, nil
     if e.kind == "slot" and e.d and e.d.k ~= "pet" and (e.d.s or 0) > 0 then
         getCd, getCh, arg = api("C_ActionBar", "GetActionCooldownDuration"), api("C_ActionBar", "GetActionChargeDuration"), e.d.s
+        sid = spellIdOf(e.d)
+    elseif e.kind == "slot" and e.d and e.d.k == "pet" and (e.d.s or 0) > 0 then
+        local r = PCALL(_G.GetPetActionInfo, e.d.s)
+        local pid = r[1] and num(SV(r[8])) or nil                         -- nbar34: the pet action's spell
+        if pid then getCd, getCh, arg = api("C_Spell", "GetSpellCooldownDuration"), api("C_Spell", "GetSpellChargeDuration"), pid end
     elseif e.kind == "spell" and e.id then
         getCd, getCh, arg = api("C_Spell", "GetSpellCooldownDuration"), api("C_Spell", "GetSpellChargeDuration"), e.id
     end
     local stats = NB.stats
-    if arg == nil then
-        pcall(cdf.Clear, cdf); pcall(chf.Clear, chf); b.dim:Hide()
+    local tc = rawget(WC, "trigCd")
+    local est = tk and type(tc) == "table" and type(tc.cur) == "table" and tc.cur[tk] or nil
+    if arg == nil and not est then
+        pcall(cdf.Clear, cdf); pcall(chf.Clear, chf); b.dim:Hide(); b.estSig = nil
+        if e.kind == "slot" and st ~= nil and st.cd == 1 then b.dim:Show() end      -- nbar34: a pet action cooling, no length known
         return nil
     end
     local route = nil
@@ -3777,6 +4080,15 @@ function NB.cool(b, e, st)
             if stats then stats.ok = stats.ok + 1 end
         elseif stats then stats.fail = stats.fail + 1 end
     end
+    if route == nil and setDur and sid then                             -- nbar34: the slot's spell's object instead
+        local g2 = api("C_Spell", "GetSpellCooldownDuration")
+        local ok, obj = false, nil
+        if g2 then ok, obj = pcall(g2, sid, false) end
+        if ok and type(obj) ~= "nil" and pcall(cdf.SetCooldownFromDurationObject, cdf, obj, true) then
+            route = "dur"
+            if stats then stats.ok = stats.ok + 1 end
+        end
+    end
     local chOk = false
     if setDur and getCh then
         local ok, obj = pcall(getCh, arg)
@@ -3784,7 +4096,19 @@ function NB.cool(b, e, st)
     end
     if not chOk then pcall(chf.Clear, chf) end
     if stats and chOk then stats.ch = stats.ch + 1 end
-    if route == "dur" then b.dim:Hide(); return "dur" end
+    if route == "dur" then b.dim:Hide(); b.estSig = nil; return "dur" end
+    -- nbar34: tcd1's estimate (plain numbers of our own, never a secret) while it runs
+    local now = SN(GetTime) or 0
+    if est and type(est.t0) == "number" and type(est.d) == "number" and now < est.t0 + est.d then
+        local sig = est.t0 .. ":" .. est.d
+        if b.estSig == sig or pcall(cdf.SetCooldown, cdf, est.t0, est.d) then
+            b.estSig = sig
+            b.dim:Hide()
+            if stats then stats.est = (stats.est or 0) + 1 end
+            return "est"
+        end
+    end
+    b.estSig = nil
     pcall(cdf.Clear, cdf)
     -- the fallback: dimmed while the game's NeverSecret flag says it cools (the bars' own cd, the GCD left out)
     local cooling
@@ -3897,7 +4221,7 @@ function NB.refresh()
     NB.topChords(party)
     if NB.setWas ~= nil and NB.setWas ~= set then NB.focusAt = SN(GetTime) end   -- nbar11: the layer changed: the focus glow flashes
     NB.setWas = set
-    NB.stats = { ok = 0, fail = 0, ch = 0, dim = 0, n = 0 }
+    NB.stats = { ok = 0, fail = 0, ch = 0, dim = 0, n = 0, est = 0 }
     NB.shown = {}
     for p = 1, 8 do
         local b = f.btn[p]
@@ -3935,7 +4259,7 @@ function NB.refresh()
         -- nbar21: while the hold spell has the face, its own cooldown / GCD sweep is the face's
         local he = NB.holdHere(b) and b.hto.e or nil                                 -- nbar22: the fired layer's hold
         local ho = he and he.t == nil and type(he.id) == "number" and { kind = "spell", id = he.id } or nil
-        local route = NB.cool(b, ho or e, st)
+        local route = NB.cool(b, ho or e, st, (not ho and set >= 2 and not pic) and (NB.LAYER_OF[set] .. p) or nil)   -- nbar34: tcd1's place
         if route then NB.stats.n = NB.stats.n + 1 end
         if route == "dim" then NB.stats.dim = NB.stats.dim + 1 end
         -- an item's count (consumables), else a multi-charge spell's charges (both plain or absent: buttonState's own reads); nbar25: the
@@ -3963,7 +4287,7 @@ function NB.probe(fight)
     local route = (s.ok > 0 and s.fail == 0 and "dur") or (s.ok > 0 and "mixed") or "dim"
     NB.route = route
     pcall(function() WC.emit({ type = "cap", probe = "nbarcd", v = NB.V, fight = fight, route = route, n = s.n, ok = s.ok, fail = s.fail,
-                               dim = s.dim, ch = s.ch, have = have, at = NB.at }) end)
+                               dim = s.dim, ch = s.ch, est = s.est, have = have, at = NB.at }) end)
 end
 
 function NB.tick(el)
@@ -4013,6 +4337,208 @@ function WC.nbarSet(on)
         NB.top.form = "fade"
     end
     return true
+end
+
+---------------------------------------------------------------------------------------------------
+-- tcd1 THE TRIGGER LAYERS' COOLDOWNS (GitHub issues 602 "Please make the ZL/ZR actions show cooldowns" and 630 "Please add the cooldown
+-- timers on L2/R2 bars and tactile bar!"; the user: build it). The bare layer's fight spells had their sweeps from PadMap's `facecd`
+-- (m12 / m75: base positions only) and its bar slots the plain times out of a fight; the ZL / ZR / ZL+ZR layers had no source in a
+-- fight at all - their In-combat spells (the router's trigger-set fight things) carried no cooldown or GCD word (hudS.fs has none),
+-- the bottom band skipped them on purpose (CastView isTrigFight), their bar slots were the 50 % dim (the times are secret), a pet
+-- action nothing. NOW ONE MORE DOCUMENT, facecd's way and shape, for the 24 trigger places: `trigcd`, k = { ["lt3"] = { d, l, g, e } }
+-- (layer lt / rt / lr + the position 1-8; d = its length, l = left at send, g = the GCD, e = estimated); a place not in it has none.
+-- WHAT EACH PLACE IS: the thing a press fires there now, as the top bar resolves it (NB.resolve: a form's own In-combat entry, the fight
+-- layer's In-combat spell, else the game's own slot) - a spell, an action slot (its spell / item / macro) or a pet action; read again
+-- at most every TCD.LIST_S (and at each fight edge), never per event. THE READS, READ ONLY: an action slot's C_ActionBar.GetActionCooldown
+-- (else its spell's C_Spell.GetSpellCooldown), a spell's GetSpellCooldown - their NeverSecret isActive / isOnGCD, inside
+-- SPELL_UPDATE_COOLDOWN (the one time isOnGCD is trusted); the length only when it reads plainly (out of a fight; then LEARNED per
+-- spell / item), else the learned one, else PadMap's learned table (WowCompanionSpellsDB.faceCd, read only), else the spell tooltip's
+-- own "N sec cooldown" (out of a fight, once per spell), else 1.5 s for the GCD; a pet action's GetPetActionCooldown only while plain;
+-- a cast that lands (the player's or the pet's UNIT_SPELLCAST_SUCCEEDED) starts its learned length (over 1.5 s only). A secret value is
+-- never compared, indexed or kept (S / SN answer a sentinel / nil); nothing is written to the game - no attribute, binding, macro or
+-- CVar, and the document is no secure row's key (the 1.0.18-1.0.19 lesson: no cooldown seconds where a secure rebuild keys off).
+-- THE TOP SCREEN (NB.cool, nbar34): a trigger layer's button whose duration object is missing or refused takes this estimate on its own
+-- swipe (our plain numbers: SetCooldown with the learned start / length, as the hold ring's), the dim only when none is known.
+do
+local TCD = { V = "tcd1", cur = {}, list = nil, at = -1e9, learned = {}, tips = {}, tipAt = {}, LIST_S = 0.5,
+              KEY = { [2] = "lt", [3] = "rt", [4] = "lr" } }
+WC.trigCd = TCD
+-- the thing a top-bar entry fires -> { k = "spell" / "slot" / "pet", s = the slot, id = its spell, lk = the learned key }; nil = none
+function TCD.thing(e)
+    if type(e) ~= "table" then return nil end
+    if e.kind == "spell" and type(e.id) == "number" then return { k = "spell", id = e.id, lk = e.id } end
+    local d = e.d
+    if e.kind ~= "slot" or type(d) ~= "table" or not ((d.s or 0) > 0) then return nil end
+    if d.k == "pet" then
+        local r = PCALL(_G.GetPetActionInfo, d.s)
+        local id = r[1] and num(SV(r[8])) or nil                       -- name, texture, token, active, autocast x2, spellID
+        return { k = "pet", s = d.s, id = id, lk = id or ("pet" .. d.s) }
+    end
+    if d.k == "" or d.k == "fixed" then return nil end
+    local id = spellIdOf(d)
+    return { k = "slot", s = d.s, id = id, lk = id or ((d.k == "item" and d.id) and ("i" .. d.id)) or ("s" .. d.s) }
+end
+-- the 24 trigger places now (cached TCD.LIST_S): key -> thing
+function TCD.places(fresh)
+    local now = SN(GetTime) or 0
+    if TCD.list and not fresh and now - TCD.at < TCD.LIST_S then return TCD.list end
+    local fight = S(InCombatLockdown) == true or S(UnitAffectingCombat, "player") == true
+    local hasTarget = S(UnitExists, "target") == true
+    local fightSw, form = NB.fightCtx(fight)
+    local pu = pageUnit()
+    local layers = resolveAll(pu)
+    local page = currentPage(pu) or 1
+    local list = {}
+    for set = 2, 4 do
+        local lay = layers[NB.LAYER_OF[set]]
+        for p = 1, 8 do
+            local ok, e = pcall(NB.resolve, set, p, lay, page, fightSw, false, hasTarget, form)
+            local t = ok and TCD.thing(e) or nil
+            if t then list[TCD.KEY[set] .. p] = t end
+        end
+    end
+    TCD.list, TCD.at = list, now
+    return list
+end
+-- one place's flags now -> active, gcd (both plain booleans), the length and start when plain; nil = no answer (keep what runs)
+function TCD.read(t)
+    if t.k == "pet" then
+        local c = PCALL(_G.GetPetActionCooldown, t.s)
+        local a, b = num(SV(c[2])), num(SV(c[3]))
+        if not (c[1] and b) then return nil end
+        return b > 0, b > 0 and b <= 1.5, b > 0 and b or nil, a, true
+    end
+    local cd = (t.k == "slot") and cooldownOf(t.s) or nil
+    if not cd and t.id then
+        local ok, x = CALL(api("C_Spell", "GetSpellCooldown"), t.id)
+        if ok and type(x) == "table" then cd = x end
+    end
+    if not cd then return nil end
+    local act, g = tfield(cd, "isActive"), tfield(cd, "isOnGCD")
+    if act ~= true and act ~= false then return nil end
+    return act, g == true, num(tfield(cd, "duration")), num(tfield(cd, "startTime")), (g == true or g == false)
+end
+-- "%.3g sec cooldown" -> a pattern catching the number (the game's own words, split at the number and each side matched literally)
+function TCD.pat(g)
+    local f = rawget(_G, g)
+    if type(f) ~= "string" or f == "" or not WC.isPlain(f) then return nil end
+    local a, b = f:find("%%[%-%d%.]*[gfds]")
+    if not a then return nil end
+    local function esc(x) return (x:gsub("([%%%^%$%(%)%.%[%]%*%+%-%?])", "%%%1")) end
+    return "^" .. esc(f:sub(1, a - 1)) .. "([%d%.]+)" .. esc(f:sub(b + 1)) .. "$"
+end
+-- the spell tooltip's own cooldown (seconds) or nil: read out of a fight, once per spell (a failed read tried again after 30 s)
+function TCD.tip(id)
+    if type(id) ~= "number" then return nil end
+    local v, now = TCD.tips[id], SN(GetTime) or 0
+    if v ~= nil and (v ~= false or now - (TCD.tipAt[id] or 0) < 30) then return v or nil end
+    if S(InCombatLockdown) ~= false then return nil end
+    TCD.tips[id], TCD.tipAt[id] = false, now
+    local tt = rawget(_G, "C_TooltipInfo")
+    if type(tt) ~= "table" or type(tt.GetSpellByID) ~= "function" then return nil end
+    local ok, data = pcall(tt.GetSpellByID, id)
+    local lines = ok and type(data) == "table" and field(data, "lines") or nil
+    if type(lines) ~= "table" then return nil end
+    local ps, pm = TCD.pat("SPELL_RECAST_TIME_SEC"), TCD.pat("SPELL_RECAST_TIME_MIN")
+    for n = 1, 12 do
+        local line = field(lines, n)
+        if type(line) ~= "table" then break end
+        for _, side in ipairs({ "rightText", "leftText" }) do
+            local s = S(function() return line[side] end)
+            if type(s) == "string" and s ~= WC.SECRET and s ~= WC.ABSENT and s ~= WC.THREW then
+                s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+                local x = ps and tonumber(s:match(ps) or "") or nil
+                if not x and pm then x = tonumber(s:match(pm) or ""); x = x and x * 60 or nil end
+                if x and x > 0 then TCD.tips[id] = x; return x end
+            end
+        end
+    end
+    return nil
+end
+-- a place's length: learned here, PadMap's learned table (by the spell's name), the tooltip's
+function TCD.length(t)
+    local v = TCD.learned[t.lk]
+    if v then return v end
+    if t.id then
+        local n = S(function() return C_Spell.GetSpellName(t.id) end)
+        local db = rawget(_G, "WowCompanionSpellsDB")
+        local fc = type(n) == "string" and type(db) == "table" and type(db.faceCd) == "table" and rawget(db.faceCd, n) or nil
+        if type(fc) == "number" and fc > 0 then return fc end
+        return TCD.tip(t.id)
+    end
+    return nil
+end
+function TCD.send()
+    if type(WC.encode) ~= "function" or type(WC.send) ~= "function" then return end
+    local k, now = {}, SN(GetTime) or 0
+    for key, c in pairs(TCD.cur) do
+        local left = c.d - (now - c.t0)
+        if left > 0 then k[key] = { d = c.d, l = math.floor(left * 1000 + 0.5) / 1000, g = c.g, e = c.e } end
+    end
+    WC.send(WC.encode({ type = "trigcd", v = TCD.V, k = next(k) and k or nil }))
+    if type(WC.push) == "function" then WC.push() end
+end
+-- [trusted] = inside SPELL_UPDATE_COOLDOWN / PET_BAR_UPDATE_COOLDOWN (isOnGCD is trusted only there): a new running cooldown is taken
+-- only then (or from a plain length); elsewhere only what ran out or changed place is dropped
+function TCD.update(trusted, fresh)
+    local now, changed = SN(GetTime) or 0, false
+    local list = TCD.places(fresh)
+    for key, c in pairs(TCD.cur) do
+        local t = list[key]
+        if now >= c.t0 + c.d or not t or t.lk ~= c.lk then TCD.cur[key] = nil; changed = true end
+    end
+    for key, t in pairs(list) do
+        local cur = TCD.cur[key]
+        local active, gcd, dur, st, gcdKnown = TCD.read(t)
+        local plain = dur ~= nil and dur > 0
+        if active == nil then
+            -- no answer (a pet's secret read): what runs stands until it runs out
+        elseif cur and cur.cast and now < cur.t0 + cur.d - 0.2 and (not active or gcd) then
+            -- a cooldown started by its cast landing stands (the server's "not active" / "the GCD" a moment before its own)
+        elseif not active then
+            if cur then TCD.cur[key] = nil; changed = true end
+        elseif gcdKnown and (plain or trusted) then                   -- (an unknown GCD flag never claims or teaches a length)
+            if plain then if gcd then TCD.learned["@gcd"] = dur else TCD.learned[t.lk] = dur end end
+            if not cur or (cur.g or false) ~= gcd or (plain and math.abs((cur.t0 + cur.d) - ((st or now) + dur)) > 0.05) then
+                local d = plain and dur or (gcd and (TCD.learned["@gcd"] or WC.gcdLearn or 1.5) or TCD.length(t))
+                local t0 = (plain and st) or now
+                if not plain and not gcd and cur and cur.g and now - cur.t0 < cur.d then t0 = cur.t0 end   -- its own counted from the GCD's start
+                if d and d > 0 then TCD.cur[key] = { lk = t.lk, d = d, t0 = t0, g = gcd or nil, e = (not plain) or nil }
+                elseif cur then TCD.cur[key] = nil end                  -- running, no length known: nothing drawn rather than a guess
+                changed = true
+            end
+        end
+    end
+    if changed then TCD.send() end
+end
+-- a cast that landed (the player's spell, or the pet's) starts its places' own learned length (over 1.5 s only)
+function TCD.landed(spellID, unit)
+    local id = SN(function() return spellID end)
+    if not id then return end
+    local now, hit = SN(GetTime) or 0, false
+    for key, t in pairs(TCD.places()) do
+        if t.id == id and ((unit == "pet") == (t.k == "pet")) then
+            local d = TCD.length(t)
+            if d and d > 1.5 then TCD.cur[key] = { lk = t.lk, d = d, t0 = now, e = true, cast = true }; hit = true end
+        end
+    end
+    if hit then TCD.send() end
+end
+TCD.f = CreateFrame("Frame")
+for _, ev in ipairs({ "SPELL_UPDATE_COOLDOWN", "PET_BAR_UPDATE_COOLDOWN", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED",
+                      "ACTIONBAR_SLOT_CHANGED", "UPDATE_BONUS_ACTIONBAR", "PET_BAR_UPDATE", "PLAYER_ENTERING_WORLD" }) do
+    pcall(TCD.f.RegisterEvent, TCD.f, ev)
+end
+pcall(function() TCD.f:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "pet") end)
+TCD.f:SetScript("OnEvent", function(_, ev, a1, a2, a3)
+    local ok, err = pcall(function()
+        if ev == "SPELL_UPDATE_COOLDOWN" or ev == "PET_BAR_UPDATE_COOLDOWN" then TCD.update(true)
+        elseif ev == "UNIT_SPELLCAST_SUCCEEDED" then TCD.landed(a3, a1 == "pet" and "pet" or "player")
+        elseif ev == "PLAYER_REGEN_ENABLED" or ev == "PLAYER_REGEN_DISABLED" or ev == "PLAYER_ENTERING_WORLD" then TCD.update(false, true)
+        else TCD.list = nil end                                        -- the bars changed: the places read again at the next look
+    end)
+    if not ok then noteError(err) end
+end)
 end
 
 ---------------------------------------------------------------------------------------------------

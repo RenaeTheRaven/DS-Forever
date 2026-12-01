@@ -740,6 +740,35 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         for ((key, cd) in cds) if (key in 0..31) { holdCdStart[key] = PadMapModel.cdStartMs(cd, arrivalMs); holdCdDur[key] = PadMapModel.cdDurMs(cd) }
         invalidate()
     }
+    /**
+     * ActionBar tcd1 (GitHub issues 602 / 630: "Please make the ZL/ZR actions show cooldowns"; "Please add the cooldown timers on L2/R2
+     * bars"): the trigger layers' places (key layer * 8 + position - 1, layers 1-3) - their In-combat spells and bar slots - with a
+     * cooldown or GCD running, as the add-on reads them in a fight (the learned length; the bar slots' own times are secret there).
+     * Drawn as the bare layer's fight faces are ([fightCd] in [drawSlot]: the same dark sweep, the GCD the same way)
+     */
+    private val trigCdStart = LongArray(32)
+    private val trigCdDur = LongArray(32)
+    /** every CURRENT `trigcd` (the whole state) on the app's clock */
+    fun trigCooldowns(cds: Map<Int, PadMapModel.FaceCd>, arrivalMs: Long) {
+        trigCdDur.fill(0L)
+        for ((key, cd) in cds) if (key in 8..31) { trigCdStart[key] = PadMapModel.cdStartMs(cd, arrivalMs); trigCdDur[key] = PadMapModel.cdDurMs(cd) }
+        invalidate()
+    }
+    /** remaining fraction of trigger place [key]'s cooldown, or -1 (none, or not a trigger layer's) */
+    private fun trigCdLeft(key: Int, now: Long): Float {
+        val d = trigCdDur.getOrNull(key) ?: return -1f
+        if (d <= 0L) return -1f
+        val left = trigCdStart[key] + d - now
+        return if (left > 0L) (left.toFloat() / d).coerceIn(0f, 1f) else -1f
+    }
+    /** tcd1: the fight-cooldown fraction for the slot drawn at layer [li], position [src] with override [fb]: the bare layer's fight
+     *  faces (facecd), else a trigger layer's own slot or In-combat spell (trigcd); nothing for a command / Party mode / toolbar picture */
+    private fun slotFightCd(li: Int, src: Int, fb: Btn?, now: Long): Float = when {
+        fb != null && fb.k == "spell" && !isTrigFight(fb) -> fightCdLeft(src, now)
+        li in 1 until STATE_LAYERS && (fb == null || isTrigFight(fb)) -> trigCdLeft(li * 8 + src, now)
+        else -> -1f
+    }
+
     private fun holdCdLeft(key: Int, now: Long): Float {
         val d = holdCdDur.getOrNull(key) ?: return -1f
         if (d <= 0L) {
@@ -799,14 +828,23 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         if (ba > 0.004f) {
             val bs = if (ba < 1f) c.saveLayerAlpha(bx - 2f * r, by - 2f * r, bx + 2f * r, by + 2f * r, (255 * ba).toInt()) else -1
             HoldArt.badge(c, bx, by, r, icon, sw, lit = ch >= 0f, filter = hst?.let { HoldArt.stateFilter(it.u, it.m, it.r) })
-            // its glowing ring rides with it, fading as it grows (the checked face's gold ring takes over)
-            val ra = HoldMorph.ringAlpha(tm)
-            if (ch >= 0f && ra > 0.004f) {
-                val rs = if (ra < 1f) c.saveLayerAlpha(bx - 2f * r, by - 2f * r, bx + 2f * r, by + 2f * r, (255 * ra).toInt()) else -1
-                HoldArt.chargeRing(c, bx, by, r, ch, charged)
+            if (bs >= 0) c.restoreToCount(bs)
+        }
+        // fix/charge-ring (the user on test 1540: "So for some reason with the new hold to cast animation we removed the charge up
+        // circle?"): THE CHARGE RING IS THE HOLD'S, not the morph's (1540 drew it inside the badge's fade and faded it by the morph: with
+        // the button's last takeover still on the big face the badge is that face - no ring at all while held again). While the press
+        // FILLS it is drawn round the badge's corner at its own size in full - int/1539's look, whatever the morph is doing; from the
+        // fill (charged, and the takeover THIS press's fill started: not a previous one still on the face) it rides the moving circle
+        // and hands its gold to the checked face's ring as that fades in (1 - its share, [HoldMorph.faceShare])
+        if (ch >= 0f) {
+            val t = HoldCast.takeover
+            val own = charged && t.pos == pos && t.startedAt >= now - (up - w.pressedAt(pos))
+            if (!own) HoldArt.chargeRing(c, cbx, cby, cr, ch, charged)
+            else if (ba > 0.004f) {
+                val rs = if (ba < 1f) c.saveLayerAlpha(bx - 2f * r, by - 2f * r, bx + 2f * r, by + 2f * r, (255 * ba).toInt()) else -1
+                HoldArt.chargeRing(c, bx, by, r, ch, true)
                 if (rs >= 0) c.restoreToCount(rs)
             }
-            if (bs >= 0) c.restoreToCount(bs)
         }
         if (sw > 0f) next = min(next, 33L)
         if (tm > 0f || HoldCast.takeover.morphing(now)) next = min(next, HoldCast.takeover.morphNextMs(now))
@@ -1674,6 +1712,8 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
                 fightCt[id] = ji(so.opt("ct"), -1)
             }
         }
+        // cb18: the tap-to-cast bar's slots wear the same states (the add-on puts the bar's spells in fs: WC.castBarStateSpells)
+        CastStripModel.States.put(fightStates.mapValues { (_, s) -> CastStripModel.State(s.u, s.m, s.r) })
         autoAttack = jb(o.opt("aa"), false)
         val sw = o.optJSONObject("sw")
         val ss = if (sw != null) toApp(jd(sw.opt("s"))) else Double.NaN
@@ -2659,7 +2699,8 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             val px = if (drawCollapsed) COL_POS_X[pos] else POS_X[pos]
             val py = if (drawCollapsed) COL_POS_Y[pos] else POS_Y[pos]
             next = min(next, drawSlot(c, pos, ox + px * k, oy - py * k, pos >= 4,
-                b, st, if (li < STATE_LAYERS) li * 8 + src else -1, now, pressed, flash, null))
+                b, st, if (li < STATE_LAYERS) li * 8 + src else -1, now, pressed, flash, null,
+                if (li in 1 until STATE_LAYERS) slotFightCd(li, src, fb, now) else -1f))      // tcd1: the trigger layers' cooldowns
         }
         if (trig) drawTriggers(c, li, now, false)
         drawLegend(c, h)
@@ -3677,7 +3718,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             }
             next = min(next, drawSlot(c, pos, 0f, 0f, circle, b, stDraw,
                 if (li < STATE_LAYERS) li * 8 + src else -1, now, pressed, flash, null,
-                if (fb != null && fb.k == "spell" && !isTrigFight(fb)) fightCdLeft(src, now) else -1f))
+                slotFightCd(li, src, fb, now)))                               // tcd1: a trigger layer's own (trigcd) too
             if (tapSave >= 0) c.restoreToCount(tapSave)
             next = min(next, drawTakeover(c, pos, src, li, circle, now))     // m195: a fired hold has the big face until its GCD ends
             next = min(next, drawHold(c, pos, src, li, circle, b, now))         // m190 / m195: the hold spell's badge, its charge ring
@@ -4280,6 +4321,69 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         if (shook) c.restore()
         if (layered) c.restore()
         return next
+    }
+
+    // ---------------------------------------------------------------- hub81: the breath bar in the cast bar's own look
+    /**
+     * THE BREATH BAR'S PAINT (Hub hub81, [BreathBarView]; the user on test 1545: "It should show below the cast and swing bar"): one mirror
+     * timer into [r] (any canvas: Home's layer, single screen mode's top window) in this bar's own look - the same groove, the standard fill
+     * art tinted [tint] (blue breath, yellow-orange fatigue, grey feign death: its colour taken out, the tint laid on), the spark on its
+     * edge, the same anti-aliased pill and metal rim - [frac] full, the game's [label] on the left and the [time] left on the right ([warn]:
+     * the time light red, under 25 %), all at [alpha]. Draw only.
+     */
+    fun drawMirrorBar(c: Canvas, r: RectF, frac: Float, tint: Int, label: String, time: String, alpha: Float, warn: Boolean) {
+        val w = r.width(); val bh = r.height()
+        if (w <= 8f || bh <= 2f || alpha <= 0.01f) return
+        val save = c.saveLayerAlpha(r.left - 4f, r.top - 4f, r.right + 4f, r.bottom + 4f, (alpha * 255f).toInt().coerceIn(0, 255))
+        try {
+            c.translate(r.left, r.top)
+            val u = bh / 13f
+            val pr = RectF(PILL_MARGIN, 0f, w - PILL_MARGIN, bh)
+            val rad = pr.height() / 2f
+            val layer = c.saveLayer(pr.left - 2f, pr.top - 2f, pr.right + 2f, pr.bottom + 2f, null)
+            val groove = aBarGroove
+            if (groove != null) drawBox(c, groove, -PILL_OVER * u, 0f, w + PILL_OVER * u, bh)
+            else { pSwing.color = Color.rgb(24, 20, 16); pSwing.alpha = 230; c.drawRect(0f, 0f, w, bh, pSwing) }
+            val p = frac.coerceIn(0f, 1f)
+            if (p > 0f) {
+                c.save(); c.clipRect(0f, 0f, w * p, bh)
+                val fill = aBarFill
+                if (fill != null) drawBox(c, fill, 0f, u, w, bh - u, 255, mirrorTint(tint))
+                else { pSwing.color = tint; pSwing.alpha = 255; c.drawRect(0f, u, w, bh - u, pSwing) }
+                c.restore()
+                if (p < 0.999f) {
+                    val x = w * p
+                    val pip = aBarPip
+                    val pw = 8f * u; val ph = 20f * u
+                    if (pip != null) drawBox(c, pip, x - pw / 2f, bh / 2f - ph / 2f, x + pw / 2f, bh / 2f + ph / 2f, 255, greyFilter)
+                    else { pSwing.color = Color.WHITE; pSwing.alpha = 200; c.drawRect(x - 1.5f * u, 0f, x + 1.5f * u, bh, pSwing) }
+                }
+            }
+            mirrorCut.reset(); mirrorCut.fillType = Path.FillType.EVEN_ODD
+            mirrorCut.addRect(pr.left - 3f, pr.top - 3f, pr.right + 3f, pr.bottom + 3f, Path.Direction.CW)
+            mirrorCut.addRoundRect(pr, rad, rad, Path.Direction.CW)
+            c.drawPath(mirrorCut, pPillCut)
+            c.restoreToCount(layer)
+            val rimW = 1.5f * u
+            pPillRim.strokeWidth = rimW; pPillRim.alpha = 255
+            val rim = RectF(pr.left + rimW / 2f, pr.top + rimW / 2f, pr.right - rimW / 2f, pr.bottom - rimW / 2f)
+            c.drawRoundRect(rim, rad - rimW / 2f, rad - rimW / 2f, pPillRim)
+            val tp = mirrorPaint ?: Paint(Paint.ANTI_ALIAS_FLAG).also { mirrorPaint = it }
+            BreathBarView.mirrorWords(c, RectF(0f, 0f, w, bh), label, time, 255, warn, tp)
+        } finally {
+            c.restoreToCount(save)
+        }
+    }
+    private val mirrorCut = Path()
+    private var mirrorPaint: Paint? = null
+    private val mirrorTints = HashMap<Int, ColorFilter>()
+    /** the fill art's colour taken out and [tint] laid on (a touch brighter: the art's flame is mid-grey once desaturated) */
+    private fun mirrorTint(tint: Int): ColorFilter = mirrorTints.getOrPut(tint) {
+        val k = 1.35f / 255f
+        ColorMatrixColorFilter(ColorMatrix().apply {
+            setSaturation(0f)
+            postConcat(ColorMatrix().apply { setScale(Color.red(tint) * k, Color.green(tint) * k, Color.blue(tint) * k, 1f) })
+        })
     }
 
     private val pillR = RectF()
