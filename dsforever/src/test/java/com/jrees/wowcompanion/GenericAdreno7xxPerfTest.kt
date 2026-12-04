@@ -16,7 +16,7 @@ import java.io.File
  */
 class GenericAdreno7xxPerfTest {
     private val root = listOf(File(".."), File(".")).first { File(it, "tools/build_release.py").isFile }
-    private val ASSETS = setOf("turnip-wow-scheduler-test.zip", "turnip-test-mesa-26.3.1.zip")
+    private val ASSETS = setOf("turnip-wow-scheduler-test.zip", "turnip-test-mesa-26.3.1-nostrict.zip")  // custom-thor: our nostrict zip
 
     @After fun reset() {
         RenderSize.lowStep = false; FrameGen.genericProfile = false; GraphicsDriver.profileGeneric = false

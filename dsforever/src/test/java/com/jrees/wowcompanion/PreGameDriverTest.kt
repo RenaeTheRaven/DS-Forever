@@ -91,7 +91,7 @@ class PreGameDriverTest {
         assertTrue("if (v != graphicsDriver || !graphicsDriverPicked)" in settings)
         val launcher = listOf("../app/src/main/java/app/gamenative/ui/screen/wow/WoWForeverScreen.kt",
             "app/src/main/java/app/gamenative/ui/screen/wow/WoWForeverScreen.kt").map { File(it) }.first { it.isFile }.readText()
-        assertTrue("G.markLaunched(choice, pick.driver, pick.note, tuDebug = tu, byDefault = byDefault)" in launcher)
+        assertTrue("G.markLaunched(chosen, pick.driver, pick.note, tuDebug = tu, byDefault = byDefault)" in launcher)  // custom-thor: the saved choice, before G.resolve
         assertTrue("defaultState = { com.jrees.wowcompanion.Settings.graphicsDriverDefaultState = it }" in launcher)
         assertTrue("Settings.graphicsDriverDefaultState = G.DEFAULT_FAILED" in launcher)
     }

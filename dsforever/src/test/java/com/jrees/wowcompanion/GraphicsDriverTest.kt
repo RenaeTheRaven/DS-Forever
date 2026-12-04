@@ -65,7 +65,7 @@ class GraphicsDriverTest {
         assertEquals("Mesa 27 did not unpack: the profile's own", rec, GraphicsDriver.pick(M27, rec, true, false).driver)
         val with = read("app/src/main/java/app/gamenative/ui/screen/wow/WoWForeverScreen.kt").substringAfter("private fun withDriverChoice(").substringBefore("\n}\n")
         assertTrue("val choice = G.resolve(chosen, takes, G.assets)" in with)
-        assertTrue("G.markLaunched(chosen, pick.driver, pick.note)" in with)
+        assertTrue("G.markLaunched(chosen, pick.driver, pick.note, tuDebug = tu, byDefault = byDefault)" in with)
         for (lang in listOf("es", "fr")) assertTrue(lang, "\"Stock\":" in read("companion/app/src/main/assets/companion/i18n/$lang.json"))
     }
 
@@ -73,7 +73,7 @@ class GraphicsDriverTest {
         val rec = "Turnip-WoW-scheduler-test"
         assertEquals(GraphicsDriver.Pick(rec, ""), GraphicsDriver.pick(REC, rec, takesTests = true, installed = false))
         assertEquals(GraphicsDriver.Pick("Turnip-V32-RP6sched", ""), GraphicsDriver.pick(REC, "Turnip-V32-RP6sched", false, false))
-        assertEquals(GraphicsDriver.Pick("Turnip-Test-Mesa-26.3.1", ""), GraphicsDriver.pick(TEST, rec, true, true))
+        assertEquals(GraphicsDriver.Pick("Turnip-Test-Mesa-26.3.1-nostrict", ""), GraphicsDriver.pick(TEST, rec, true, true))  // custom-thor: our nostrict build
         assertEquals(rec, GraphicsDriver.pick(TEST, rec, true, installed = false).driver)
         assertTrue(GraphicsDriver.pick(TEST, rec, true, false).note.contains("did not unpack"))
         val on8xx = GraphicsDriver.pick(TEST, "Turnip-V32-RP6sched", takesTests = false, installed = false)
@@ -87,7 +87,8 @@ class GraphicsDriverTest {
         assertTrue("private const val DEFAULT_DRIVER = \"Turnip-WoW-scheduler-test\"" in s)
         assertTrue("installDriver(context, DEFAULT_DRIVER, \"turnip-wow-scheduler-test.zip\", onStatus)" in s)
         assertTrue("installDriver(context, ADRENO_8XX_DRIVER, \"turnip-V32-RP6sched.zip\", onStatus)" in s)
-        assertTrue("GpuProfile(DEFAULT_DRIVER, \"noconform\", \"1920x1080\", \"Adreno 740\"" in s)
+        // custom-thor: 720p on the Adreno 740 (.ds-resolution / Render size override)
+        assertTrue("GpuProfile(DEFAULT_DRIVER, \"noconform\", screen, \"Adreno 740\"" in s)
         // the choice: the profile itself when the pick is its own driver; the test unpack only for a test choice on a profile that takes it
         val with = s.substringAfter("private fun withDriverChoice(").substringBefore("\n}\n")
         assertTrue("(if (pick.driver == profile.driver && tu == profile.tuDebug) profile else profile.copy(driver = pick.driver, tuDebug = tu))" in with)
@@ -154,9 +155,10 @@ class GraphicsDriverTest {
     }
 
     @Test fun theDriversOwnMetaGivesItsVersion() {
+        // custom-thor: the licence folder keeps upstream's strict build's meta; our zip's own meta is the -nostrict one
         val test = read("licenses/turnip-test-mesa-26.3.1/meta.json")
-        assertEquals(TEST.version, GraphicsDriver.metaVersion(test))
-        assertTrue("its meta's name is its folder (the launcher never unpacks a folder again)", "\"name\": \"${TEST.folder}\"" in test)
+        assertEquals("26.3.1-dsf-icd", GraphicsDriver.metaVersion(test))
+        assertTrue("\"name\": \"Turnip-Test-Mesa-26.3.1\"" in test)
         assertTrue("\"libraryName\": \"libvulkan_freedreno.so\"" in test)
         assertEquals("26.1.99-fe067b17d9-wow-test", GraphicsDriver.metaVersion(read("licenses/turnip-scheduler/meta.json")))
         assertNull(GraphicsDriver.metaVersion("{}"))
@@ -247,16 +249,17 @@ class GraphicsDriverTest {
 
     @Test fun theZipItsPinItsNoticesAndTheReleaseCheckAgree() {
         val pin = read("tools/components-test-drivers.sha256").trim().lines()
-        assertEquals("3272d6189aa4202898457503236dad88980691fc0347fe56c60888cc73d09a33  ${TEST.asset}", pin[0])
+        assertEquals("95a028aeb061263868e828a06f873151151fd54939d19bf8ca4d56bfd4000e94  ${TEST.asset}", pin[0])  // custom-thor: nostrict zip
         // the four originals' manifest stays upstream's
         assertFalse(TEST.asset!! in read("tools/components.sha256"))
         val br = read("tools/build_release.py")
-        assertTrue("TEST_DRIVERS = (\"${TEST.asset}\", \"${GraphicsDriver.Choice.DD_TURNIP.asset}\")" in br)
+        assertTrue("TEST_DRIVERS = (\"${TEST.asset}\", \"${GraphicsDriver.Choice.TEST_MESA27.asset}\", \"${GraphicsDriver.Choice.DD_TURNIP.asset}\")" in br)  // custom-thor: + Mesa 27 R3
         assertTrue("\"tools/components-test-drivers.sha256\"" in br)
         assertTrue("checkTestDrivers" in read("app/build.gradle.kts"))
         // notices: the app's copies and the licence folder
         for (f in listOf("RELEASE_NOTICES.md", "app/src/main/assets/notices/RELEASE_NOTICES.md.txt", "THIRD_PARTY_NOTICES",
-                "app/src/main/assets/notices/THIRD_PARTY_NOTICES.txt", "SOURCE_PROVENANCE.md")) assertTrue(f, TEST.asset in read(f))
+                "app/src/main/assets/notices/THIRD_PARTY_NOTICES.txt", "SOURCE_PROVENANCE.md"))
+            assertTrue(f, TEST.asset!!.removeSuffix("-nostrict.zip") in read(f))  // custom-thor: the notices name upstream's Mesa 26.3.1 zip; ours is the same source, android-strict off
         for (n in listOf("LICENSE-MIT", "LICENSE-Apache-2.0", "LICENSE-BSL-1.0", "LICENSE-SGI-B-2.0", "LICENSE-GPL-2.0-only",
                 "LICENSE-GPL-1.0-or-later", "mesa-docs-license.rst", "SOURCE.txt", "0001-android-export-vk_icd-entrypoints.diff")) {
             assertTrue(n, File(root, "licenses/turnip-test-mesa-26.3.1/$n").isFile)
