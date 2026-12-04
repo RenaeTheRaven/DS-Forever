@@ -655,6 +655,23 @@ when a player picks "Test: Mesa 27 R3"; the default "Recommended" never uses it)
 - Built with their build_turnip.sh's patches and order, plus the vk_icd export and `-Dandroid-strict=false`. The whole source
   difference from Mesa is `mesa27-r3-dsf.diff` (in the zip and the licence folder). Recipe: `tools/turnip-test/custom-thor/`.
 
+---
+
+## Mesa Turnip 27 R3 rebased onto Mesa main 88cac0c4, third opt-in test driver (custom-thor)
+
+**Component:** `turnip-test-mesa-27.0-r3-main.zip` (bundled component; unpacked to `contents/adrenotools/Turnip-Test-Mesa-27.0-R3-main-dsf/`
+only when a player picks "Test: Mesa 27 R3 (Dec 4)"; the default "Recommended" never uses it)
+
+| Part | Upstream | Revision | Licence |
+|---|---|---|---|
+| Mesa Turnip (`libvulkan_freedreno.so`, freedreno Vulkan, KGSL) | https://gitlab.freedesktop.org/mesa/mesa | main `88cac0c436c7fcf6f8b196808aeb525babf84a6b` | Mostly MIT; individual files carry their own SPDX terms (texts in the zip) |
+| StevenMXZ's Turnip patches (a6xx / a7xx / a8xx, Android gralloc / UBWC) | https://github.com/StevenMXZ/Adreno-Tools-Drivers | `4b796491db77b896852354e5484a0ac839e63adc` (release v40, "Turnip v27.0.0-R3"), rebased | GPL-3.0 (licence and CREDITS.md in the zip) |
+| vk_icd export patch (`tools/turnip-test/mkpatch.py`) | this project | - | the patched files' terms (MIT) |
+| LLVM libc++ / libc++abi (linked statically by the NDK, `-static-libstdc++`) | Android NDK r27c | 27.2.12479018 | Apache-2.0 WITH LLVM-exception (`licenses/ndk/NDK-TOOLCHAIN-NOTICE.txt`) |
+
+- The R3 patch set applied on its own base c5ef4bdf, then rebased onto 88cac0c4 (four conflicts and two follow-ups, listed in
+  `tools/turnip-test/custom-thor/build_mesa27_r3_main.sh`). The whole source difference from Mesa is `mesa27-r3-main-dsf.diff`.
+
 
 ---
 

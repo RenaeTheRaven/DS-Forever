@@ -32,7 +32,7 @@ class GraphicsDriverTest {
         assertEquals(TEST, GraphicsDriver.sanitize("test-mesa-26.3.1"))
         assertEquals(STOCK, GraphicsDriver.sanitize("stock"))
         assertEquals("Mesa 27 R3 is Recommended now: its old saved id = Recommended", REC, GraphicsDriver.sanitize("test-mesa-27.0-r3"))
-        assertEquals(listOf("Recommended", "Stock", "Test: Mesa 26.3.1", "Test: Mesa 27 R3", "DD-Turnip 1.1.0 (DroidDeck)"), GraphicsDriver.Choice.values().map { it.label })
+        assertEquals(listOf("Recommended", "Stock", "Test: Mesa 26.3.1", "Test: Mesa 27 R3", "Test: Mesa 27 R3 (Dec 4)", "DD-Turnip 1.1.0 (DroidDeck)"), GraphicsDriver.Choice.values().map { it.label })
         assertEquals(GraphicsDriver.Choice.DD_TURNIP, GraphicsDriver.sanitize("dd-turnip-1.1.0"))
         // Settings' getter: nothing saved = the device's default (Recommended everywhere but the Duo's test builds, 1561)
         assertTrue("GraphicsDriver.resolve(prefs?.getString(GraphicsDriver.KEY, null), GraphicsDriver.duoDefault" in read("companion/app/src/main/java/com/jrees/wowcompanion/Settings.kt"))
@@ -253,7 +253,7 @@ class GraphicsDriverTest {
         // the four originals' manifest stays upstream's
         assertFalse(TEST.asset!! in read("tools/components.sha256"))
         val br = read("tools/build_release.py")
-        assertTrue("TEST_DRIVERS = (\"${TEST.asset}\", \"${GraphicsDriver.Choice.TEST_MESA27.asset}\", \"${GraphicsDriver.Choice.DD_TURNIP.asset}\")" in br)  // custom-thor: + Mesa 27 R3
+        assertTrue("TEST_DRIVERS = (\"${TEST.asset}\", \"${GraphicsDriver.Choice.TEST_MESA27.asset}\", \"${GraphicsDriver.Choice.DD_TURNIP.asset}\", \"${GraphicsDriver.Choice.TEST_MESA27_MAIN.asset}\")" in br)  // custom-thor: + Mesa 27 R3
         assertTrue("\"tools/components-test-drivers.sha256\"" in br)
         assertTrue("checkTestDrivers" in read("app/build.gradle.kts"))
         // notices: the app's copies and the licence folder
@@ -280,7 +280,7 @@ class GraphicsDriverTest {
         assertEquals("Recomendada", Tr.t("Recommended", "es"))                 // (the shared key: untouched)
         assertEquals("Controlador gráfico", Tr.t(GraphicsDriver.ROW_ID, "es"))
         // English (the JVM's usual language): the row shows the plain labels; a test driver's words are always its label
-        if (Tr.lang() == "en") assertEquals(listOf("Recommended", "Stock", "Test: Mesa 26.3.1", "Test: Mesa 27 R3", "DD-Turnip 1.1.0"),
+        if (Tr.lang() == "en") assertEquals(listOf("Recommended", "Stock", "Test: Mesa 26.3.1", "Test: Mesa 27 R3", "R3 (Dec 4)", "DD-Turnip 1.1.0"),
             GraphicsDriver.Choice.values().map { GraphicsDriver.words(it) })
         assertEquals(TEST.label, GraphicsDriver.words(TEST))
         // both drawings of the row use the row's words, never the bare label

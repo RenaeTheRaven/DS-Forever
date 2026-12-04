@@ -72,6 +72,11 @@ object GraphicsDriver {
         // gralloc/UBWC patches) rebuilt with the vk_icd exports (their release has only HMI) and android-strict off
         // (tools/turnip-test/custom-thor/build_mesa27_r3.sh). Experimental.
         TEST_MESA27("test-mesa-27.0-r3", "Test: Mesa 27 R3", "Turnip-Test-Mesa-27.0-R3-dsf", "turnip-test-mesa-27.0-r3.zip", "27.0.0-devel-r3-dsf", listed = false),
+        // custom-thor (2026-12-04, the user picked "R3's patches on today's Mesa"): the same R3 patch set rebased onto Mesa main 88cac0c4
+        // (2026-12-04: ir3 sync fixes incl. a4a7807c, occlusion query fixes, descriptor prefetch limits measured on a740, ...).
+        // tools/turnip-test/custom-thor/build_mesa27_r3_main.sh. Opt-in; Recommended stays R3.
+        TEST_MESA27_MAIN("test-mesa-27.0-r3-main", "Test: Mesa 27 R3 (Dec 4)", "Turnip-Test-Mesa-27.0-R3-main-dsf", "turnip-test-mesa-27.0-r3-main.zip",
+            "27.0.0-devel-r3main-88cac0c4-dsf", seg = "R3 (Dec 4)"),
         DD_TURNIP("dd-turnip-1.1.0", "DD-Turnip 1.1.0 (DroidDeck)", "DD-Turnip-1.1.0-DSF-ICD", "dd-turnip-1.1.0.zip", "DD-Turnip-v1.1.0-dsf-icd",
             seg = "DD-Turnip 1.1.0", a7xxOnly = true, sysmemOnGeneric = true),
     }
