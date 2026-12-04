@@ -189,7 +189,8 @@ class AddonTilesRoomTest {
         assertEquals(View.VISIBLE, gb.box.visibility)
         assertEquals("no heading", View.GONE, gb.heading.visibility)
         assertTrue(SettingsTabs.Group.CARDS in r.open)
-        assertEquals(listOf("polestar", "spoken", "manners", "foreverlootsparkles"), cards(r).cardIds())
+        // Forever Smart Graphics' card in every build (2026-12-03, release builds: "show the card"), after Loot Sparkles
+        assertEquals(listOf("polestar", "spoken", "manners", "foreverlootsparkles", "foreversmartgraphics"), cards(r).cardIds())
         val boxes = cardBoxes(r).values.toList()
         for (b in boxes) { assertEquals(GameUiTiles.TILE_W, b.width(), 0.5f); assertEquals(GameUiTiles.TILE_H, b.height(), 0.01f) }
         assertEquals("one row", 1, boxes.map { it.top }.distinct().size)
@@ -329,7 +330,7 @@ class AddonTilesRoomTest {
         installed("questtrail"); ThirdPartyAddons.setCore(ThirdPartyAddons.QUESTTRAIL, true)
         Settings.polestarGuide = PolestarGuide.ON; installed("polestar", "questtrail")
         val r = room()
-        assertEquals(listOf("polestar", "spoken", "manners", "foreverlootsparkles", "questtrail"), cards(r).cardIds())
+        assertEquals(listOf("polestar", "spoken", "manners", "foreverlootsparkles", "foreversmartgraphics", "questtrail"), cards(r).cardIds())
         open(r, "questtrail")
         assertEquals(listOf("core"), cards(r).bandKeys())
         shot(r, "add_08_band_questtrail")
@@ -535,7 +536,16 @@ class AddonTilesRoomTest {
      * takes it; then "Tested version" with Go back; an untested version in says so; Go back says when it happens. es / fr words.
      */
     @Test fun aNewerVersionIsANoticeWithUpdateThenGoBack() {
-        val a = ThirdPartyAddons.SPOKEN
+        // int/1549: Spoken is HELD on 3.13.2 since fix/spoken-hold (no notice, no Update), so the notice / Update / Go back flow is
+        // shown on an unheld copy of it, put in the registry for this test only
+        val all = ThirdPartyAddons.ALL
+        val a = ThirdPartyAddons.SPOKEN.copy(held = null)
+        val reg = ThirdPartyAddons::class.java.getDeclaredField("ALL").apply { isAccessible = true }   // its setter is the module's own
+        reg.set(null, all.map { if (it.id == a.id) a else it })
+        try { newerVersionFlow(a) } finally { reg.set(null, all) }
+    }
+
+    private fun newerVersionFlow(a: ThirdPartyAddons.Addon) {
         installed("spoken"); ThirdPartyAddons.setCore(a, true)
         val st = stateF.get(ThirdPartyAddons) as JSONObject
         st.put("spoken/core/latest", JSONObject().put("tag", "spoken/v3.14.0").put("asset", "Spoken-3.14.0.zip").put("bytes", 73_000_000L)

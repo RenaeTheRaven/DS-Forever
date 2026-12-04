@@ -21,7 +21,7 @@ COMPONENT_NAMES = (
 COMPONENT_PREFIX = "assets/bundled_components/"
 # OPT-IN TEST DRIVERS (2026-11-23; GraphicsDriver.kt): extra bundled components built by DS Forever itself (tools/turnip-test/),
 # pinned in their own tools/components-test-drivers.sha256 so the original manifest and fetch script stay byte-for-byte upstream's.
-TEST_DRIVERS = ("turnip-test-mesa-26.3.1-nostrict.zip", "turnip-test-mesa-27.0-r3.zip")
+TEST_DRIVERS = ("turnip-test-mesa-26.3.1-nostrict.zip", "turnip-test-mesa-27.0-r3.zip", "dd-turnip-1.1.0.zip")
 BUNDLED = COMPONENT_NAMES + TEST_DRIVERS
 # The Proton package ships trimmed of its unused 32-bit Windows files (tools/trim_proton_i386.py, after WoW Forever for Android
 # v2.4.4 55b0bd23): tools/components.sha256 still pins the original download, tools/components-trimmed.sha256 the shipped file.
@@ -159,6 +159,9 @@ def main():
     parser.add_argument("--companion", type=Path, default=root / 'companion')
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--offline", action='store_true')
+    # a TEST build (the owner, 2026-12-01: Forever Smart Graphics "only in your test build"): BuildConfig.TEST_BUILD true, so the
+    # test-only add-ons are installed for everyone; without it (every release) the flag is false
+    parser.add_argument("--test-build", action='store_true')
     args = parser.parse_args()
     launcher, companion, out = (p.resolve() for p in (args.launcher, args.companion, args.out))
     for repository in (launcher, companion):
@@ -186,9 +189,10 @@ def main():
         raise ValueError('Set ANDROID_HOME; install Android build-tools36.1.0')
     env.update({"ANDROID_HOME": str(sdk), "AAPT2": str(aapt), "TMP": str(out), "TEMP": str(out)})
     command = ["cmd", "/c", str(launcher / "gradlew.bat"), "--no-daemon", "--no-configuration-cache",
-               "--max-workers=1", "-Dorg.gradle.parallel=false", "-Dorg.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8",
+               "--max-workers=1", "-Dorg.gradle.parallel=false", "-Dorg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8",
                "-Pkotlin.compiler.execution.strategy=in-process", "-PdsAppDir=" + str(companion / "app/src/main"),
                ":app:assembleModernRelease"]
+    command.insert(-1, "-PdsfTestBuild=" + ("true" if args.test_build else "false"))
     if args.offline:
         command.insert(3, '--offline')
     print("Building isolated candidate; log:", log, flush=True)
@@ -252,6 +256,7 @@ def main():
               "apk_jni_callbacks": "PASS", "apk_callback_audit": "PASS",
               "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
               "versionName": token, "versionCode": code, "release_repo":"Jreese702/DS-Forever",
+              "test_build": bool(args.test_build),
               "status": "local release-prep artifact; not installed or published"}
     (out / 'SHA256SUMS').write_text(report['sha256'] + '  ' + apk.name + '\n', encoding='ascii')
     (out / (apk.stem + ".json")).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

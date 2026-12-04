@@ -96,6 +96,12 @@ class SettingsView(context: Context, val onReload: () -> Unit) : View(context) {
     /** an add-on's own settings, on the bottom screen (Manners' / QuestTrail's): the host leaves Settings and asks the game to open them */
     var onAddonSettings: (ThirdPartyAddons.Addon) -> Unit = {}
         get() = hub?.onAddonSettings ?: field
+    /** an add-on's own tab of ours (AddonOpen): [addonCanOpen] = it can show now (its band's Open line shows); [onAddonOpen] = Open
+     *  pressed: the host leaves Settings for that room on that tab */
+    var addonCanOpen: (AddonOpen.Dest) -> Boolean = { false }
+        get() = hub?.addonCanOpen ?: field
+    var onAddonOpen: (AddonOpen.Dest) -> Unit = {}
+        get() = hub?.onAddonOpen ?: field
     /** General > Help > Support the Project (SupportLink): the host opens [url] in the browser as its other links; false = no browser */
     var onOpenUrl: (String) -> Boolean = { false }
         get() = hub?.onOpenUrl ?: field
@@ -160,7 +166,7 @@ class SettingsView(context: Context, val onReload: () -> Unit) : View(context) {
 
     /** every hit box empty: a block not drawn presses nothing */
     private fun clearBoxes() {
-        rowHits.clear(); sbHits.clear()
+        rowHits.clear(); sbHits.clear(); sbOrBox.clear(); sbRowBox.clear(); sbFirstChoice = null
         btnImport.setEmpty(); btnImportInstall.setEmpty(); btnImportCancel.setEmpty(); importRemove.clear(); importUnqueue.clear()
         voiceModelBtn.clear()
     }
@@ -288,31 +294,44 @@ class SettingsView(context: Context, val onReload: () -> Unit) : View(context) {
     private var sbChoose: String? = null
     private var sbNote: String? = null
     private val sbHits = ArrayList<Pair<RectF, () -> Unit>>()
+    /** m210 (the user, 2026-11-30: "When selecting an or in smart y the options appear at the bottom of the list and its confusing"):
+     *  each buff row's Or button and each row's box as last drawn, and the first "Or" choice under its row - where the cursor lands */
+    private val sbOrBox = HashMap<Int, RectF>()
+    private val sbRowBox = HashMap<Int, RectF>()
+    private var sbFirstChoice: RectF? = null
+    /** the room's cursor onto a box of this view once it is laid out again (SettingsRoom: its pad's land); null = no pad */
+    var onLand: ((() -> RectF?) -> Unit)? = null
+
+    /** the cursor back on row [r]'s Or button (its row when the Or is gone: ten on the row) once the list is drawn again */
+    private fun landOnRow(r: Int) { onLand?.invoke { sbOrBox[r]?.let { RectF(it) } ?: sbRowBox[r]?.let { RectF(it) } } }
 
     /** m127: the add-on's answer to an edit (smartyack): a refusal is said on the Add row; a done edit clears the note */
     fun onSmartAck(op: String, ok: Boolean, why: String?) {
         slices?.forEach { it.onSmartAck(op, ok, why) }
         if (op == "on" || op == "off") return
+        if (op == "level" && !ok) sbMissSent.clear()                         // m212: refused - the list's own value again
         sbNote = if (ok) null else (why?.takeIf { it.isNotBlank() } ?: "Not taken")
         invalidate()
     }
 
-    /** the section's lines, in order: "none", "toggle", a row's index, "add"; while choosing: a Buff or a kind ("k:food"), "cancel" */
+    /** the section's lines, in order: "none", "toggle", a row's index, "add"; while choosing: a Buff or a kind ("k:food"), "cancel".
+     *  m210: an "Or"'s choices and its Cancel come right UNDER the row being edited, not after the list */
     private fun sbLines(): List<Any> {
         val d = smartDoc() ?: return listOf("none")
         // m76: the On / Off row first; the rest only while Smart Y is on (the user: "hide the other settings until it's turned on")
         if (!SmartYModel.rowsShown(d)) return listOf("toggle")
         val out = ArrayList<Any>(listOf("toggle"))
         if (d.fixedFood) { out += "food"; out += "water" }                  // an add-on before m127: Food / Water fixed on top
-        for (r in d.rows.indices) out += r
         val choose = sbChoose
-        if (choose == null) { out += "add"; return out }
         val sel = sbSel
-        when {
-            choose == "add" -> { SmartYModel.kindChoices(d).forEach { out += "k:$it" }; out.addAll(SmartYModel.addChoices(d)) }
-            sel != null && choose == "addor" -> out.addAll(SmartYModel.orChoices(d, sel))
+        for (r in d.rows.indices) {
+            out += r
+            if (choose == "addor" && sel == r) { out.addAll(SmartYModel.orChoices(d, r)); out += "cancel" }
         }
-        out += "cancel"
+        when (choose) {
+            null -> out += "add"
+            "add" -> { SmartYModel.kindChoices(d).forEach { out += "k:$it" }; out.addAll(SmartYModel.addChoices(d)); out += "cancel" }
+        }
         return out
     }
 
@@ -351,12 +370,44 @@ class SettingsView(context: Context, val onReload: () -> Unit) : View(context) {
         }
     }
 
-    /** one row of the list: its pictures, its name and tag, its four buttons */
+    /** m212: a - / + press the add-on's list does not say yet: kind -> (the value sent, when); shown at once, until the list says it,
+     *  the add-on refuses it, or 3 s pass */
+    private val sbMissSent = HashMap<String, Pair<Int, Long>>()
+
+    /** m212: Food / Water's "% missing" as shown (a press not yet in the list first); null = no control */
+    private fun sbMiss(d: SmartYModel.Doc, kind: String): Int? {
+        val base = SmartYModel.miss(d, kind) ?: return null
+        val p = sbMissSent[kind] ?: return base
+        if (base == p.first || android.os.SystemClock.uptimeMillis() - p.second > 3000L) { sbMissSent.remove(kind); return base }
+        return p.first
+    }
+
+    private fun sbSetMiss(d: SmartYModel.Doc, r: Int, kind: String, v: Int) {
+        val taps = SmartYModel.levelTaps(d, r, v)
+        sbSel = null; sbChoose = null
+        sbNote = when {
+            taps == null -> "Not taken"
+            smartTaps(taps) -> { sbMissSent[kind] = v to android.os.SystemClock.uptimeMillis(); null }
+            else -> "Game not live"
+        }
+        invalidate()
+    }
+
+    /** row [r]'s tag as drawn (m212: Food / Water say their "% missing"); null = none */
+    fun smartRowTag(r: Int): String? {
+        val d = smartDoc() ?: return null
+        val row = d.rows.getOrNull(r) ?: return null
+        if (row.isBuff) return null
+        return sbMiss(d, row.kind)?.let { SmartYModel.missTag(it) } ?: SmartYModel.kindTag(row.kind)
+    }
+
+    /** one row of the list: its pictures, its name and tag, its four buttons (m212: Food / Water's - / + too) */
     private fun drawSbRow(c: Canvas, d: SmartYModel.Doc, r: Int, y: Float) {
         val box = RectF(16f, y, width - 16f, y + ROW_H)
         val row = d.rows[r]
         val label = SmartYModel.label(d, r)
         rowHits.add(RectF(box) to label)
+        sbRowBox[r] = RectF(box)
         pFill.color = Theme.raised
         c.drawRoundRect(box, 8f, 8f, pFill)
         if (sbChoose == "addor" && sbSel == r) UiKit.selectedRow(c, box)
@@ -369,11 +420,27 @@ class SettingsView(context: Context, val onReload: () -> Unit) : View(context) {
         UiKit.square(c, "exit", xr.centerX(), xr.centerY(), bs, if (canEdit) UiKit.Button.UP else UiKit.Button.DISABLED)
         if (canEdit) sbHits += RectF(xr) to { sbSend(SmartYModel.rowTaps(d, r, "remove"), "Removed") }
         bx -= bs + gap
+        // m212: Food / Water's "% missing": its + then its - (10 to 90 in tens; greyed at the ends)
+        val mv = if (row.isBuff) null else sbMiss(d, row.kind)
+        if (mv != null) {
+            for (dir in listOf(+1, -1)) {
+                val b = sq()
+                val next = SmartYModel.stepMiss(mv, dir)
+                val on = canEdit && next != null
+                UiKit.square(c, if (dir > 0) "plus" else "minus", b.centerX(), b.centerY(), bs, if (on) UiKit.Button.UP else UiKit.Button.DISABLED)
+                if (on && next != null) sbHits += RectF(b) to { sbSetMiss(d, r, row.kind, next) }
+                bx -= bs + gap
+            }
+        }
         if (row.isBuff) {
             val orr = sq()
             val canOr = canEdit && row.ids.size < SmartYModel.MAX_OR
             UiKit.choice(c, orr, "Or", false, enabled = canOr, textSize = SEG_TEXT)
-            if (canOr) sbHits += RectF(orr) to { sbSel = r; sbChoose = "addor"; sbNote = null }
+            if (canOr) {
+                sbOrBox[r] = RectF(orr)
+                // m210: the choices open under this row, the cursor on the first of them
+                sbHits += RectF(orr) to { sbSel = r; sbChoose = "addor"; sbNote = null; onLand?.invoke { sbFirstChoice?.let { RectF(it) } } }
+            }
             bx -= bs + gap
         }
         val down = sq()
@@ -419,7 +486,7 @@ class SettingsView(context: Context, val onReload: () -> Unit) : View(context) {
         val shown = if (or) names.joinToString(" / ") else if (row.isBuff) label else Tr.t(label)
         c.drawText(fit(pLabel, shown, right - tx), tx, box.top + 41f, pLabel)
         val tag = when {
-            !row.isBuff -> SmartYModel.kindTag(row.kind)
+            !row.isBuff -> smartRowTag(r)
             row.ids.any { NoMana.has(it) } -> "no mana"
             or -> "any one"
             d.list.firstOrNull { it.id == row.ids[0] }?.imbue == true -> "weapon"
@@ -478,6 +545,7 @@ class SettingsView(context: Context, val onReload: () -> Unit) : View(context) {
                 line is SmartYModel.Buff && d != null -> {
                     val b = line
                     val choose = sbChoose
+                    if (sbFirstChoice == null) sbFirstChoice = RectF(box)
                     rowHits.add(RectF(box) to b.name)
                     pFill.color = Theme.raised; c.drawRoundRect(box, 8f, 8f, pFill)
                     UiKit.auraRow(c, box, Icons.get(b.icon), b.name)
@@ -486,14 +554,15 @@ class SettingsView(context: Context, val onReload: () -> Unit) : View(context) {
                         val sel = sbSel
                         when {
                             choose == "add" -> sbSend(SmartYModel.addTaps(d, cells), "Added")
-                            sel != null && choose == "addor" -> sbSend(SmartYModel.spellTaps(d, sel, "addor", cells), "Added")
+                            sel != null && choose == "addor" -> { sbSend(SmartYModel.spellTaps(d, sel, "addor", cells), "Added"); landOnRow(sel) }
                         }
                     }
                 }
                 line == "cancel" -> row(c, y, "Cancel", "", enabled = true) { b ->
+                    if (sbChoose == "addor" && sbFirstChoice == null) sbFirstChoice = RectF(box)   // no choice left: the cursor on Cancel
                     val bb = RectF(b.right - 14f - 72f, b.centerY() - 36f, b.right - 14f, b.centerY() + 36f)
                     UiKit.closeX(c, bb.centerX(), bb.centerY(), 72f)
-                    sbHits += RectF(box) to { sbChoose = null; sbSel = null }
+                    sbHits += RectF(box) to { val back = sbSel.takeIf { sbChoose == "addor" }; sbChoose = null; sbSel = null; back?.let { landOnRow(it) } }
                     bb
                 }
             }

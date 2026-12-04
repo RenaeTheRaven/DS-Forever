@@ -525,7 +525,12 @@ class PadTabPage(
         if (lb == lbHeld) return
         lbHeld = lb
         if (lb || ctl?.on != true) return
-        if (boxOpenNow() == null) {                                     // p30: the chooser open too (LB is the room's tab before)
+        if (boxOpenNow() == null && lrOnChooser()) {
+            // PadTabCtl p66: the chooser open = LB is ITS tab before (no wrap), shown at once as a finger's tab is (until the add-on agrees)
+            val keys = map?.let { chooserTabs(it) }.orEmpty()
+            val i = keys.indexOf(chooserList()) - 1
+            if (i >= 0) { cTabWant = keys[i]; cTabUntil = SystemClock.uptimeMillis() + ECHO_MS; scroll = 0f; host.invalidate() }
+        } else if (boxOpenNow() == null) {
             // p53: the tab before among those shown (the DS tab never; Party mode only while it is allowed); p56: the situations' row
             // order (Out of combat, In combat, Party mode, Spell radial), the device kept (a bar's slot: the situation's bar before)
             val row = SITUATIONS.filter { it != "party" || GameUi.partyModeOn() }
@@ -665,10 +670,12 @@ class PadTabPage(
         if (carry != null) UiKit.carried(c, carryIcon(m, carry), cbTile(pos))
         drawFly(c)
     }
-    /** p55: a cast bar slot's own picture */
-    private fun cbIcon(s: CastStripModel.Slot): android.graphics.Bitmap? =
-        if (s.kind == CastStripModel.Kind.COMMAND && PadMapModel.kitArt(s.key) != null) UiKit.tex(PadMapModel.kitArt(s.key)!!)
+    /** p55: a cast bar slot's own picture (q9: a spell radial's command wears its picked spell) */
+    private fun cbIcon(s0: CastStripModel.Slot): android.graphics.Bitmap? {
+        val s = CastStripModel.radialFaced(s0) ?: s0
+        return if (s.kind == CastStripModel.Kind.COMMAND && PadMapModel.kitArt(s.key) != null) UiKit.tex(PadMapModel.kitArt(s.key)!!)
         else (s.icon ?: CastStripView.MACRO_QMARK.takeIf { s.kind == CastStripModel.Kind.MACRO })?.let { Icons.get(it) ?: UiKit.icon(it) }
+    }
     /** the form row shows: In combat (a character with forms), or out of combat while the game lays a form bar (PadMap m57, the user's A) */
     private fun formsShown(m: PadMapModel.Map) = m.forms.isNotEmpty() && (cv() == "combat" || (cv() == "normal" && m.stance != null))
     /** p56: the form row's note, drawn on screen under the controller (outside its 0.8 picture) */
@@ -812,7 +819,7 @@ class PadTabPage(
     private fun holdChooser(): Boolean = ctl?.takeIf { it.on }?.chooser?.hold == true     // (a finger's takeover keeps the add-on's chooser)
 
     /** p11 the chooser's tabs (the user 2026-10-07: "in the controller menu, when assigning a spell, the spell menu needs some tabs. start on spells, then general (including professions), then extra"); a fight spell's chooser has no Extra */
-    private fun chooserTabs(m: PadMapModel.Map) = ChooserTabs.keys(onlySpells(m), stick = stickHere())   // p52: a stick: all five  // p14; p34: the DS tab ("dstool"); p39: In combat too
+    private fun chooserTabs(m: PadMapModel.Map) = ChooserTabs.keys(onlySpells(m), stick = stickHere(), mountsTab = mountsTab())   // p52: a stick: all five  // p14; p34: the DS tab ("dstool"); p39: In combat too
     /** p34 (the user 2026-11-10: "add a 4th skill assignment category where we can add the DS toolbar buttons to any button slot"): DS
      *  Forever's own commands (keys "DS..."), the chooser's DS tab, out of Extra; each keeps its place in the padmap doc's list (the
      *  "extra" pad row counts by it) */
@@ -823,11 +830,17 @@ class PadTabPage(
     /** p35 (the user: "the Home bar button should have the normal swirl Icon"): a command's picture; Home Bar wears the bar's own swirl */
     private fun cmdIcon(c: PadMapModel.Command?) = PadMapModel.kitArt(c?.key)?.let { UiKit.tex(it) } ?: c?.let { Icons.get(it.icon) }     // p35 / m170: the kit's
 
+    /** PadTabCtl p67 (feat/wheel-game-windows; the owner, 2026-12-02: "Also mounds should be options in controller bindings"): the
+     *  chooser's own Mounts tab (an older add-on: Mounts stays Extra's category) */
+    private fun mountsTab(): Boolean = ctl?.mountsTab ?: true
+    /** the tabs that are not spells (a fight spell's chooser shows the spell tabs instead) */
+    private fun wholeList(list: String) = list == "extra" || list == "macros" || list == "mounts"
+
     private fun rowsOf(list0: String, book: SpellsModel.Book?, m: PadMapModel.Map): List<Thing> {
         val list = if (list0 == "dstool") "extra" else list0                // p58: the DS tab is Extra's DS Forever category
         // p52 (PadMap m157): a stick lists what the eight list (p49's four-bindings list is gone)
-        if ((list != "extra" && list != "macros") || onlySpells(m)) {
-            val which = if (list == "extra" || list == "macros") "spells" else list
+        if (!wholeList(list) || onlySpells(m) || (list == "mounts" && !mountsTab())) {
+            val which = if (wholeList(list)) "spells" else list
             // the combat view leaves out the spells already on the button (the same spell in and out of a fight only spends a macro)
             val skip = if (fight() && !holdChooser()) PadMapModel.onButton(slotOf(m, shown(), pos)) else emptySet()
             val spells = book?.let { b -> SpellsModel.tabSpells(b, which).filter { (it.spellId ?: it.actionId) !in skip }.map { Thing.Spell(it) } }
@@ -836,6 +849,8 @@ class PadTabPage(
             return spells
         }
         if (list == "macros") return m.macs.mapIndexed { i, x -> Thing.Macro(x, i) }      // p58 (PadMap m177): the player's macros
+        // p67: the character's mounts, a tab of their own (the "extra" row still counts them after the commands and the bindings)
+        if (list == "mounts") return (m.commands.size + m.binds.size).let { n0 -> m.mounts.mapIndexed { j, x -> Thing.Mount(x, n0 + j) } }
         // p12 (the user's picks 2026-10-07: the ready-made commands, "Any Item from a bag (mount hearthstone etc)") / p58: under FOLDING
         // CATEGORIES (the AH's), each with entries: a header always, its entries while it is open (PadTabCtl CG.CATS, the same order)
         val by = HashMap<String, List<Thing>>()
@@ -844,11 +859,11 @@ class PadTabPage(
         // m34: the game's bindings (the router points the button's key at them); p53: the cast bar takes none (a key, not a cast)
         by["bind"] = if (castBar() || holdChooser()) emptyList() else m.binds.mapIndexed { j, b -> Thing.Binding(b, m.commands.size + j) }   // p59: no hold
         val n0 = m.commands.size + m.binds.size
-        by["mount"] = m.mounts.mapIndexed { j, x -> Thing.Mount(x, n0 + j) }
+        if (!mountsTab()) by["mount"] = m.mounts.mapIndexed { j, x -> Thing.Mount(x, n0 + j) }     // p67: the Mounts tab has them
         by["item"] = m.items.mapIndexed { j, x -> Thing.Item(x, n0 + m.mounts.size + j) }
         val open = openCats()
         val out = ArrayList<Thing>()
-        for (k in ChooserTabs.CATS) {
+        for (k in ChooserTabs.cats(mountsTab())) {
             val xs = by[k].orEmpty()
             if (xs.isEmpty()) continue
             out += Thing.Cat(k, k in open, xs.size)
@@ -866,7 +881,7 @@ class PadTabPage(
         val now = openCats()
         openLocal = if (key in now) now - key else now + key
         foldUntil = SystemClock.uptimeMillis() + ECHO_MS
-        ChooserTabs.CATS.indexOf(key).takeIf { it >= 0 }?.let { tap(PadMapModel.foldCells(it + 1)) }
+        ChooserTabs.cats(mountsTab()).indexOf(key).takeIf { it >= 0 }?.let { tap(PadMapModel.foldCells(it + 1)) }
         host.invalidate()
     }
     /** the row pinned under the list: "Clear combat spell" (combat view, a combat button), "Clear this button" (out of combat, filled) */
@@ -919,7 +934,7 @@ class PadTabPage(
         "unhold" -> Thing.Unhold
         "combat", "otherwise", "cface" -> book?.let { bk -> SpellsModel.tabSpells(bk).firstOrNull { idOf(Thing.Spell(it)) == b.what } }?.let { Thing.Spell(it) }
         "command" -> m.commands.indexOfFirst { it.key == b.what }.takeIf { it >= 0 }?.let { Thing.Command(PadMapModel.dress(m.commands[it]), it + 1) }
-        "mount", "item", "bind" -> extraAll(book, m).firstOrNull { idOf(it) == b.what }
+        "mount", "item", "bind" -> (extraAll(book, m) + rowsOf("mounts", book, m)).firstOrNull { idOf(it) == b.what }
         "macro" -> m.macs.indexOfFirst { it.name == b.what }.takeIf { it >= 0 }?.let { Thing.Macro(m.macs[it], it) }      // p58
         "spell", "rspell" -> book?.let { bk -> SpellsModel.tabSpells(bk).firstOrNull { idOf(Thing.Spell(it)) == b.what } }?.let { Thing.Spell(it) }
         else -> null
@@ -928,7 +943,7 @@ class PadTabPage(
     /** p58: every Extra entry, its categories all open (a controller box names one that may sit in a folded category) */
     private fun extraAll(book: SpellsModel.Book?, m: PadMapModel.Map): List<Thing> {
         val keep = openLocal; val until = foldUntil
-        openLocal = ChooserTabs.CATS.toSet(); foldUntil = Long.MAX_VALUE
+        openLocal = ChooserTabs.LEGACY_CATS.toSet(); foldUntil = Long.MAX_VALUE
         try { return rowsOf("extra", book, m) } finally { openLocal = keep; foldUntil = until }
     }
 
@@ -1132,6 +1147,7 @@ class PadTabPage(
     private fun radialPicture(book: SpellsModel.Book?, slot: Int): Bitmap? {
         RadialMeta.icon(slot).takeIf { it > 0 }?.let { return Icons.get(it) }
         if (slot == rpage) radIds().firstOrNull()?.let { id -> radIcon(book, id)?.let { return it } }
+        RadialMeta.pick(slot)?.icon?.takeIf { it > 0 }?.let { i -> Icons.get(i)?.let { return it } }      // q9: its shown spell, not the book
         return Icons.get(RADIAL_ICON)
     }
     /** the plates' entries: each radial's slot, then 0 = New while fewer than 6 */
@@ -2106,7 +2122,7 @@ class PadTabPage(
     private fun chooserLay(m: PadMapModel.Map, book: SpellsModel.Book?, list: String, w: Float, h: Float): Lay {
         val box = chooserBox(w, h)
         val inner = RectF(box.left + 10f, box.top + 10f, box.right - 10f, box.bottom - 10f)      // UiKit.menu's inside
-        val shown = (if (list == "dstool") "extra" else list).let { if ((it == "extra" || it == "macros") && onlySpells(m)) "spells" else it }
+        val shown = (if (list == "dstool") "extra" else list).let { if (wholeList(it) && onlySpells(m)) "spells" else it }
         val rows = rowsOf(list, book, m)
         val grid = shown in ChooserTabs.GRID_TABS
         val pin = pinned(m)
@@ -2132,19 +2148,28 @@ class PadTabPage(
         drawChooserHead(c, box, inner, selThing, lay.shown)
         // p11 / p14: the tabs, the game's SMALL ICON tabs (UI Art: the book's own language), each square in its slot (p39)
         val classIcon = book?.lines?.firstOrNull { it.index == 1 }?.let { Icons.get(it.icon) }
-        val tr = cGaps.row(keys.size, inner.left + 8f - UiKit.TAB_END_W, inner.right - 8f + UiKit.TAB_END_W, box.top + TABS_TOP, 84f, 84f, cur, host)
+        // PadTabCtl p66: room for the L / R glyphs at the row's ends (LR_END each, inside the menu: the tabs a little smaller), whether
+        // they show or not, so the tabs never change size when a finger's chooser becomes the controller's
+        val tr = cGaps.row(keys.size, inner.left + 8f - UiKit.TAB_END_W + LR_END, inner.right - 8f + UiKit.TAB_END_W - LR_END, box.top + TABS_TOP,
+            84f, 84f, cur, host)
             .map { PadDiamonds.rect(ChooserTabs.square(it.left, it.top, it.right, it.bottom)) }
         for (i in keys.indices) {
             val icon = when (keys[i]) {
                 "spells" -> UiKit.tex("ricon_spellbook"); "general" -> classIcon
                 "professions" -> UiKit.tex("ricon_professions")
                 "macros" -> UiKit.tex("ricon_macros") ?: Icons.get(MACRO_ICON)       // p58: the Macros room's own, else the game's macro "?"
+                // p67: the pause wheel's Collections picture (the game's mount journal lives there), else the first mount's own icon
+                "mounts" -> UiKit.tex("ricon_collections") ?: m.mounts.firstOrNull()?.let { Icons.get(it.icon) }
                 else -> UiKit.tex("ricon_controller")
             }
             UiKit.smallTab(c, tr[i], icon, i == cur, cursor = ccTabs && i == cur)
         }
-        // the game's gold arrows beside the open tab: D-pad Left / Right page these tabs (PadTabCtl p30; p58: past a grid row's end too).
-        // No L / R glyphs here: LB / RB stay the room's own tabs. Dimmer while the cursor is down in the list
+        // PadTabCtl p66 (the user on test 1550, 2026-12-01: "when binding a spell L and R should shift to the new bottom tabs until a
+        // spell is selected, after leaving that menu then it can return to the top tabs"): while the controller's chooser is open LB / RB
+        // step THESE tabs, so the L / R glyphs stand at this row's ends (ControllerView leaves them off the situations' row meanwhile)
+        if (lrOnChooser()) UiKit.tabEnds(c, tr.first(), tr.last(), room = LR_END, size = LR_END - 2f)
+        // the game's gold arrows beside the open tab: D-pad Left / Right page these tabs too (PadTabCtl p30; p58: past a grid row's end
+        // too). Dimmer while the cursor is down in the list
         UiKit.moveArrows(c, tr[cur], left = cur > 0, right = cur < keys.size - 1, alpha = if (ccTabs) 255 else 150, words = false)
 
         val view = lay.view
@@ -2375,8 +2400,18 @@ class PadTabPage(
     }
 
     private fun boxOpenNow(): Any? = tBox ?: ctlBox()
-    /** p11: the chooser is open (LB / RB are its tabs then, not the room's: [ControllerView] hides the room's badges) */
+    /** p11: the chooser is open */
     fun chooserOpen(): Boolean = chooserList() != null
+    /**
+     * PadTabCtl p66: LB / RB step the CHOOSER's tabs now, not the room's situations: the controller's own chooser (the add-on's, with
+     * the room holding the controller) is open with no box over it, and it is a tabbed one (Party mode's one-list chooser keeps the
+     * room's LB / RB). A finger's chooser (app only) leaves LB / RB the room's. [ControllerView] moves the L / R glyphs here meanwhile
+     */
+    fun lrOnChooser(): Boolean {
+        val c = ctl?.takeIf { it.on } ?: return false
+        val ch = c.chooser ?: return false
+        return tChooser == null && boxOpenNow() == null && c.view != "party" && ch.list !in PartyModel.CTL_LISTS
+    }
     /** the chooser's open tab ("spells", "extra", ...), null = closed (tests: p52's stick chooser) */
     fun chooserTab(): String? = chooserList()
     /** the open chooser's rows by id (tests: p53's Cast bar chooser lists no game binding); empty when none is open */
@@ -2451,7 +2486,7 @@ class PadTabPage(
                 // there; p58: it stays the CONTROLLER's chooser (its gold box walks on), the finger's tab shown until the add-on agrees
                 cGaps.rects.indexOfFirst { x >= it.left && x <= it.right }.takeIf { it in keys.indices }?.let { i ->
                     scroll = 0f
-                    val cells = if (tChooser == null && ctlChooser() != null) ChooserTabs.touchCells(keys[i]) else null
+                    val cells = if (tChooser == null && ctlChooser() != null) ChooserTabs.touchCells(keys[i], keys) else null
                     if (cells != null) {
                         cTabWant = keys[i]; cTabUntil = SystemClock.uptimeMillis() + ECHO_MS
                         tap(cells)
@@ -2746,6 +2781,8 @@ class PadTabPage(
         private const val ROW_TEXT = 30f
         private const val SLOP = 18f
         private const val ECHO_MS = 1500L
+        /** PadTabCtl p66: the room an L / R glyph takes at each end of the chooser's tab row (smaller than UiKit.TAB_END_W: the menu is narrow) */
+        private const val LR_END = 42f
         /** p49: padtab's one-shot pick for the radial ops (Book b53: 39, then code 5 + op; 38 is rank up now), a settings row's press id
          *  base, Delete's "Tap again" time */
         const val RADIAL_PREFIX = 39

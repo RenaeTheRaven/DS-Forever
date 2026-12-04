@@ -93,7 +93,7 @@ class SingleMenuView(ctx: Context) {
     private var litFrom: Pair<Float, Float>? = null
     private var litAt = 0L
 
-    fun stageBox(): Box = SingleMenu.stage(w, h)
+    fun stageBox(r: Room? = room): Box = SingleMenu.stage(w, h, r)
     fun pageBox(r: Room): Box = SingleMenu.place(r, w, h).drawn
     fun discs(lit: Room? = litRoom()): List<SingleMenu.Disc> = SingleMenu.discs(order, lit, w, h)
     private fun disc(r: Room?): SingleMenu.Disc? = r?.let { x -> discs().firstOrNull { it.room == x } }
@@ -239,12 +239,19 @@ class SingleMenuView(ctx: Context) {
         rf.set(r.l, r.t, r.r, r.b)
         val rad = SingleType.R * s * grown.coerceAtLeast(0.3f)           // the tidy pass: every plate's corner (was 18)
         pFill.style = Paint.Style.FILL; pFill.shader = null
-        pFill.color = Color.argb((242 * alpha).toInt(), 16, 12, 9)
-        c.drawRoundRect(rf, rad, rad, pFill)
-        pLine.strokeWidth = 3f * s
-        pLine.color = if (fight) RED else Theme.bronze
-        pLine.alpha = (255 * alpha).toInt()
-        c.drawRoundRect(rf, rad, rad, pLine)
+        if (SingleVision.on && !fight) {
+            // THE VISION: the SOLID level of the one tint, the ink edge (a fight keeps its red rim)
+            val save = c.saveLayerAlpha(rf.left - 4f, rf.top - 4f, rf.right + 4f, rf.bottom + 4f, (255 * alpha).toInt())
+            UiKit.glass(c, rf, SingleVision.Surface.SOLID, k = s * grown.coerceAtLeast(0.3f))
+            c.restoreToCount(save)
+        } else {
+            pFill.color = Color.argb((242 * alpha).toInt(), 16, 12, 9)
+            c.drawRoundRect(rf, rad, rad, pFill)
+            pLine.strokeWidth = 3f * s
+            pLine.color = if (fight) RED else Theme.bronze
+            pLine.alpha = (255 * alpha).toInt()
+            c.drawRoundRect(rf, rad, rad, pLine)
+        }
         if (grown < 0.9f || !fight) return
         // a fight: "In a fight" on a small plate at the frame's foot, centred (the rooms' own title rows stay theirs)
         val ta = (255 * alpha * ((grown - 0.9f) / 0.1f).coerceIn(0f, 1f)).toInt()
@@ -359,6 +366,11 @@ class SingleMenuView(ctx: Context) {
                 c.drawCircle(gx, gy, dd * 0.78f, pFill)
                 pFill.shader = null
             }
+            // ROUND 2 (proposed): a dark SHEET disc behind every plate, so a room reads over a bright game
+            if (SingleVision.round2) {
+                pFill.color = Color.argb(SingleVision.Surface.SHEET.alpha * alpha / 255, SingleVision.TINT_R, SingleVision.TINT_G, SingleVision.TINT_B)
+                c.drawCircle(cx, cy, dd / 2f + 6f * s, pFill)
+            }
             val plate = UiKit.tex(if (on) "radial_place_on" else "radial_place")
             if (plate != null) {
                 pBmp.alpha = alpha
@@ -369,14 +381,18 @@ class SingleMenuView(ctx: Context) {
                 pLine.strokeWidth = 2.5f * s; pLine.color = if (on) Theme.gold else Theme.bronze; pLine.alpha = alpha
                 c.drawCircle(cx, cy, dd / 2f, pLine)
             }
-            val icon = (if (on) SingleMenu.ICON_ON else SingleMenu.ICON) * s * sc
+            val icon = SingleMenu.iconD(on) * s * sc
             val l = if (alpha < 250) c.saveLayerAlpha(cx - dd, cy - dd, cx + dd, cy + dd, alpha) else -1
             if (!standIn(c, d.room, cx, cy, icon)) drawRoom?.invoke(c, d.room, cx, cy, icon)
             if (l >= 0) c.restoreToCount(l)
             if (on && rk > 0.6f) {
-                val tp = UiKit.titlePaint(SingleType.TITLE * s, Theme.gold).apply { textAlign = Paint.Align.CENTER; this.alpha = alpha }
-                val ty = minOf(cy + SingleMenu.NAME_DY * s, h - 10f * s)
+                val tp = UiKit.titlePaint(SingleMenu.label(SingleType.TITLE) * s, Theme.gold).apply { textAlign = Paint.Align.CENTER; this.alpha = alpha }
+                val ty = minOf(cy + SingleMenu.nameDy() * s, h - 10f * s)
                 c.drawText(name(d.room), cx, ty, tp)
+            } else if (SingleVision.round2 && rk > 0.6f) {
+                // ROUND 2 (proposed): every room's name under its disc, the small size, its own shadow
+                val tp = UiKit.bodyPaint(SingleType.SMALL * s, Theme.text).apply { textAlign = Paint.Align.CENTER; this.alpha = alpha }
+                c.drawText(name(d.room), cx, minOf(cy + dd / 2f + 26f * s, h - 6f * s), tp)
             }
         }
         if (bandK > 0.6f) drawHints(c, s, (255 * bandK).toInt())
@@ -401,14 +417,14 @@ class SingleMenuView(ctx: Context) {
                 else UiKit.hints(c, right, y, UiKit.backGlyph() to (if (fight) "Game" else "Back"))
                 val r = room
                 if (r != null && r != Room.HOME && triggersOn()) {
-                    val p = UiKit.bodyPaint(SingleType.BODY * s, Theme.text)
+                    val p = UiKit.bodyPaint(SingleMenu.label(SingleType.BODY) * s, Theme.text)
                     SingleMenu.step(order, r, -1)?.let { prev ->
                         UiKit.pad(c, "${padSet()}_ltrigger", SingleMenu.ZL_X * s, y, 46f * s)
                         c.drawText(name(prev), (SingleMenu.ZL_X + 32f) * s, y - (p.ascent() + p.descent()) / 2f, p)
                     }
                     SingleMenu.step(order, r, 1)?.let { next ->
                         UiKit.pad(c, "${padSet()}_rtrigger", w - SingleMenu.ZL_X * s, y, 46f * s)
-                        val pr = UiKit.bodyPaint(SingleType.BODY * s, Theme.text).apply { textAlign = Paint.Align.RIGHT }
+                        val pr = UiKit.bodyPaint(SingleMenu.label(SingleType.BODY) * s, Theme.text).apply { textAlign = Paint.Align.RIGHT }
                         c.drawText(name(next), w - (SingleMenu.ZL_X + 32f) * s, y - (pr.ascent() + pr.descent()) / 2f, pr)
                     }
                 }

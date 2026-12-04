@@ -8,6 +8,7 @@ import android.graphics.Picture
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.jrees.wowcompanion.SinglePlayLayout.Box
 import com.jrees.wowcompanion.SinglePlayLayout.Piece
@@ -44,6 +45,11 @@ class SingleDocks(context: Context, private val shell: SingleShell, private val 
     /** the 1535 polish's corner buttons (the user: "touch buttons in the bottome left and right"): the tap-to-cast bar's (Home's own
      *  CastStripView, lent into [castBar] while it is open) and the swirl's (the room row on demand) */
     val castBar = Slot(context, Piece.CAST, edge = false)
+    /** the vision (SingleVision): the right cast cluster (Home's second split half, lent); [castBar] holds the left one */
+    val castBarR = Slot(context, Piece.CAST_R, edge = false)
+    /** round 2: a sheet's own pieces (the chat sheet's chips, the map sheet's side column), drawn by the host ([SheetView.paint]) */
+    val sheetView = SheetView(context)
+    private val sheetSlot = Slot(context, Piece.SHEET, edge = false).also { it.addView(sheetView) }
     val btnL = CornerButton(context, swirl = false)
     val btnR = CornerButton(context, swirl = true)
     private val btnLSlot = Slot(context, Piece.BTN_L, edge = false).also { it.addView(btnL) }
@@ -54,8 +60,10 @@ class SingleDocks(context: Context, private val shell: SingleShell, private val 
     private val win = HashMap<Piece, Box?>()
     private val now = HashMap<Piece, Box?>()
     private var anim: ValueAnimator? = null
-    /** the arrangement laid (or being glided to) */
+    /** the arrangement laid (or being glided to): the rule's with the layout over it */
     var plan: Plan? = null; private set
+    /** the layout the lent views were last redrawn for */
+    private var laidDoc: SingleLayout.Doc? = null
     /** pieces kept off whatever the plan says (the LB picture over the party list, the fight's rolls at the map's place) */
     private var off: Set<Piece> = emptySet()
     /** the docks are up (PLAY) */
@@ -65,7 +73,7 @@ class SingleDocks(context: Context, private val shell: SingleShell, private val 
 
     private fun slot(p: Piece): View = when (p) {
         Piece.MAP -> map; Piece.PARTY -> party; Piece.CHAT -> chat; Piece.TALK -> talk; Piece.QUEST -> quest; Piece.ROW -> row
-        Piece.CAST -> castBar; Piece.BTN_L -> btnLSlot; Piece.BTN_R -> btnRSlot
+        Piece.CAST -> castBar; Piece.BTN_L -> btnLSlot; Piece.BTN_R -> btnRSlot; Piece.CAST_R -> castBarR; Piece.SHEET -> sheetSlot
     }
 
     private fun sub(p: Piece): SingleSub = shell.sub(p.sub).also { it.put(slot(p)) }
@@ -85,8 +93,20 @@ class SingleDocks(context: Context, private val shell: SingleShell, private val 
     /**
      * lay [p] (at once, or with the shift's glide: [animate]); [hide] = pieces kept off for now. A plan equal to the one laid: nothing.
      */
-    fun arrange(p: Plan, animate: Boolean, hide: Set<Piece> = emptySet()) {
+    fun arrange(rule: Plan, animate: Boolean, hide0: Set<Piece> = emptySet(), sheet: String? = null) {
         if (!up) return
+        // THE SINGLE LAYOUT EDITOR (SingleLayout): the layout of the plan's own arrangement (the editor's tab while it shows one) over the
+        // rule's places - each piece's own box, the pieces it hides - and its text sizes (the lent views read them as they draw)
+        SingleLayout.now = SingleLayout.tabOf(rule.arr)
+        val tab = SingleLayout.preview ?: SingleLayout.now
+        val laid0 = SingleLayout.apply(rule, shell.screenW, shell.screenH, tab = tab)
+        // round 2's sheets (D-pad Left / Right): the chat or the map grown over the layout's own place, the rest gone
+        val p = sheet?.let { SinglePlayLayout.sheet(laid0, it, shell.screenW, shell.screenH) } ?: laid0
+        val hide = hide0 + SingleLayout.hiddenDocks(tab) - (if (sheet != null) setOf(if (sheet == "map") Piece.MAP else Piece.CHAT) else emptySet()) +
+            (sheet?.let { SinglePlayLayout.sheetHides(it) } ?: emptySet())
+        sheetView.kind = sheet
+        val d = SingleLayout.doc()
+        if (d !== laidDoc) { laidDoc = d; for (k in LAID) (slot(k) as? ViewGroup)?.let { g -> for (i in 0 until g.childCount) g.getChildAt(i).invalidate() } }
         if (p == plan && hide == off) return                              // (the tick asks every 100 ms: a glide under way goes on)
         val to = p.boxes().mapValues { (k, b) -> if (k in hide) null else b }
         val from = HashMap(now)
@@ -103,7 +123,7 @@ class SingleDocks(context: Context, private val shell: SingleShell, private val 
         for (k in LAID) if (glides.none { it.piece == k }) land(k, to[k])
         val curve = Motion.curve()
         // a sliding piece starts where its glide does (under the screen's edge), drawn whole from the first frame
-        for (g in glides) if (g.piece in SinglePlayLayout.SLIDES) frame(g.piece, g.from, g.to, 0f)
+        for (g in glides) if (g.piece in SinglePlayLayout.slides()) frame(g.piece, g.from, g.to, 0f)
         val ms = glides.maxOfOrNull { it.ms } ?: SinglePlayLayout.SHRINK_MS
         anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = ms
@@ -130,6 +150,7 @@ class SingleDocks(context: Context, private val shell: SingleShell, private val 
         val box = SinglePlayLayout.at(a, b, f) ?: return
         val v = slot(k)
         v.alpha = when { a == null -> f; b == null -> 1f - f; else -> 1f }
+        if (k == Piece.ROW) row.scale = SingleLayout.rowScale(box)
         now[k] = box
         win[k]?.let { w -> (v as? Slot)?.box(box.shift(-w.l, -w.t)) }
     }
@@ -139,6 +160,7 @@ class SingleDocks(context: Context, private val shell: SingleShell, private val 
         now[k] = b
         val v = slot(k)
         v.alpha = 1f
+        if (k == Piece.ROW && b != null) row.scale = SingleLayout.rowScale(b)
         place(k, b)
         if (b != null) (v as? Slot)?.box(Box(0, 0, b.w, b.h))
     }
@@ -154,6 +176,67 @@ class SingleDocks(context: Context, private val shell: SingleShell, private val 
         // a box inside the window relative to the window's origin (the glide lays it every frame)
         now[k]?.let { n -> (slot(k) as? Slot)?.box(n.shift(-b.l, -b.t)) }
     }
+
+    // ---------------------------------------------------------------- the vision: the controller steps back behind a menu
+
+    /** the clusters' alpha now (1 = whole; behind a menu SingleVision.controllerAlpha) */
+    var backA = 1f; private set
+    private var backAnim: ValueAnimator? = null
+    /** the clusters stand stepped back behind a menu now */
+    var stepped = false; private set
+
+    /**
+     * THE CONTROLLER BEHIND A MENU (SingleVision; the user, 2026-11-30: "when you hit the home menu it looks good but the controller needs
+     * to fade out in the background"): every dock goes but the two cast clusters, which step back to [a] (SingleVision.controllerAlpha:
+     * 0.30 behind the menu's row, 0.18 behind a room or Home's stage) and 0.96 of their size over [SingleVision.DIM_MS], taking no touch.
+     * Only docks that were up; [unstep] (the next PLAY) brings them back the same way, and the next arrange lays the rest again.
+     */
+    fun stepBack(a: Float) {
+        if (!up) return
+        anim?.cancel(); anim = null
+        if (talkUp) shell.sub(Piece.TALK.sub).shown(false)
+        talkUp = false
+        for (k in LAID) if (k !in CLUSTERS) { place(k, null); now[k] = null }
+        for (k in CLUSTERS) if (win[k] != null) shell.sub(k.sub).touchable(false)
+        plan = null                                                       // the next arrange lays everything again
+        stepped = true
+        backTo(a)
+    }
+
+    /** the clusters back to whole (the PLAY after a menu), over [SingleVision.DIM_MS] */
+    fun unstep() {
+        if (!stepped) return
+        stepped = false
+        backTo(1f)
+    }
+
+    private fun backTo(a: Float) {
+        backAnim?.cancel(); backAnim = null
+        val from = backA
+        if (from == a) return
+        backAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = SingleVision.DIM_MS
+            interpolator = Motion.curve()
+            addUpdateListener { v -> backSet(from + (a - from) * (v.animatedValue as Float)) }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) { backAnim = null }
+            })
+            start()
+        }
+    }
+
+    /** the clusters at alpha [a] and their step back in size (SingleVision.backScale; their windows stay where they are) */
+    private fun backSet(a: Float) {
+        backA = a
+        val k = SingleVision.backScale(a)
+        for (sl in listOf(castBar, castBarR)) for (i in 0 until sl.childCount) sl.getChildAt(i).let { c ->
+            c.alpha = a
+            c.pivotX = c.width / 2f; c.pivotY = c.height / 2f; c.scaleX = k; c.scaleY = k
+        }
+    }
+
+    /** the step back landed at once (the tests' last frame) */
+    fun backSettle() { backAnim?.end() }
 
     // ---------------------------------------------------------------- hold to talk's pop-up
 
@@ -177,7 +260,7 @@ class SingleDocks(context: Context, private val shell: SingleShell, private val 
     }
 
     /** the host went: nothing left moving */
-    fun close() { anim?.cancel(); anim = null; show(false) }
+    fun close() { anim?.cancel(); anim = null; backAnim?.cancel(); backAnim = null; backSet(1f); stepped = false; show(false) }
 
     /** where [k] stands now (tests, the shots), null = not shown */
     fun boxNow(k: Piece): Box? = now[k]
@@ -197,7 +280,10 @@ class SingleDocks(context: Context, private val shell: SingleShell, private val 
             set(v) { if (field != v) { field = v; invalidate() } }
         /** the swirl's own drawing (CompanionHost: the Strip's disc at this size): false = the drawn stand-in */
         var art: ((Canvas, Float, Float, Float) -> Boolean)? = null
+        /** the vision's hub: the XP track's fill (0..1) for its gold ring (CompanionHost: the Strip's xp) */
+        var xp: () -> Float = { 0f }
         private var down = false
+        private val ring = RectF()
         private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
         private val box = RectF()
 
@@ -207,6 +293,12 @@ class SingleDocks(context: Context, private val shell: SingleShell, private val 
             val cx = w / 2f; val cy = h / 2f
             val save = c.save()
             if (down) c.scale(0.92f, 0.92f, cx, cy + 2f)
+            // THE VISION'S SWIRL HUB (SingleVision; the user's pick 2026-12-01): the SHEET ground, the XP ring, the ink edge, Strip's swirl
+            if (swirl && SingleVision.on) {
+                SingleHomeDock.draw(c, p, ring, cx, cy, d, xp(), art)
+                if (lit) { p.style = android.graphics.Paint.Style.STROKE; p.strokeWidth = 3f; p.color = Theme.gold; c.drawCircle(cx, cy, d / 2f - 2f, p) }
+                c.restoreToCount(save); return
+            }
             if (swirl && art?.invoke(c, cx, cy, d) == true) {
                 if (lit) { p.style = android.graphics.Paint.Style.STROKE; p.strokeWidth = 3f; p.color = Theme.gold; c.drawCircle(cx, cy, d / 2f - 2f, p) }
                 c.restoreToCount(save); return
@@ -290,8 +382,16 @@ class SingleDocks(context: Context, private val shell: SingleShell, private val 
             r.set(a.l.toFloat(), a.t.toFloat(), a.r.toFloat(), a.b.toFloat())
             clip.reset(); clip.addRoundRect(r, UiKit.MODULE_R, UiKit.MODULE_R, Path.Direction.CW)
             c.save(); c.clipPath(clip); super.dispatchDraw(c); c.restore()
-            UiKit.module(c, r, edgeOnly = true)
+            if (SingleVision.on) UiKit.glass(c, r, edgeOnly = true) else UiKit.module(c, r, edgeOnly = true)
         }
+    }
+
+    /** round 2: a sheet's own pieces - [kind] "chat" (its chips' row) or "map" (its side column), drawn by [paint] (the host's) */
+    class SheetView(ctx: Context) : View(ctx) {
+        var kind: String? = null
+            set(v) { if (field != v) { field = v; invalidate() } }
+        var paint: ((Canvas, String, Float, Float) -> Unit)? = null
+        override fun onDraw(c: Canvas) { val k = kind ?: return; paint?.invoke(c, k, width.toFloat(), height.toFloat()) }
     }
 
     /**
@@ -325,7 +425,10 @@ class SingleDocks(context: Context, private val shell: SingleShell, private val 
 
     companion object {
         /** the pieces laid by the arrangement (the talk pop-up has its own [talkSync]) */
-        private val LAID = listOf(Piece.MAP, Piece.PARTY, Piece.CHAT, Piece.QUEST, Piece.ROW, Piece.CAST, Piece.BTN_L, Piece.BTN_R)
+        private val LAID = listOf(Piece.MAP, Piece.PARTY, Piece.CHAT, Piece.QUEST, Piece.ROW, Piece.CAST, Piece.BTN_L, Piece.BTN_R, Piece.CAST_R,
+            Piece.SHEET)
+        /** the vision's controller pieces: the two clusters, which step back behind a menu instead of going */
+        val CLUSTERS = listOf(Piece.CAST, Piece.CAST_R)
 
         /**
          * Home never laid yet: a fresh host in single screen mode (the switch, every launcher resume) starts on the game with the rooms

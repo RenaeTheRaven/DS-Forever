@@ -140,6 +140,75 @@ class SmartYModelTest {
         assertEquals(listOf("food", "drink"), SmartYModel.kindChoices(old))
     }
 
+    /** m210 (the user, a hunter, 2026-11-30: "I dont see the revive pet in my smart y list, I also want the call pet ..."): the pet
+     *  kind rows read, named, tagged and offered back by their own select cells - only when the add-on sends their cells (a Hunter) */
+    @Test fun petRows() {
+        val hunter = JSONObject(v2.toString()).put("rows", org.json.JSONArray("""[{"k":"food","ids":[]},{"k":"revive","ids":[]},{"k":"callpet","ids":[]}]"""))
+            .put("kinds", JSONObject("""{"food":8,"drink":9,"manners":10,"fire":11,"revive":12,"callpet":13}"""))
+            .put("icons", JSONObject("""{"food":133964,"revive":132163,"callpet":132161}"""))
+        val d = SmartYModel.parse(hunter)!!
+        assertEquals(listOf(Row("food"), Row("revive"), Row("callpet")), d.rows)
+        assertEquals("Revive Pet", SmartYModel.label(d, 1))
+        assertEquals("Call Pet", SmartYModel.label(d, 2))
+        assertEquals("pet dead", SmartYModel.kindTag("revive"))
+        assertEquals("pet away", SmartYModel.kindTag("callpet"))
+        assertEquals(listOf(132163), SmartYModel.icons(d, 1))
+        assertFalse(SmartYModel.isOr(d, 1))
+        assertEquals(emptyList<SmartYModel.Buff>(), SmartYModel.orChoices(d, 1))        // a kind row: no Or
+        assertEquals(1, SmartYModel.nowRow(d, "revive"))                                  // Y revives now: its row is gold
+        assertEquals(2, SmartYModel.nowRow(d, "callpet"))
+        assertEquals(listOf("gamemenu" to 9, "gamemenu" to 24), SmartYModel.rowTaps(d, 1, "remove"))
+        // removed: Add offers them back, by their own select cells
+        val gone = SmartYModel.parse(JSONObject(hunter.toString()).put("rows", org.json.JSONArray("""[{"k":"food","ids":[]}]""")))!!
+        assertTrue(SmartYModel.kindChoices(gone).containsAll(listOf("revive", "callpet")))
+        assertEquals(listOf("gamemenu" to 27, "gamemenu" to 12), SmartYModel.addKindTaps(gone, "revive"))
+        assertEquals(listOf("gamemenu" to 27, "gamemenu" to 13), SmartYModel.addKindTaps(gone, "callpet"))
+        // a class without pets: the add-on sends no pet cells - never offered
+        val mage = SmartYModel.parse(JSONObject(gone.let { hunter.toString() }).put("rows", org.json.JSONArray("[]"))
+            .put("kinds", JSONObject("""{"food":8,"drink":9,"manners":10,"fire":11}""")))!!
+        assertFalse(SmartYModel.kindChoices(mage).any { it == "revive" || it == "callpet" })
+        assertNull(SmartYModel.addKindTaps(mage, "revive"))
+    }
+
+    /** m212 (the user: "On smart y food and water i want to be able to adjust the % missing"): each of Food / Water carries its own
+     *  "% missing" (10 - 90 in steps of 10, 20 by default = the old "< 80%"); set by the row's pick, the level op (Or's cell 28 on a
+     *  Food / Water row) and the value's select cell (sel0 + pct / 10 - 1); the add-on keeps it per character with the list */
+    @Test fun missThresholds() {
+        val ops12 = """{"remove":24,"up":25,"down":26,"add":27,"addor":28,"out":29,"level":28}"""
+        val j = JSONObject(v2.toString()).put("ops", JSONObject(ops12))
+            .put("rows", org.json.JSONArray("""[{"k":"drink","ids":[]},{"k":"buff","ids":[1459]},{"k":"food","ids":[]}]"""))
+            .put("miss", JSONObject("""{"food":30,"drink":20}"""))
+        val d = SmartYModel.parse(j)!!
+        assertEquals(mapOf("food" to 30, "drink" to 20), d.miss)
+        assertEquals(30, SmartYModel.miss(d, "food"))
+        assertEquals(20, SmartYModel.miss(d, "drink"))
+        assertNull(SmartYModel.miss(d, "fire"))
+        assertEquals("at 30% missing", SmartYModel.missTag(30))
+        // the taps: the row's pick, the level op, the value's select cell
+        assertEquals(listOf("gamemenu" to 10, "gamemenu" to 28, "gamemenu" to 11), SmartYModel.levelTaps(d, 2, 40))  // Food (3rd): 40 %
+        assertEquals(listOf("gamemenu" to 8, "gamemenu" to 28, "gamemenu" to 8), SmartYModel.levelTaps(d, 0, 10))    // Water: 10 %
+        assertEquals(listOf("gamemenu" to 8, "gamemenu" to 28, "gamemenu" to 16), SmartYModel.levelTaps(d, 0, 90))   // 90 %
+        assertNull(SmartYModel.levelTaps(d, 1, 30))                           // a buff row: none
+        assertNull(SmartYModel.levelTaps(d, 0, 100))                          // out of range
+        assertNull(SmartYModel.levelTaps(d, 0, 0))
+        assertNull(SmartYModel.levelTaps(d, 0, 25))                           // not a step
+        // the steps: 10 a press, stopping at the ends
+        assertEquals(30, SmartYModel.stepMiss(20, +1))
+        assertEquals(10, SmartYModel.stepMiss(20, -1))
+        assertNull(SmartYModel.stepMiss(90, +1))
+        assertNull(SmartYModel.stepMiss(10, -1))
+        // a bad value from the add-on: dropped (the row shows the default the add-on uses)
+        val bad = SmartYModel.parse(JSONObject(j.toString()).put("miss", JSONObject("""{"food":35,"drink":100}""")))!!
+        assertEquals(20, SmartYModel.miss(bad, "food"))
+        assertEquals(20, SmartYModel.miss(bad, "drink"))
+        // an add-on before m212 (no miss / no level op): no control, the old tag
+        assertNull(SmartYModel.miss(typed, "food"))
+        assertNull(SmartYModel.levelTaps(typed, 1, 30))
+        val noOp = SmartYModel.parse(JSONObject(j.toString()).put("ops", JSONObject(ops)))!!
+        assertNull(SmartYModel.miss(noOp, "food"))
+        assertEquals("< 80%", SmartYModel.kindTag("food"))
+    }
+
     /** m190: Y's pick of the fire row keeps its kind on its way through the padmap */
     @Test fun firePickKeepsItsKind() {
         val msg = JSONObject("""{"type":"padmap","v":"m190","m":{"smarty":{"id":7353,"n":"Cozy Fire","i":135805,"k":"fire"}}}""")

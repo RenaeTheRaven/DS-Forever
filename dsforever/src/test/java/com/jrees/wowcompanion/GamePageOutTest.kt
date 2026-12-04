@@ -63,9 +63,19 @@ class GamePageOutTest {
         val list = Regex("PO_CLIENTS\\[\\] = \\{([^}]*)\\}").find(header)!!.groupValues[1]
         assertEquals(G.CLIENTS, Regex("\"([a-z0-9-]+)\"").findAll(list).map { it.groupValues[1] }.toSet())
         assertTrue("#define PO_G_REQ_MAX ((uint64_t) 32 << 20)" in header)
-        assertTrue("#define PO_G_PASS_MAX ((uint64_t) 256 << 20)" in header)
-        assertEquals(32 * 1024, G.REQ_KIB); assertEquals(256 * 1024, G.PASS_KIB)
-        assertTrue("a pass's commits can reach the pass cap", G.MAX_COMMITS * G.REQ_KIB >= G.PASS_KIB)
+        // 1554: the character select pass's 1 GiB, the world's 256 MiB in the preload; 1561: the world sends 512 MiB as its cap
+        assertTrue("#define PO_G_PASS_MAX ((uint64_t) 1024 << 20)" in header)
+        assertTrue("#define PO_G_PASS_WORLD ((uint64_t) 256 << 20)" in header)
+        assertEquals(32 * 1024, G.REQ_KIB); assertEquals(1024 * 1024, G.CHARSELECT_PASS_KIB); assertEquals(512 * 1024, G.WORLD_PASS_KIB)
+        assertTrue("1561: a world cap above PO_G_PASS_WORLD takes the full probe table",
+            "g->probe_max = cap > PO_G_PASS_WORLD ? PO_G_PROBE_MAX : PO_G_PROBE_WORLD;" in header)
+        assertEquals(G.CHARSELECT_PASS_KIB, G.PASS_KIB)
+        for (ph in GamePageOut.Phase.values()) {
+            assertTrue("a pass's commits can reach its cap: $ph", (ph.maxCommits - 2) * G.REQ_KIB >= ph.passKib)
+        }
+        // the probe table: 1280 chunks at 128 a request = 10 probes (+1 spare) at character select, 512 = 4 (+1) in the world
+        assertTrue("#define PO_G_PROBE_MAX 1280" in header); assertTrue("#define PO_G_PROBE_WORLD 512" in header)
+        assertEquals(11, GamePageOut.Phase.CHARSELECT.maxProbes); assertEquals(11, GamePageOut.Phase.WORLD.maxProbes)
         val hook = src("../dsforever/src/main/jni/dsf/dsf_pageout_hook.c", "dsforever/src/main/jni/dsf/dsf_pageout_hook.c")
         val heap = src("../dsforever/src/main/jni/dsf/dsf_heap.c", "dsforever/src/main/jni/dsf/dsf_heap.c")
         assertTrue("#define PO_MAGIC_GAME 0x44534647" in hook); assertTrue("0x44534647" in heap)
@@ -92,7 +102,7 @@ class GamePageOutTest {
         assertNull("the world's memory already", why(r = 2600L * 1024))
         assertNull("still the boot loader", why(r = 600L * 1024))
         assertNull("plenty free: the world fits", why(avail = 4400L * 1024))
-        assertNull("no room in swap for a pass", why(sw = 400L * 1024))
+        assertEquals("the swap sizes the pass instead (passCapKib)", "free 3600 MB < 4303", why(sw = 400L * 1024))
         assertNull("not past the login screen yet", why(signed = false))
         assertEquals("no past-login signal: after 2 min", "free 3600 MB < 4303", why(signed = false, now = t0 + 120_000))
         assertNotNull("16 GB below its threshold", G.charselectWhy(3904 * 1024, swap, 15255, true, t0, t0 + 60_000, false, true, rss, true, false))
@@ -149,15 +159,17 @@ class GamePageOutTest {
         fun why(avail: Long, warn: Long = -1, world: Boolean = true, loading: Boolean = false, away: Boolean = false, up: Boolean = true, sw: Long = swap) =
             G.criticalWhy(avail, sw, gb8, warn, up, world, loading, away)
         assertEquals("free 340 MB < 359", why(340L * 1024))
-        assertNull("low but not critical (the helpers' trigger only)", why(600L * 1024))
+        // fix/duo-city-memory: on the 8 GB class 600 MB free is now an early pass (under 1.5 x the 719 MB trigger: 1078)
+        assertEquals("early: free 600 MB < 1078", why(600L * 1024))
+        assertNull("above the early mark", why(1100L * 1024))
         assertEquals("Android's warning, free 600 MB", why(600L * 1024, warn = 3_000))
         assertNull("a warning with plenty free", why(1500L * 1024, warn = 3_000))
-        assertNull("an old warning", why(600L * 1024, warn = 30_000))
+        // fix/duo-city-memory: an old warning no longer matters at 600 MB, the early mark takes it
+        assertEquals("an old warning: the early mark", "early: free 600 MB < 1078", why(600L * 1024, warn = 30_000))
         assertNull("never during a loading screen", why(300L * 1024, loading = true))
         assertNull("not out of the world (a logout)", why(300L * 1024, away = true))
         assertNull("not before the world", why(300L * 1024, world = false))
         assertNull("the game not up", why(300L * 1024, up = false))
-        assertNull("no swap room", why(300L * 1024, sw = 300L * 1024))
         // at most once per 10 s, backing off when it comes straight back
         val l = PageOut.Limiter(G.WORLD_EVERY_MS, G.WORLD_MAX_EVERY_MS)
         assertTrue(l.due(1_000)); l.done(1_000, 100_000, 0)
@@ -168,12 +180,82 @@ class GamePageOutTest {
         l.done(400_000, 100_000, 0); assertEquals(10_000L, l.every)
     }
 
+    /**
+     * fix/duo-city-memory (the owner 2026-12-02: "on the duo I loaded in to stormwind and the same thing happened. 8 seconds then
+     * crash"): the Duo (7398 MB) went 957 -> 402 MB free in 20 s in Stormwind and was killed at ~400 MB; the old trigger was 369 MB
+     */
+    @Test fun theDuosCityLoadStartsAWorldPassWellAboveTheKill() {
+        val duo = 7398L; val swap = 5_000_000L
+        fun why(avail: Long, drop: Long = -1, psi: Double = -1.0, total: Long = duo, loading: Boolean = false, world: Boolean = true) =
+            G.criticalWhy(avail * 1024, swap, total, -1, true, world, loading, false, drop * 1024, psi)
+        assertEquals(1108L, G.earlyBelowMb(duo)); assertEquals(1078L, G.earlyBelowMb(7191))
+        assertEquals("the old critical words first", "free 300 MB < 369", why(300))
+        assertEquals("20:54:37's 957 MB", "early: free 957 MB < 1108", why(957))
+        assertNull("21:02:02's 1440 MB alone", why(1440))
+        assertEquals("a fast fall (a city coming in)", "drop: free fell 600 MB in 30 s to 1440 MB", why(1440, drop = 600))
+        assertNull("a fall of under 500 MB", why(1440, drop = 400))
+        assertNull("a fall with plenty free", why(2300, drop = 900))
+        assertEquals("the kernel's pressure", "psi full 12.50, free 1300 MB", why(1300, psi = 12.5))
+        assertNull("low pressure", why(1300, psi = 0.49))
+        assertNull("pressure with plenty free", why(1600, psi = 30.0))
+        // the 12 / 16 GB devices: only the old triggers (GamePageOut is off there anyway)
+        assertNull(why(1000, drop = 900, psi = 50.0, total = 11265))
+        // never on a loading screen, never before the world
+        assertNull(why(300, loading = true)); assertNull(why(957, drop = 900, world = false))
+        // the fall over a 30 s window
+        val d = GamePageOut.Drop()
+        assertEquals(-1L, d.fallKb()); d.add(0, 1_440_000); assertEquals(-1L, d.fallKb())
+        d.add(5_000, 1_284_000); d.add(10_000, 993_000); assertEquals(447_000L, d.fallKb())
+        d.add(15_000, 949_000); assertEquals(491_000L, d.fallKb())
+        d.add(20_000, 520_000); assertEquals(920_000L, d.fallKb())
+        d.add(55_000, 520_000); assertEquals("the old samples left the window: one sample, no verdict", -1L, d.fallKb())
+        d.reset(); assertEquals(-1L, d.fallKb())
+        assertEquals(0.49, G.psiFullOf("psi some 0.73 full 0.49"), 1e-9)
+        assertEquals(-1.0, G.psiFullOf("psi some 0.73"), 1e-9); assertEquals(-1.0, G.psiFullOf(""), 1e-9)
+        // the device side passes the fall and the pressure in
+        val gpo = src("../companion/app/src/main/java/com/jrees/wowcompanion/GamePageOut.kt", "companion/app/src/main/java/com/jrees/wowcompanion/GamePageOut.kt")
+        assertTrue("drop.fallKb(), psiFull, " in gpo)          // fix/duo-kgsl-trigger: the rise and the stall follow
+    }
+
+    /** fix/duo-city-memory: test 1560's Duo sessions had no "pageout (game ...)" line and nothing said why; now every wait is named */
+    @Test fun everyCharSelectWaitIsNamed() {
+        val gb8 = 7191L; val t0 = 1_000_000L
+        fun w(avail: Long = 3600, now: Long = t0 + 60_000, signed: Boolean = true, rss: Long = 1900, steady: Boolean = true) =
+            G.charselectWait(avail * 1024, gb8, t0, now, signed, rss * 1024, steady)
+        assertNull(w())
+        assertEquals("small", w(rss = 600)!!.key)
+        assertEquals("the game client's memory 600 MB < 1024 (not at character select yet)", w(rss = 600)!!.words)
+        assertEquals("big", w(rss = 2600)!!.key)
+        assertEquals("moving", w(steady = false)!!.key)
+        assertEquals("not past the login screen yet (60 s since Play; the fallback at 120 s)", w(signed = false)!!.words)
+        assertNull(w(signed = false, now = t0 + 120_000))
+        assertEquals("free 4400 MB >= 4303 (the world fits)", w(avail = 4400)!!.words)
+        assertEquals("rss", G.charselectWait(0, gb8, t0, t0, true, -1, true)!!.key)
+        // the preload's own word and the client's environment
+        assertEquals("the preload says installed 0 (sigurg-ignored), mode 1", G.gpreWords("DSFPO3 mode=1 installed=0 why=sigurg-ignored\n"))
+        assertNull(G.gpreWords(null)); assertNull(G.gpreWords("DSFPO2 seq=1")); assertNull(G.gpreWords("DSFPO3 mode=1"))
+        assertEquals("1", G.envModeOf("A=1\u0000DSF_PAGEOUT_GAME_MODE=1\u0000B=2\u0000"))
+        assertEquals("unset", G.envModeOf("A=1\u0000B=2"))
+        assertEquals("the game client (pid 42) has no SIGURG handler: preload mapped yes, DSF_PAGEOUT_GAME_MODE=1, the preload says " +
+            "installed 0 (sigurg-taken), mode 1", G.noHandlerWords(42, true, "1", "the preload says installed 0 (sigurg-taken), mode 1"))
+        assertEquals("the game client (pid 42) has no SIGURG handler: preload mapped no, DSF_PAGEOUT_GAME_MODE=unset, no word from the preload",
+            G.noHandlerWords(42, false, "unset", null))
+        // the preload writes that word (only in the client, only with the game mode on)
+        val hook = src("../dsforever/src/main/jni/dsf/dsf_pageout_hook.c", "dsforever/src/main/jni/dsf/dsf_pageout_hook.c")
+        assertTrue("po_put(\"gpre.tmp-\", \"gpre-\", n);" in hook)
+        assertTrue("if (!mode) return;" in hook)
+        val gpo = src("../companion/app/src/main/java/com/jrees/wowcompanion/GamePageOut.kt", "companion/app/src/main/java/com/jrees/wowcompanion/GamePageOut.kt")
+        assertTrue("pageout (game, charselect): not run in this game run; the last wait: " in gpo)
+        assertTrue("pageout (game, charselect): waiting, " in gpo)
+        assertTrue("pageout (game, world-critical): due (" in gpo)
+    }
+
     private fun r(op: Char, more: Boolean, probed: Long = 64, paged: Long = 0, sampled: Long = 0, cold: Long = 0, inuse: Long = 0, back: Long = 0,
                   rc: Int = 0, ms: Long = 5) = GamePageOut.GRes(rc, op, probed, sampled, cold, inuse, paged, paged, back, 0, more, ms)
 
     @Test fun aPassIsProbeThenCommitsOf32MiB() {
         val p = GamePageOut.Pass(GamePageOut.Phase.CHARSELECT)
-        assertEquals(GamePageOut.Step.Send('P', 0, 0), p.first())
+        assertEquals("the 'P' carries the pass's cap: 1 GiB at character select", GamePageOut.Step.Send('P', 1024 * 1024, 0), p.first())
         assertEquals(GamePageOut.Step.Send('p', 0, G.STEP_GAP_MS), p.next(r('P', true, probed = 128, sampled = 4096, back = 0)))
         assertEquals(GamePageOut.Step.Send('p', 0, G.STEP_GAP_MS), p.next(r('p', true, probed = 256, sampled = 4096)))
         // the probe is over: the commit after the idle wait (5 s at character select)
@@ -189,8 +271,10 @@ class GamePageOutTest {
         assertEquals(7 * 32_000L, p.pagedKb); assertEquals(9_592L, p.sampledKb); assertEquals(7 * 32_000L + 9_592L, p.totalKb)
         assertEquals(231L, p.cold); assertEquals(2L, p.inuse)
         // the world's wait is shorter
-        val w = GamePageOut.Pass(GamePageOut.Phase.WORLD); w.first()
+        val w = GamePageOut.Pass(GamePageOut.Phase.WORLD)
+        assertEquals("the world's 512 MiB (1561)", GamePageOut.Step.Send('P', 512 * 1024, 0), w.first())
         assertEquals(GamePageOut.Step.Send('c', 32 * 1024, 3_000), w.next(r('P', false)))
+        assertEquals("a smaller cap for a fuller swap", GamePageOut.Step.Send('P', 300 * 1024, 0), GamePageOut.Pass(GamePageOut.Phase.CHARSELECT, 300 * 1024).first())
     }
 
     @Test fun aPassStopsAtTheFirstProblem() {
@@ -204,6 +288,9 @@ class GamePageOutTest {
         val d = GamePageOut.Pass(GamePageOut.Phase.WORLD); var s = d.first(); var k = 0
         while (s is GamePageOut.Step.Send && k < 100) { s = d.next(r(s.op, true, paged = 1000)); k++ }
         assertEquals(G.MAX_PROBES, d.probes); assertEquals(G.MAX_COMMITS, d.commits); assertEquals(GamePageOut.Step.Done("done"), s)
+        val e = GamePageOut.Pass(GamePageOut.Phase.CHARSELECT); var t = e.first(); k = 0
+        while (t is GamePageOut.Step.Send && k < 200) { t = e.next(r(t.op, true, paged = 1000)); k++ }
+        assertEquals(G.MAX_PROBES_CHARSELECT, e.probes); assertEquals(G.MAX_COMMITS_CHARSELECT, e.commits); assertEquals(GamePageOut.Step.Done("done"), t)
     }
 
     @Test fun theThreadARequestGoesTo() {
@@ -234,25 +321,37 @@ class GamePageOutTest {
         p.next(r('c', false, probed = 512, paged = 224 * 1024, cold = 230, inuse = 140))
         val l = G.passLine(1, "free 3900 MB < 4303", p, 1890L * 1024, 1650L * 1024, 2100L * 1024, 2340L * 1024, "done")
         assertEquals("pageout (game, charselect, 1, free 3900 MB < 4303): rss anon 1890 -> 1650 MB; paged 240 MB cold-only (probed 512 chunks: " +
-            "230 cold, 140 in use; samples 16 MB); came back 0 MB; swap used 2100 -> 2340 MB; 2 requests, longest 5 ms", l)
+            "230 cold, 140 in use; samples 16 MB); came back 0 MB; swap used 2100 -> 2340 MB; 2 requests, longest 5 ms; cap 1024 MB", l)
         assertTrue(MemWatch.isEvent(l))
         assertTrue("a key line of the report", MemWatch.shortLine("11-23 12:00:00 $l")!!.startsWith("12:00:00 pageout (game"))
         val w = GamePageOut.Pass(GamePageOut.Phase.WORLD); w.first(); w.next(r('P', false, probed = 0, back = 2048))
         assertEquals("pageout (game, world-critical, 2, free 340 MB < 359): rss anon ? -> ? MB; paged 0 MB cold-only (probed 0 chunks: 0 cold, " +
-            "0 in use; samples 0 MB); came back 2 MB; swap used ? -> ? MB; 1 requests, longest 5 ms; thread re-picked; stopped: loading screen",
+            "0 in use; samples 0 MB); came back 2 MB; swap used ? -> ? MB; 1 requests, longest 5 ms; cap 512 MB; thread re-picked; stopped: loading screen",
             G.passLine(2, "free 340 MB < 359", w, -1, -1, -1, -1, "stopped: loading screen", threadChanged = true))
         assertEquals("pageout (game, check after charselect 1): came back 12 MB of 240 MB in 15 s",
             G.checkLine(GamePageOut.Phase.CHARSELECT, 1, 12 * 1024, 240 * 1024, 15_000))
-        assertEquals("; WoW (cold only): 2 passes, 400 MB paged", G.reportPart(true, 2, 400 * 1024, gameOn = true))
-        // 1529: off in this build, so the report says so
+        assertEquals("; WoW (cold only): 2 passes, 400 MB paged", G.reportPart(true, 2, 400 * 1024, gameOn = true, skips = 0))
+        assertEquals("; WoW (cold only): 2 passes, 400 MB paged, 1 skipped (swap nearly full)", G.reportPart(true, 2, 400 * 1024, gameOn = true, skips = 1))
+        // off (the tests' unknown RAM: 1554 is on under 9 GB only), so the report says so; our files' cache drops follow
         assertEquals("Compress idle memory: on (this Thor's default); Wine helpers: 3 requests, 54 MB paged; ours: 2 requests, 30 MB paged; " +
-            "WoW: not paged (off in this build)", PageOut.reportLine(true, true, true, 3, 54 * 1024, 2, 30 * 1024, false, 2, 400 * 1024))
+            "WoW: not paged (12 / 16 GB device or off); our files' cache: 3 drops, 210 MB",
+            PageOut.reportLine(true, true, true, 3, 54 * 1024, 2, 30 * 1024, false, 2, 400 * 1024, 3, 210 * 1024))
     }
 
-    /** 1529 (the user's pick 2026-11-24: "stop paging the game's own memory until we've measured it"): off on every Thor, behind its switch */
-    @Test fun theGamesOwnMemoryIsNotPagedInThisBuild() {
-        assertFalse(G.ON_BY_DEFAULT)
-        assertFalse(G.on)
+    /** 1554 (the user's pick 2026-12-02 "Game compression on", the Retroid Duo): on under 9 GB with Compress idle memory on; the 12 / 16
+     *  GB devices stay off (1529's "stop paging the game's own memory until we've measured it"), and the setting off is off */
+    @Test fun onUnder9GbWithTheSettingOnly() {
+        assertTrue("the 8 GB Thors", G.onFor(7191, true))
+        assertTrue("the Retroid Pocket Duo (7.2 GB)", G.onFor(7350, true))
+        assertTrue("one 8 GB report", G.onFor(7700, true))
+        assertFalse("the setting off", G.onFor(7191, false))
+        assertFalse("12 GB Pro", G.onFor(11265, true))
+        assertFalse("16 GB Max", G.onFor(15255, true))
+        assertFalse("the RAM unknown", G.onFor(0, true))
+        assertFalse("the tests' device: RAM unknown", G.on)
+        G.forceOn = true; try { assertTrue(G.on) } finally { G.forceOn = null }
+        val gpo = src("../companion/app/src/main/java/com/jrees/wowcompanion/GamePageOut.kt", "companion/app/src/main/java/com/jrees/wowcompanion/GamePageOut.kt")
+        assertTrue("onFor(DeviceTier.totalMb, Settings.pageOut)" in gpo)
         val po = src("../companion/app/src/main/java/com/jrees/wowcompanion/PageOut.kt", "companion/app/src/main/java/com/jrees/wowcompanion/PageOut.kt")
         assertTrue("the game client's mode only while on", "GamePageOut.ENV_MODE to (if (game) \"1\" else \"0\")" in po)
         assertTrue("no pass asked for while off", "armedDir?.let { d -> if (GamePageOut.on) runCatching { GamePageOut.tick(s, h, d, warnAgo) } }" in po)
@@ -271,5 +370,25 @@ class GamePageOutTest {
         val mode = f.indexOf("GamePageOut.ENV_MODE"); val guard = f.indexOf("if (pageOut != null)")
         assertTrue(guard in 0 until mode)
         assertEquals("DSF_PAGEOUT_GAME_MODE", G.ENV_MODE)
+    }
+
+    /** 1554 (the Duo's exit records: zram 5.5 - 5.7 of 6 GB used): every game pass is sized to the free swap less 512 MB; under one
+     *  request's 32 MiB of room no pass, and a "skipped" line instead */
+    @Test fun aPassFitsTheFreeSwap() {
+        val CS = GamePageOut.Phase.CHARSELECT; val W = GamePageOut.Phase.WORLD
+        assertEquals(1024 * 1024, G.passCapKib(CS, 6L * 1024 * 1024))
+        assertEquals(512 * 1024, G.passCapKib(W, 6L * 1024 * 1024))
+        assertEquals("1000 MB free: 488 MB", 488 * 1024, G.passCapKib(CS, 1000L * 1024))
+        assertEquals("the world's too", 88 * 1024, G.passCapKib(W, 600L * 1024))
+        assertEquals("exactly one request's room", 32 * 1024, G.passCapKib(CS, 544L * 1024))
+        assertNull("the Duo at the kill: 397 MB of swap free", G.passCapKib(CS, (6144L - 5747) * 1024))
+        assertNull(G.passCapKib(W, 543L * 1024))
+        assertNull("the swap unknown", G.passCapKib(CS, -1))
+        val l = G.skipLine(CS, "free 3600 MB < 4303", 397L * 1024)
+        assertEquals("pageout (game, charselect): skipped, swap nearly full (397 MB free; a pass needs 544 MB); free 3600 MB < 4303", l)
+        assertTrue("a key line of the report", MemWatch.isEvent(l))
+        val gpo = src("../companion/app/src/main/java/com/jrees/wowcompanion/GamePageOut.kt", "companion/app/src/main/java/com/jrees/wowcompanion/GamePageOut.kt")
+        assertTrue("start(Phase.CHARSELECT, why, cap, p, tid, h, dir)" in gpo)
+        assertTrue("start(Phase.WORLD, why, cap, p, tid, h, dir)" in gpo)
     }
 }

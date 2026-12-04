@@ -541,6 +541,9 @@ cases = [
     ("/target Bob-Other\n/cast Arcane Intellect", "Me", "Arcane Intellect|Bob-Other", "another player on another realm: kept"),
     ("/target Mel\n/cast Arcane Intellect", "Me", "Arcane Intellect|Mel", "a name that only starts like yours: kept"),
     ("/cast Arcane Brilliance", "Me", "Arcane Brilliance|nil", "a group buff with no /target (Manners' selfcast): kept"),
+    # Manners 1.15.14 (Prompt/Macro.lua): somebody outside the group is cast at with "/cast [help] <spell>"
+    ("/target Bob\n/cast [help] Arcane Intellect\n/cleartarget", "Me", "Arcane Intellect|Bob", "1.15.14's guarded cast ([help]): kept"),
+    ("/target Bob\n/cast [help] Track Beasts", "Me", False, "a guarded tracking spell: still never"),
 ]
 for text, me, want, name in cases:
     got = ok_(text, me)
@@ -660,7 +663,10 @@ check(got.endswith("false:already on the list"), "Add Food when it is there: ref
 TR.execute('setRows({ { k = "drink" } }, false)')
 check(TR.eval('taps(27, 8)').startswith("drink,food true"), "Add then select cell + 0: Food back (at the end)", "")
 check(TR.eval('taps(27, 10)').endswith("false:Manners is not installed"), "Add Manners while it is not installed: refused", "")
-check(TR.eval('taps(8, 28)').endswith("false:not a buff row"), "Or on Water: refused (buff rows only)", "")
+got = TR.eval('taps(8, 28)')
+check(got.startswith("drink,food") and TR.eval('OV.sbPick and OV.sbPick.op') == "level",
+      "Or's cell on Water: its % missing mode (m212; no Or on a kind row, rows unchanged)", got)
+TR.execute('OV.sbPick = nil')
 
 # ---------------------------------------------------------------- m127: the ORDERED walk (any order; a buff above food)
 wk = re.search(r'-- SMARTY-WALK-BEGIN[^\n]*\n(.*?)-- SMARTY-WALK-END', SRC, re.S).group(1)

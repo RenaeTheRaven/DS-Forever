@@ -97,6 +97,7 @@ object MemWatch {
         val tick = object : Runnable {
             override fun run() {
                 runCatching { val l = line(); Log.i(TAG, l); keep(l) }
+                runCatching { gameMemSample() }                           // fix/duo-vmem-budget: mem.txt in the game folder (test builds)
                 runCatching { stampExit() }
                 runCatching { maybeDump(lastPssMb) }
                 runCatching { timedTick(h) }                              // #56: the long session's own relief
@@ -524,6 +525,29 @@ object MemWatch {
         return n
     }
     /** "some avg10=2.10 ...\nfull avg10=0.40 ..." -> "psi some 2.10 full 0.40", "" = not that file (pure: the tests) */
+    /**
+     * fix/duo-kgsl-trigger (the owner, 2026-12-03, after the Retroid Pocket Duo's Ironforge low-memory kill: "we really need to build
+     * a fix for that. its a critical stopper"): the same file's raw text for GamePageOut's 2 s world sample (test builds, the 8 GB
+     * class), with [psiNow]'s rule - ONE failed read (or a text with no "total=" stall counter) and it is never read again this process.
+     * null = not readable
+     */
+    internal fun psiTextNow(): String? {
+        if (psiDead) return null
+        val t = runCatching { psiRead() }.getOrNull()
+        if (t == null || psiTotals(t) == null) { psiDead = true; return null }
+        return t
+    }
+    /**
+     * the kernel's stall counters: "some ... total=9123
+full ... total=3456" -> (some, full) in MICROSECONDS since boot (full -1 when
+     * the kernel has no full line); null = no some total (pure: the tests)
+     */
+    fun psiTotals(text: String): Pair<Long, Long>? {
+        fun total(kind: String) = text.lineSequence().firstOrNull { it.startsWith("$kind ") }
+            ?.split(' ')?.firstOrNull { it.startsWith("total=") }?.removePrefix("total=")?.trim()?.toLongOrNull()
+        val some = total("some") ?: return null
+        return some to (total("full") ?: -1L)
+    }
     fun psiNote(text: String): String {
         fun avg10(kind: String) = text.lineSequence().firstOrNull { it.startsWith("$kind ") }
             ?.split(' ')?.firstOrNull { it.startsWith("avg10=") }?.removePrefix("avg10=")?.toDoubleOrNull()
@@ -597,6 +621,16 @@ object MemWatch {
     internal fun gpuBytes(now: Long = SystemClock.uptimeMillis()): Long? {
         if (gpuDead) return null
         if (now - gpuAt < GPU_EVERY_MS) return gpuLast
+        return gpuBytesNow(now)
+    }
+    /**
+     * fix/duo-kgsl-trigger: the kgsl total read NOW, whatever [GPU_EVERY_MS] says - GamePageOut's 2 s world sample (test builds, the
+     * 8 GB class only: the Duo's logs show kgsl 1366 -> 2007 MB within 5 s shortly before free memory collapsed, and a 60 s read
+     * never sees that). The same reader and the same one-failure rule ([gpuDead]); the value is kept as the last read, so the 5 s
+     * line's "gpu" is the fresh one and [gpuBytes] adds no read of its own while the sample runs. null = not readable
+     */
+    internal fun gpuBytesNow(now: Long = SystemClock.uptimeMillis()): Long? {
+        if (gpuDead) return null
         gpuAt = now
         val v = runCatching { gpuRead() }.getOrNull()
         if (v == null) gpuDead = true
@@ -606,13 +640,16 @@ object MemWatch {
     /** tests: the GPU read as at the process's start */
     internal fun gpuReset() { gpuDead = false; gpuAt = Long.MIN_VALUE / 2; gpuLast = null }
 
-    /** the line's last part: "low 317 MB, jheap 133/512 MB, gpu 880 MB, trim running-low 12 s ago" (pure: the tests) */
-    fun extras(lowKb: Long, jUsed: Long, jMax: Long, gpu: Long?, trimLevel: Int, trimAgoMs: Long, lmk: String = ""): String = buildList {
+    /** the line's last part: "low 317 MB, jheap 133/512 MB, gpu 880 MB, trim running-low 12 s ago" (pure: the tests); [stall]:
+     *  fix/duo-kgsl-trigger's "stall some 120 full 40 ms/s" (GamePageOut.stallPart: in the world on the 8 GB class in a test build,
+     *  else "") after the killer's numbers */
+    fun extras(lowKb: Long, jUsed: Long, jMax: Long, gpu: Long?, trimLevel: Int, trimAgoMs: Long, lmk: String = "", stall: String = ""): String = buildList {
         if (lowKb >= 0) add("low ${mb(lowKb)} MB")
         add("jheap ${mbB(jUsed)}/${mbB(jMax)} MB")
         gpu?.let { add("gpu ${mbB(it)} MB") }
         if (trimLevel >= 0) add("trim ${trimName(trimLevel)} ${trimAgoMs / 1000} s ago")
         if (lmk.isNotEmpty()) add(lmk)                                // #56 (11-23): [lmkPart]
+        if (stall.isNotEmpty()) add(stall)                            // fix/duo-kgsl-trigger: [GamePageOut.stallPart]
     }.joinToString(", ")
 
     /** the history in its own file (the 8 GB test, 2026-11-08: the low-memory killer's thousands of log lines pushed WCMEM out of the
@@ -625,6 +662,14 @@ object MemWatch {
     private fun keep(l: String) = runCatching {
         val stamp = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
         memLog.append("$stamp $l", SystemClock.uptimeMillis())
+        // fix/duo-vmem-budget: every kept line but the long 5 s sample (mem.txt has its own short one) into the game folder's mem.txt
+        if (!l.startsWith("pss ")) runCatching { GameMemLog.line(l) }
+    }
+    /** the 5 s short sample into the game folder's mem.txt ([GameMemLog]; nothing outside a test build's game session) */
+    private fun gameMemSample() {
+        if (GameMemLog.current() == null) return
+        val game = if (gameMb >= 0) "game $gameMb MB ($gameN$gameHow)" else "game ?"
+        GameMemLog.line(GameMemLog.sampleLine(lastFreeMb, swapFreeMb, swapTotalMb, game, lastPssMb, gpuLast?.let { mbB(it) } ?: -1L))
     }
     /** the newest [KEEP] lines (the file may hold up to twice that between its trims) */
     fun history(): String = runCatching { CappedLog.lastLines(file, KEEP) }.getOrDefault("")
@@ -728,6 +773,8 @@ object MemWatch {
     @Volatile private var summaryHead: String = ""
     @Volatile private var summaryHeadUpS: Long = 0L
     @Volatile private var lastFreeMb = -1L
+    @Volatile private var swapFreeMb = -1L
+    @Volatile private var swapTotalMb = -1L
     @Volatile private var summaryDead = false
     private fun stampExit() {
         if (summaryDead || android.os.Build.VERSION.SDK_INT < 30) return
@@ -831,7 +878,8 @@ object MemWatch {
         // #56 (11-23): the killer's numbers since the last line, then the next window
         val lmk = lmkPart(frLowKb, fcLowKb, shNowKb, sfLowKb); frLowKb = -1L; fcLowKb = -1L; sfLowKb = -1L
         val more = extras(low, rt.totalMemory() - rt.freeMemory(), rt.maxMemory(), gpuBytes(), trimLevel,
-            if (trimAt > 0L) SystemClock.uptimeMillis() - trimAt else 0L, lmk)
+            if (trimAt > 0L) SystemClock.uptimeMillis() - trimAt else 0L, lmk,
+            runCatching { GamePageOut.stallPart(SystemClock.uptimeMillis()) }.getOrDefault(""))
         val bm = beatMax; beatMax = 0L                                // issue #230: the main thread's worst beat and touch since the last line
         val lag = listOf(beatNote(bm), runCatching { TouchLag.take() }.getOrDefault("")).filter { it.isNotEmpty() }.joinToString(", ")
         if (lag.isNotEmpty()) return "pss ${mb(pss)} MB ($parts) $heap | $dev | $caches | $doing | $more$split, $lag"
@@ -882,6 +930,7 @@ object MemWatch {
         val mem = runCatching { java.io.File("/proc/meminfo").readLines() }.getOrDefault(emptyList())
         fun kb(k: String) = mem.firstOrNull { it.startsWith("$k:") }?.split(Regex("\\s+"))?.getOrNull(1)?.toLongOrNull()
         val avail = kb("MemAvailable"); val swapT = kb("SwapTotal"); val swapF = kb("SwapFree")
+        swapFreeMb = swapF?.let { mb(it) } ?: -1L; swapTotalMb = swapT?.let { mb(it) } ?: -1L
         val game = if (gameMb >= 0) "game $gameMb MB ($gameN$gameHow)" else "game ?"
         lastFreeMb = avail?.let { mb(it) } ?: -1L
         val free = avail?.let { "free ${mb(it)} MB" } ?: "free ?"

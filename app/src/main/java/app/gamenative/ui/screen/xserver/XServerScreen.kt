@@ -1492,6 +1492,9 @@ fun XServerScreen(
         val isGamepad = ExternalController.isGameController(it.event.device)
         // DS Forever fork 3c: a COPY of every pad key to DS Forever's readers (nothing consumed; the game gets it as before)
         if (isGamepad) com.jrees.wowcompanion.PadFeed.key(it.event)
+        // the owner, test 1552 ("the stuck keys prompt isnt even correct half the time"): a pad press here IS the game having the
+        // controller - the proof single screen mode's "Tap the game for the controller" plate is checked against (PadAtGame)
+        if (isGamepad) com.jrees.wowcompanion.PadAtGame.key(it.event)
         // issues #16 / #84 / #116 / #147: the first press per device and the run's count, in the problem report (PadDiag)
         com.jrees.wowcompanion.PadDiag.key(it.event, isGamepad, "game screen")
         val waitingForManualResume =
@@ -1629,6 +1632,7 @@ fun XServerScreen(
         val isGamepad = ExternalController.isGameController(it.event?.device)
         // DS Forever fork 3c: a COPY of every pad motion (sticks, hat, triggers) to DS Forever's readers (nothing consumed)
         if (isGamepad) it.event?.let { e -> com.jrees.wowcompanion.PadFeed.motion(e) }
+        if (isGamepad) it.event?.let { e -> com.jrees.wowcompanion.PadAtGame.motion(e) }   // a stick move: the same proof (PadAtGame)
 
         if ((showElementEditor || keepPausedForEditor || showQuickMenu || isEditMode) && isGamepad) {
             // Let Compose consume any gamepad motion while menu is visible.
@@ -3974,6 +3978,8 @@ private fun setupXEnvironment(
     val gameTerminationCallback = Callback<Int> { status ->
         // browser login: record the status for this launch before error handling or screen cleanup cancels sign-in
         browserLogin?.onExit?.invoke(status)
+        // keep crash logs (2026-12-02): the exit code, run time and who closed it into Logs/LastSession/exit.txt (before GameLife.ended)
+        runCatching { app.gamenative.GameLogs.ended(status, com.jrees.wowcompanion.GameLife.closer) }
         com.jrees.wowcompanion.GameLife.ended(status)          // issue #12: how the game ended, in DS Forever's own log
         if (status != 0) {
             Timber.e("Guest program terminated with status: $status")
@@ -4010,6 +4016,12 @@ private fun setupXEnvironment(
         Timber.i("Guest Executable: ${guestProgramLauncherComponent.guestExecutable}") // Log the command
         Timber.i("---------------------------")
     }
+
+    // keep crash logs (the user, 2026-12-02: "I landed in stormwind and crashed on my thor"): the game truncates its Logs/ when it
+    // starts, so the previous session's logs go to Logs/LastSession first. This is the Wine setup thread, before the exe runs; a
+    // failure is logged and never stops the launch
+    runCatching { app.gamenative.GameLogs.beforeLaunch(guestProgramLauncherComponent.workingDir) }
+        .onFailure { Timber.w(it, "game logs: last session not kept") }
 
     try {
         environment.startEnvironmentComponents()

@@ -201,6 +201,12 @@ class QuestsView(
 
     // ---------------------------------------------------------------- input from MainActivity
 
+    // the user, 2026-11-30: "When abandoning a quest do a little animation of the spot burning up and disappearing" ([QuestBurn]):
+    // the confirm names the quest; the first list without it burns its row where it stood, then the gap closes. A refusal: nothing
+    private val burn = QuestBurn.Watch<JSONObject> { it.optInt("id") }
+    /** the burn's clock (System.currentTimeMillis on the device; the off-device renders set it) */
+    var fxClock: () -> Long = { System.currentTimeMillis() }
+
     fun update(q: JSONObject) {
         val now = System.currentTimeMillis()
         lastDocAt = now
@@ -210,6 +216,7 @@ class QuestsView(
         val list = ArrayList<JSONObject>()
         q.optJSONArray("list")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { list.add(it) } }
         quests = list
+        burn.onList(list, fxClock())
         if (list.none { it.optInt("id") == selectedId }) {
             // keep the old place in the list when the selected quest vanishes (abandoned, turned in)
             val focus = list.firstOrNull { it.optBoolean("focus") }
@@ -240,6 +247,7 @@ class QuestsView(
             return
         }
         val ok = msg.optBoolean("ok")
+        if (op == "abandon" && !ok) burn.refused()           // the game kept it: nothing burns
         if (op == "arm" && ok) {
             // the addon has named the quest it would abandon: now, and only now, ask the player
             confirmAbandonId = msg.optInt("id", -1)
@@ -290,6 +298,11 @@ class QuestsView(
         if (how == "path") psMenu.openPath()
         syncB(); invalidate()
     }
+
+    /** the row's tabs now (Quests, then Polestar while its tab can show): the labels, in order */
+    private fun tabLabels(): List<String> = if (psShows()) TAB_LABELS else TAB_LABELS.take(1)
+    /** L / R: the tab before / after ([d] -1 / 1) through every tab on the row, nothing past an end */
+    private fun stepTab(d: Int) { RoomTabRow.step(tab, tabLabels().size, d)?.let { switchTab(it) } }
 
     /** to tab [t] (0 Quests, 1 Polestar): landing on it opens it; the Polestar tab is entered on its shown step */
     private fun switchTab(t: Int) {
@@ -614,6 +627,8 @@ class QuestsView(
     fun onRewardTip(msg: JSONObject) { if (QuestRewardTips.onDoc(msg) && isShown) postInvalidate() }
     /** ps3 (the user, 2026-11-11): More > Focus ([on] true) / Remove Focus on quest id, told to the Map (MapView.psRelease / focusCleared) */
     var onFocusPicked: ((id: Int, on: Boolean) -> Unit)? = null
+    /** issue 650: the player tracked quest [id] here (Track): Polestar's focus sync stops re-pushing its step */
+    var onTrackPicked: ((id: Int) -> Unit)? = null
 
     private fun action(act: String) {
         val q = selectedQuest() ?: return
@@ -629,7 +644,11 @@ class QuestsView(
                 if (slot < 0 && act != "abandon!") { note("This quest has no place on the game's tap pad yet", false); return }
                 when (act) {
                     // X: the game's tracker
-                    "track" -> send(if (tracked(q)) QuestPad.Act.UNWATCH else QuestPad.Act.WATCH, slot, id)
+                    "track" -> {
+                        val on = !tracked(q)
+                        if (on) onTrackPicked?.invoke(id)      // issue 650: the player's own track (Polestar's sync stops re-pushing)
+                        send(if (on) QuestPad.Act.WATCH else QuestPad.Act.UNWATCH, slot, id)
+                    }
                     "share" -> shareReason(q)?.let { note(it, false) } ?: send(QuestPad.Act.SHARE, slot, id)
                     // the More menu's Focus / Remove Focus: the game's super-tracking (the waypoint), never the tracker
                     "focus" -> {
@@ -641,6 +660,7 @@ class QuestsView(
                     "abandon" -> send(QuestPad.Act.ARM, slot, id)
                     "abandon!" -> if (confirmAbandonId == id) {
                         confirmAbandonId = -1
+                        burn.expect(id, fxClock())          // (its row burns once the game's list drops it; never waited on)
                         send(QuestPad.Act.CONFIRM, 0, id)
                     }
                 }
@@ -823,13 +843,14 @@ class QuestsView(
         // pg1: the tab row and LB / RB (the Polestar tab shows); the Polestar tab's own presses
         val tabsOn = psShows()
         if (!tabsOn && (tab != 0 || onTabs)) { tab = 0; onTabs = false }
+        // L / R (and Left / Right on the row) step the tab before / after through ALL the row's tabs, no wrap (RoomTabRow.step)
         if (tabsOn && (k == DirectPadKeys.LB || k == DirectPadKeys.RB)) {
-            switchTab(if (k == DirectPadKeys.RB) 1 else 0); syncB(); invalidate(); return
+            stepTab(if (k == DirectPadKeys.RB) 1 else -1); syncB(); invalidate(); return
         }
         if (tabsOn && onTabs) {
             when (k) {
-                "PADDLEFT" -> switchTab(0)
-                "PADDRIGHT" -> switchTab(1)
+                "PADDLEFT" -> stepTab(-1)
+                "PADDRIGHT" -> stepTab(1)
                 "PADDDOWN", "PAD1" -> onTabs = false
                 "PAD2" -> leave(direct)
             }
@@ -973,13 +994,15 @@ class QuestsView(
     }
 
     /** pg1: the header as the tab row - [Quests n / max] [Polestar] - the room's note at the right; the cursor's gold arrows on the
-     *  highlighted tab while it is on the row (no L / R glyphs: the 10-07 ruling) */
+     *  highlighted tab while it is on the row. L and R on the row's outsides, always (the 15 Oct house rule, UiKit.tabEnds; the user,
+     *  2026-11-30: "After tabs like polestar get added to the quest room then there also needs to be the L and R glyphs at the top like
+     *  with other rooms"): [UiKit.TAB_END_W] is kept free at the row's left for L, and R stands after its last tab */
     private fun drawTabs(c: Canvas, w: Float, count: String?) {
         pFill.color = Theme.panel; c.drawRect(0f, 0f, w, HEADER, pFill)
         pFill.color = Theme.bronzeDim; c.drawRect(0f, HEADER - 1.5f, w, HEADER, pFill)
         val cp = UiKit.bodyPaint(22f, Theme.dim)
-        val labels = listOf("Quests", PolestarTab.TAB)
-        var x = 60f
+        val labels = tabLabels()
+        var x = UiKit.TAB_END_W + 8f
         for ((i, l) in labels.withIndex()) {
             val lp = UiKit.bodyPaint(28f, Color.WHITE)
             val extra = if (i == 0 && count != null) cp.measureText(count) + 16f else 0f
@@ -998,6 +1021,7 @@ class QuestsView(
             tabHits.add(r to i)
             x += tw + UiKit.TAB_GAP_H                      // (room for the cursor's gold arrow between the two)
         }
+        if (tabHits.size > 1) UiKit.tabEnds(c, tabHits.first().first, tabHits.last().first)
     }
 
     private fun drawList(c: Canvas, x0: Float, y0: Float, x1: Float, y1: Float) {
@@ -1007,7 +1031,21 @@ class QuestsView(
         c.clipRect(x0, y0, x1, y1)
         var y = y0 - listScroll
         var zone: String? = null
+        val now = fxClock()
+        val burning = burn.live(now)
+        if (burning.isNotEmpty()) postInvalidateOnAnimation()
+        // a burning row in its old place, its height closing after the burn (the rows under it slide up)
+        fun ghosts(at: Int, last: Boolean) {
+            for (g in burning) {
+                if (g.index != at && !(last && g.index > at)) continue
+                val t = now - g.at
+                val box = RectF(x0, y, x1, y + ROW_H)
+                if (box.bottom > y0 && box.top < y1) QuestBurn.paint(c, box, t, g.id) { cc -> drawRow(cc, g.row, box, up = false, down = false) }
+                y += ROW_H * QuestBurn.heightFactor(t)
+            }
+        }
         for ((i, q) in quests.withIndex()) {
+            ghosts(i, false)
             val z = q.optString("zone", "")
             if (z != zone) {
                 zone = z
@@ -1027,6 +1065,7 @@ class QuestsView(
             y += ROW_H
             if (sel) y += SEL_GAP
         }
+        ghosts(quests.size, true)
         listContentH = y + listScroll - y0 + 12f
         c.restore()
     }
@@ -1446,6 +1485,8 @@ class QuestsView(
     }
 
     companion object {
+        /** the row's tabs in order: Quests, then Polestar (its tab shows only while it can: [tabLabels]) */
+        val TAB_LABELS = listOf("Quests", PolestarTab.TAB)
         const val PRESS_MIN_MS = 160L   // a press stays visibly DOWN at least this long (Interact's)
         const val SHEET_RETRY_MS = 5_000L   // a missing POI sheet (the harvest still running) is looked for again this often
         const val LEAVE_GAP_MS = 120L   // the close, then the free (Map's MapRoomPad.GAP_MS): never two taps in the same instant

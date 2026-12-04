@@ -42,7 +42,8 @@ for line in lines[1:]:
     if line:
         md5, path = line.split("  ", 1)
         listed[path] = md5
-for rel in ("WowCompanion/Bags.lua", "WowCompanionHub/Hub.lua", "WowCompanionInteract/Interact.lua", "WowCompanionSpells/PadMap.lua"):
+for rel in ("WowCompanion/Bags.lua", "WowCompanionHub/Hub.lua", "WowCompanionInteract/Interact.lua", "WowCompanionSpells/PadMap.lua",
+            "WowCompanion/Map.lua", "WowCompanionSpells/PadTabCtl.lua"):
     check(listed.get(rel) == hashlib.md5((ADDONS / rel).read_bytes()).hexdigest(), "c. %s's md5 is listed" % rel)
 
 
@@ -50,10 +51,12 @@ def src(rel):
     return (ADDONS / rel).read_text(encoding="utf-8")
 
 
-check('local HV = "hub82"' in src("WowCompanionHub/Hub.lua"), "d. Hub hub78 (feat/top-castbar: the game's cast bar never shown for a fight)")
-check('local PV = "m209"' in src("WowCompanionSpells/PadMap.lua"), "d. PadMap m197 (the 1531 merge of feat/hold-cast's rebuild m194 / m195; m196 = the 1530 merge of test 1529, above feat/hold-cast's m194 / m195: both m192s and 1528b's m193 kept; m191 = the 1528 merge of feat/top-castbar's, feat/smarty-campfire's and feat/hold-cast's m190s)")
-check('local IV = "i176"' in src("WowCompanionInteract/Interact.lua"), "d. Interact i176 (i175: the quest log full screen; i176: its abandon is a 1 s hold)")
-check("-- bags-kit6 " in src("WowCompanion/Bags.lua"), "d. Bags bags-kit6")
+check('local HV = "hub95"' in src("WowCompanionHub/Hub.lua"), "d. Hub hub78 (feat/top-castbar: the game's cast bar never shown for a fight)")
+check('local PV = "m217"' in src("WowCompanionSpells/PadMap.lua"), "d. PadMap m197 (the 1531 merge of feat/hold-cast's rebuild m194 / m195; m196 = the 1530 merge of test 1529, above feat/hold-cast's m194 / m195: both m192s and 1528b's m193 kept; m191 = the 1528 merge of feat/top-castbar's, feat/smarty-campfire's and feat/hold-cast's m190s)")
+check('local IV = "i180"' in src("WowCompanionInteract/Interact.lua"), "d. Interact i180 (i179: the mailbox's tabs and Open All reserved on isell, never lost to the AH's rested columns; i180: the letters on two shared isell cells, a letter's number by the iqty cell)")
+check('d.type, d.v = "pstep", "ps9"' in src("WowCompanion/Map.lua"), "d. Map pstep ps9 (ps7 the card's terse line a and an accept / turn-in's quest title qt; ps8 lb, the live step while Polestar looks back; ps9 fix/polestar-row: a none's why, a step with an open goal always shown)")
+check('local CV = "p67"' in src("WowCompanionSpells/PadTabCtl.lua"), "d. PadTabCtl p66 (fix/bind-lr-tabs: L / R step the Controller room's chooser tabs while it is open)")
+check("-- bags-cur1 " in src("WowCompanion/Bags.lua"), "d. Bags bags-cur1 (issue 640: the grid's move counter ctl.mv; bags-kit6 before it)")
 
 print("\n%d failure(s)" % len(FAILS))
 sys.exit(1 if FAILS else 0)

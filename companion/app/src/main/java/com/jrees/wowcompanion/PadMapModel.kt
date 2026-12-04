@@ -343,6 +343,8 @@ object PadMapModel {
                     cs = if (d.has("cs")) d.optInt("cs", 1).coerceIn(0, 1) else null,
                     pv = if (d.has("pv")) d.optInt("pv", 0).let { if (it in PadMapModel.P3_PV_OFF + 1..PadMapModel.P3_PV_LAST) it else 0 } else null,
                     ss = if (d.has("ss")) d.optInt("ss", 0).coerceIn(0, 1) else null,
+                    wp = wingsPlace(d.optString("wp", "")),
+                    mu = if (d.has("mu")) d.optInt("mu", 0) == 1 else null,
                     realmSource = who?.let { textOrNull(it, "rs") },
                     realmHint = who?.let { textOrNull(it, "rh") },
                     cls = who?.let { textOrNull(it, "c") },
@@ -394,6 +396,11 @@ object PadMapModel {
                     /** PadMap m199: single screen mode as the add-on has it now (1 on: the Wings and our top cast bar in fights, our top cast bar
                      *  for every cast out of fights - SingleTop; 0 off); null = an older add-on without it */
                     val ss: Int? = null,
+                    /** PadMap m210: the Wings' place for single screen mode the add-on holds now (six values 0-39, SingleLayout.wingsWire's
+                     *  order); null = an older add-on without it */
+                    val wp: List<Int>? = null,
+                    /** PadMap m215: the Wings faded out for a menu over the game (single screen mode, [P4_WINGS_FADE]); null = an older add-on */
+                    val mu: Boolean? = null,
                     /** PadMap m178: where the add-on's realm came from ("live" / "kept" / "none"; m180, Safety k10: "guid", "guid-id",
                      *  "sticky", "live", "hint", "picked", "new", "ask", "none"), null from an older add-on. [realm] is the STORED key's */
                     val realmSource: String? = null,
@@ -688,7 +695,11 @@ object PadMapModel {
         val pbarSet: Int? = null,
         /** p58: Extra's open categories (the doc's `xo`, "cmd,ds"; CG.CATS keys); null = an add-on before p58 */
         val xo: Set<String>? = null,
+        /** the add-on's PadTabCtl version (the doc's `v`, "p67" -> 67); null = not said */
+        val cv: Int? = null,
     ) {
+        /** PadTabCtl p67: the chooser has its own Mounts tab (ChooserTabs.mountsTab) */
+        val mountsTab: Boolean get() = ChooserTabs.mountsTab(cv)
         /** p55: the In combat > Tap to cast page (the bar's in-combat layer) */
         val cbFight: Boolean get() = view == "cbfight"
         /** p56: the cursor is on a situation's bar (Out of combat's, In combat's, Party mode's) */
@@ -746,6 +757,7 @@ object PadMapModel {
             pbarSet = c.optJSONObject("pbar")?.optInt("pset", 1)?.coerceIn(1, 4),
             xo = if (c.has("xo")) c.optString("xo", "").split(",").filter { it.isNotEmpty() }.toSet()
                  else if ((msg.optString("v").removePrefix("p").takeWhile { it.isDigit() }.toIntOrNull() ?: 0) >= 57) emptySet() else null,
+            cv = msg.optString("v").removePrefix("p").takeWhile { it.isDigit() }.toIntOrNull(),
         )
     }
 
@@ -930,6 +942,9 @@ object PadMapModel {
     const val P4_SINGLE_OFF = 0
     const val P4_SINGLE_ON = 1
     fun page4(code: Int): List<Pair<String, Int>> = listOf(ROW_PADTAB to 39, ROW_PADTAB to 38, ROW_PADTAB to 0, ROW_PADTAB to code)
+    /** Book b96 (feat/wheel-game-windows): the Controller room's chooser tab 6 by touch (ChooserTabs.touchCells: Mounts' tab moved the
+     *  sixth past the second page's codes 6-10) */
+    const val P4_CHOOSER_TAB6 = 34
     /** the int/1533 review (Book b87, PadMap m202): the app's session bump after a SHORT fire (HoldRelease.bump, 0-3 steps of 34 ms),
      *  page-4 codes - the add-on's fire point adds it, so the top screen's ring fills when the launcher lets the press go. Round 2
      *  (Book b88): codes 11-14, were 2-5 - a swallowed pick (TapPad's 0.25 s repeat guard took the batch's 0: a column-0 tab touch just
@@ -938,10 +953,76 @@ object PadMapModel {
     const val P4_BUMP_0 = 11
     const val P4_BUMP_LAST = 14
     fun bumpCells(steps: Int): List<Pair<String, Int>> = page4(P4_BUMP_0 + steps.coerceIn(0, P4_BUMP_LAST - P4_BUMP_0))
+    /** q10 A RADIAL'S CHOSEN ICON (Book b91, Radial q10): page-4 code 15 + radial (16-21), then its file id in six base-16 digits, most
+     *  significant first - the 1st / 3rd / 5th on columns 0-15, the 2nd / 4th / 6th on 16-31 (never one column twice in a row: TapPad's
+     *  repeat guard). A swallowed page pick leaves 39, 38, 16-21 for the second page: the Spellbook room's tab touches (harmless here) */
+    const val P4_RICON_0 = 16
+    const val P4_RICON_LAST = 21
+    const val RICON_MAX = 0xFFFFFF
+    /** radial [slot]'s chosen icon [fid] (0 = cleared) as taps, or null (no such radial, a file id past six digits) */
+    fun radialIconCells(slot: Int, fid: Int): List<Pair<String, Int>>? {
+        if (slot !in 1..(P4_RICON_LAST - P4_RICON_0 + 1) || fid !in 0..RICON_MAX) return null
+        return page4(P4_RICON_0 + slot - 1) + (0 until 6).map { n -> ROW_PADTAB to (((fid shr (4 * (5 - n))) and 15) + if (n % 2 == 0) 0 else 16) }
+    }
+    /** SINGLE SCREEN MODE'S LAYOUT EDITOR (Book b91, PadMap m210): the Wings' place for single screen mode, page-4 codes 22-27 pick one of
+     *  its six values (Home layout's spread / lift / scale, then Combat layout's: SingleLayout.wingsWire) and the NEXT padtab column is the
+     *  value (0-39, 20 = the add-on's own place); in memory only on the add-on's side, display only, set out of combat (SingleLayout.wingsCells).
+     *  int/1549: 22-27, were 20-25 - fix/radial-icons' 16-21 took 20 / 21 (codes 2-10, 15 and 28-37 stay free) */
+    const val P4_WINGS_0 = 22
+    const val P4_WINGS_LAST = 27
+    /** THE WINGS' FADE (SingleVision; the user's pick 2026-12-01: "When a menu opens the Wings fade out, not lift"; Book b93, PadMap
+     *  m215, ActionBar nbar40): page-4 code 28, then the NEXT padtab column - 1 = a menu is up over the game (the Wings fade out over
+     *  SingleVision.DIM_MS), 0 = none (they come back). In memory only on the add-on's side, display only, single screen mode only (the
+     *  mode's lease ends it too); said back in dpadState's `mu`. A swallowed page pick leaves 39, 38, 28 for the SECOND page: its 28 is
+     *  the Spellbook room's tab touch (nothing outside that room) */
+    const val P4_WINGS_FADE = 28
+    fun wingsFadeCells(faded: Boolean): List<Pair<String, Int>> = page4(P4_WINGS_FADE) + (ROW_PADTAB to if (faded) 1 else 0)
+    /** SMART GRAPHICS' MENU (Book b94, Hub hub90; the user, 2026-12-02: "the main one for now is enabling the smart mode, setting a FPS
+     *  target and render scale minimum"). Book b95 / Hub hub91 (feat/fsg-presets; the user, the same day: "I want smart graphics to just
+     *  have 2 options. Open world / City" with five presets each): page-4 codes 29-32 - 29 smart mode (the NEXT padtab column 0 off / 1
+     *  on), 30 / 31 the Open world / City preset (the next FOUR columns: the target fps and the lowest render %, each in two base-16
+     *  digits, the first of each pair on 0-15, the second on 16-31, never one column twice in a row: the add-on applies the pair itself
+     *  when the place kind changes), 32 Measure this spot (test builds; the next column 0 stop / 1 start, frame generation off / 2 start,
+     *  frame generation on). 33 (b94's Save as city profile) is free again. A swallowed page pick leaves 39, 38, 29-32 for the SECOND
+     *  page: the Spellbook room's tab touches (nothing outside that room) */
+    const val P4_FSG_MODE = 29
+    const val P4_FSG_OW = 30
+    const val P4_FSG_CITY = 31
+    /** fix/fsg-six-steps: Measure this spot is gone - the app sends no 32; Book b96 still routes it to the Hub (hub95 answers "unknown"),
+     *  so it stays reserved here until the next Book change frees it */
+    const val P4_FSG_MEASURE = 32
+    fun fsgModeCells(on: Boolean): List<Pair<String, Int>> = page4(P4_FSG_MODE) + (ROW_PADTAB to if (on) 1 else 0)
+    /**
+     * feat/city-cpu (Hub hub94; the owner's pick 2026-12-02, "Yes, add it"): "Use the default here" - code 29 with the value 2 (Book
+     * b94 hands any value to WC.fsg.cmd("mode", v): no Book change); the Hub sets this place's or this place kind's Smart Graphics
+     * profile back to Default through Smart Graphics' own functions. A Hub before hub94 would read the 2 as smart mode Off, so the app
+     * sends it only to hub94 or later (SmartGraphicsMenu.useDefaultHere)
+     */
+    fun fsgDefaultHereCells(): List<Pair<String, Int>> = page4(P4_FSG_MODE) + (ROW_PADTAB to 2)
+    /** [code] (30 Open world / 31 City) with its [target] fps and lowest render [floor] % (each 0-255) in four digits; null = no such
+     *  code or value */
+    fun fsgPresetCells(code: Int, target: Int, floor: Int): List<Pair<String, Int>>? {
+        if (code != P4_FSG_OW && code != P4_FSG_CITY || target !in 0..255 || floor !in 0..255) return null
+        return page4(code) + listOf(ROW_PADTAB to target / 16, ROW_PADTAB to 16 + target % 16, ROW_PADTAB to floor / 16, ROW_PADTAB to 16 + floor % 16)
+    }
+    /** both presets in one batch (Open world, then City); null = a value out of range */
+    fun fsgPresetsCells(owTarget: Int, owFloor: Int, cityTarget: Int, cityFloor: Int): List<Pair<String, Int>>? {
+        val a = fsgPresetCells(P4_FSG_OW, owTarget, owFloor) ?: return null
+        val b = fsgPresetCells(P4_FSG_CITY, cityTarget, cityFloor) ?: return null
+        return a + b
+    }
     /** every page-4 code in use: SingleTopTest keeps them apart */
     val PAGE4_CODES: kotlin.collections.Map<String, IntRange> = mapOf("single screen mode" to P4_SINGLE_OFF..P4_SINGLE_ON,
-        "hold bump" to P4_BUMP_0..P4_BUMP_LAST)
+        "hold bump" to P4_BUMP_0..P4_BUMP_LAST, "radial icon" to P4_RICON_0..P4_RICON_LAST,
+        "single wings" to P4_WINGS_0..P4_WINGS_LAST, "wings fade" to P4_WINGS_FADE..P4_WINGS_FADE,
+        "smart graphics" to P4_FSG_MODE..P4_FSG_MEASURE)
     fun singleCells(on: Boolean): List<Pair<String, Int>> = page4(if (on) P4_SINGLE_ON else P4_SINGLE_OFF)
+    /** PadMap m210's `wp` ("20,20,20,20,20,20"): the six values, or null (none, or not six numbers 0-39) */
+    fun wingsPlace(s: String?): List<Int>? {
+        val parts = s?.split(',')?.map { it.trim().toIntOrNull() } ?: return null
+        if (parts.size != 6 || parts.any { it == null || it !in 0..39 }) return null
+        return parts.map { it!! }
+    }
     fun mirrorCells(on: Boolean): List<Pair<String, Int>> = page3(if (on) P3_MIRROR_ON else P3_MIRROR_OFF)
     fun combatTopCells(on: Boolean): List<Pair<String, Int>> = page3(if (on) P3_TOP_ON else P3_TOP_OFF)
     fun fightCastCells(top: Boolean): List<Pair<String, Int>> = page3(if (top) P3_CAST_ON else P3_CAST_OFF)

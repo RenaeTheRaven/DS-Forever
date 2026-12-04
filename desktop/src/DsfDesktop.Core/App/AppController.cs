@@ -1343,7 +1343,10 @@ namespace DsfDesktop.App
                 try
                 {
                     if (api == null || Sunshine == null || !Sunshine.Running) err = "the streaming host isn't running";
-                    else err = await api.CompletePairing(pin, SunshineClientName(deviceId, name), peerIp, TimeSpan.FromSeconds(Bridge?.StreamPairSeconds ?? 90), CancellationToken.None).ConfigureAwait(false);
+                    // issues 635 / 634 / 643: this device's old Sunshine entries (an earlier pairing, maybe under another name) are
+                    // unpaired before the PIN goes in, else Sunshine's https /pair refuses the device's certificate (401)
+                    else err = await api.CompletePairing(pin, SunshineClientName(deviceId, name), peerIp, TimeSpan.FromSeconds(Bridge?.StreamPairSeconds ?? 90), CancellationToken.None,
+                                                         n => IsSunshineClientOf(n, deviceId, name)).ConfigureAwait(false);
                 }
                 catch (Exception e) { err = e.Message; }
                 Log.I("stream pairing for " + name + ": " + (err ?? "done"));
@@ -1912,6 +1915,8 @@ namespace DsfDesktop.App
             if (s == StreamState.Streaming && was != StreamState.Streaming)
                 Task.Run(() => StreamLookLine());
             if (s == StreamState.Streaming && was != StreamState.Streaming)
+                Task.Run(() => CheckOpenUiScale());
+            if (s == StreamState.Streaming && was != StreamState.Streaming)
                 Task.Run(() =>
                 {
                     // the stream shows the real desktop: WoW must be up, signed in and in front (the user's rules: WowFlow.Decide)
@@ -2038,6 +2043,37 @@ namespace DsfDesktop.App
         /// <summary>[StreamUiScale]'s rule. Pure</summary>
         public static IReadOnlyDictionary<string, string> StreamUiScaleFor(bool streamSession, IReadOnlyDictionary<string, string> thor) =>
             streamSession && thor != null && thor.Count > 0 ? thor : null;
+
+        /// <summary>the Thor's status line when the stream found WoW already open at another UI scale (issue 647)</summary>
+        public const string UiScaleOpenLine = "WoW was already open on the PC, so its UI size is the PC's. Close it there to use the Thor's";
+
+        /// <summary>
+        /// A GAME ALREADY OPEN ON THE PC (issue 647, the owner's ruling 2026-12-02 "Thor's scale wins", gap 2): the Thor's UI scale goes
+        /// into Config.wtf only BEFORE Desktop starts WoW (WowStarter.StartProcess), because the game reads Config.wtf once, at its
+        /// start: a write while it runs would not change it (a /reload reloads the add-ons, not Config.wtf's settings) and the game's own
+        /// save at its exit would overwrite it. Changing it live would take a CVar write from an add-on, which our add-ons never do. So at
+        /// a stream's start, when WoW is already open and its Config.wtf is not at the Thor's scale, Desktop says so once on the Thor (and
+        /// in its log); closing WoW on the PC lets the stream start it again at the Thor's scale. Nothing of the game's is written here.
+        /// </summary>
+        void CheckOpenUiScale()
+        {
+            try
+            {
+                var scale = StreamUiScale();
+                if (scale == null || !WowWindow.ProcessRunning()) return;
+                var dir = FlavorDirOrNull;
+                if (dir == null) return;
+                var cfg = Path.Combine(dir, "WTF", "Config.wtf");
+                var text = File.Exists(cfg) ? File.ReadAllText(cfg) : "";
+                if (!OpenUiScaleNote(true, WowConfig.UiScaleMatches(text, scale))) { Log.I("thor UI scale: WoW already open at the Thor's scale"); return; }
+                Log.I("thor UI scale: WoW was already open (" + WowConfig.UiScaleWord(text) + "): not changed while it runs; the Thor is told");
+                Bridge?.Publish(new Dictionary<string, object> { ["t"] = "status", ["text"] = UiScaleOpenLine });
+            }
+            catch (Exception e) { Log.I("thor UI scale: " + e.Message); }
+        }
+
+        /// <summary>[CheckOpenUiScale]'s rule: WoW open at a stream's start and its Config.wtf not at the Thor's scale. Pure</summary>
+        public static bool OpenUiScaleNote(bool wowOpen, bool matches) => wowOpen && !matches;
 
         void MakeStarter()
         {
@@ -3062,21 +3098,29 @@ namespace DsfDesktop.App
 
         /// <summary>the name the device's Moonlight pairing gets inside Sunshine, unique per device so Remove can unpair it there too</summary>
         public static string SunshineClientName(string id, string name)
-            => DeviceStore.Clean(name, 40) + " (" + new string((id ?? "").Where(char.IsLetterOrDigit).Take(8).ToArray()) + ")";
+            => DeviceStore.Clean(name, 40) + " (" + SunshineIdPart(id) + ")";
+
+        static string SunshineIdPart(string id) => new string((id ?? "").Where(char.IsLetterOrDigit).Take(8).ToArray());
+
+        /// <summary>
+        /// a Sunshine client entry made for this device: its own name, or any name ending in its id part (the device renamed since);
+        /// never by name alone when the id part is empty
+        /// </summary>
+        public static bool IsSunshineClientOf(string listed, string id, string name)
+        {
+            var part = SunshineIdPart(id);
+            if (part.Length == 0 || string.IsNullOrEmpty(listed)) return false;
+            return listed == SunshineClientName(id, name) || listed.EndsWith(" (" + part + ")", StringComparison.Ordinal);
+        }
 
         public void RemoveDevice(string id)
         {
             var dev = Devices.All().FirstOrDefault(d => d.Id == id);
             if (dev != null && api != null)
             {
-                var want = SunshineClientName(dev.Id, dev.Name);
                 Task.Run(async () =>
                 {
-                    try
-                    {
-                        foreach (var c in await api.Clients(CancellationToken.None).ConfigureAwait(false))
-                            if (c.Str("name") == want && c.Str("uuid") != null) await api.Unpair(c.Str("uuid"), CancellationToken.None).ConfigureAwait(false);
-                    }
+                    try { await api.UnpairDevice(n => IsSunshineClientOf(n, dev.Id, dev.Name), null, "removed " + dev.Name, CancellationToken.None).ConfigureAwait(false); }
                     catch (Exception e) { Log.I("sunshine unpair: " + e.Message); }
                 });
             }

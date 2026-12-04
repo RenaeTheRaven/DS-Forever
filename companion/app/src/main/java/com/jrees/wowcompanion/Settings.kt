@@ -140,6 +140,11 @@ object Settings {
     var polestarOffBoot: Long
         get() = prefs?.getLong("polestarOffBoot", 0L) ?: 0L
         set(v) { prefs?.edit()?.putLong("polestarOffBoot", v)?.apply() }   // no changed(): nothing else listens for it
+    /** issue 650 (the user's ruling 2026-12-02, "Manual track wins"): the player tracked / focused a quest of their own, so Polestar's
+     *  focus sync no longer pushes its step, until the player picks the Polestar row again ([PolestarFocusSync.paused]) */
+    var polestarSyncPaused: Boolean
+        get() = prefs?.getBoolean("polestarSyncPaused", false) ?: false
+        set(v) { prefs?.edit()?.putBoolean("polestarSyncPaused", v)?.apply() }   // no changed(): only the sync reads it
     /** the user (1.0.9 release): "Disable the safe path, quest trail and polestar buttons for now" - Vanilla only until this is true */
     const val ROUTE_MODES_ON = true
     /** VANILLA: the game's own way, the line straight at the quest, no route, no pin; POLESTAR: Polestar's walking route. SafePath
@@ -322,10 +327,21 @@ object Settings {
      * GRAPHICS DRIVER (the user, 2026-11-23: an opt-in test driver beside today's default): "recommended" (the default: the driver each
      * GPU profile always used) or a test driver's id ([GraphicsDriver.Choice]); this device's, from the next Play. Reset settings puts it
      * back to Recommended (ResetPlan). The launcher reads it at each start (WoWForeverScreen.withDriverChoice).
+     * 1561 (the owner, 2026-12-02: "Default on the Duo now"): nothing picked on the Duo in a test build = DD-Turnip
+     * ([GraphicsDriver.resolve]); a pick, Recommended too, is saved and always wins, like the render size's.
      */
     var graphicsDriver: GraphicsDriver.Choice
-        get() = GraphicsDriver.sanitize(prefs?.getString(GraphicsDriver.KEY, null))
-        set(v) { if (v != graphicsDriver) { prefs?.edit()?.putString(GraphicsDriver.KEY, v.id)?.apply(); changed() } }
+        get() = GraphicsDriver.resolve(prefs?.getString(GraphicsDriver.KEY, null), GraphicsDriver.duoDefault, graphicsDriverDefaultState,
+            watching = GraphicsDriver.launched?.byDefault == true)
+        set(v) { if (v != graphicsDriver || !graphicsDriverPicked) { prefs?.edit()?.putString(GraphicsDriver.KEY, v.id)?.apply(); changed() } }
+
+    /** the player picked a graphics driver (else the device's default applies) */
+    val graphicsDriverPicked: Boolean get() = prefs?.contains(GraphicsDriver.KEY) == true
+
+    /** the Duo default's record ([GraphicsDriver.KEY_DEFAULT_STATE]: trying / ok / failed; null = never started by default) */
+    var graphicsDriverDefaultState: String?
+        get() = prefs?.getString(GraphicsDriver.KEY_DEFAULT_STATE, null)
+        set(v) { prefs?.edit()?.apply { if (v == null) remove(GraphicsDriver.KEY_DEFAULT_STATE) else putString(GraphicsDriver.KEY_DEFAULT_STATE, v) }?.apply() }
 
     /**
      * RENDER SIZE (the user's rulings 2026-11-27 on PR 615, based on a pull request by RenaeTheRaven): the lines the game draws at, from
@@ -334,7 +350,7 @@ object Settings {
      */
     var renderSize: Int
         get() = RenderSize.chosen(prefs?.takeIf { it.contains(RenderSize.KEY) }?.getInt(RenderSize.KEY, RenderSize.DEFAULT))
-        set(v) { if (v in RenderSize.CHOICES && (v != renderSize || !renderSizePicked)) { prefs?.edit()?.putInt(RenderSize.KEY, v)?.apply(); changed() } }
+        set(v) { if (v in RenderSize.choices() && (v != renderSize || !renderSizePicked)) { prefs?.edit()?.putInt(RenderSize.KEY, v)?.apply(); changed() } }
 
     /** the player picked a render size (else the default applies) */
     val renderSizePicked: Boolean get() = prefs?.contains(RenderSize.KEY) == true

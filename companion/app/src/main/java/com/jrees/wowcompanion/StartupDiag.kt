@@ -90,7 +90,10 @@ object StartupDiag {
         sec("App") { app(ctx, now) },
         // issues 598 / 626: the last Play's add-on check (the set, the files that differed and were repaired, each .toc's size and
         // first line), its own section near the top: the log section's last lines can be all WCHARVEST, and the block is cut from the end
-        sec(ADDON_SECTION) { listOf(LauncherSetup.checkReport(ctx), LauncherSetup.reportLine(ctx)) },
+        // issue 648: and a line per third-party package (in / due / its download / its staging copy / a failure), so a loop shows
+        sec(ADDON_SECTION) { listOf(LauncherSetup.checkReport(ctx), LauncherSetup.reportLine(ctx)) +
+            runCatching { ThirdPartyAddons.reportLines(LauncherHooks.flavorRoot()) }
+                .getOrElse { listOf("Third-party add-ons: (could not be read: ${it.javaClass.simpleName}: ${it.message})") } },
         sec("Device") { device(ctx) },
         sec("GPU and container") { container(ctx) },
         sec("Game folder") { gameFolder(ctx) },
@@ -173,7 +176,7 @@ object StartupDiag {
         line { Settings.init(ctx); windowsIdLine() },
         // the user, 2026-11-18 (Browser login, opt-in): the choice and which way this run's start signed in (states only)
         line { Settings.init(ctx); BrowserLogin.reportLine(Settings.browserLogin, BrowserLogin.launched) },
-    )
+    ) + PerfDiag.reportLines()      // the generic Adreno 7xx profile only (2026-12-01): this start's choices and its frame lines
 
     /** the report's Windows ID line: the choice, this run's game start or the last recorded one */
     internal fun windowsIdLine(): String {

@@ -77,16 +77,24 @@ object ThirdPartyAddons {
      * next start. [space]: the add-on's own folder names (a package bringing any other folder never goes in); [needs] / [scan]: the
      * names DS Forever calls in it and the folders of its core package they are looked for in ([verify]). [note]: words its card's
      * band shows in full under its lines, installed or not (Forever Loot Sparkles: the game setting it leaves on, and how to switch it
-     * back); null = none (every other add-on: the band's status line is state only).
+     * back); null = none (every other add-on: the band's status line is state only). [testOnly]: INSTALLED FOR EVERYONE IN A TEST BUILD
+     * ONLY (Forever Smart Graphics, the owner 2026-12-01: "Installed for everyone in the test build: only in your test build, to
+     * measure it"): in a build made with the test flag ([testBuild], BuildConfig.TEST_BUILD) its core is wanted until the player's
+     * Uninstall, on any network (as a base add-on); in a release build it is never wanted by itself (only a player's own Install keeps
+     * it), and its card always shows with its Install (the user, 2026-12-03: "show the card"; SettingsTabs.shown).
      */
     data class Addon(val id: String, val title: String, val what: String, val by: String, val license: String, val repo: String,
                      val version: String, val core: Pkg, val modules: List<Module> = emptyList(), val options: List<Option> = emptyList(),
                      val inUse: (() -> Boolean)? = null, val usedIn: String? = null, val settings: String? = null,
                      val base: Boolean = false, val renamed: Map<String, String> = emptyMap(), val space: Regex? = null,
-                     val needs: List<Need> = emptyList(), val scan: List<String> = emptyList(), val note: String? = null) {
+                     val needs: List<Need> = emptyList(), val scan: List<String> = emptyList(), val note: String? = null,
+                     val held: String? = null, val testOnly: Boolean = false) {
         /** the rows' words, as the Settings tabs count them (SettingsTabs.Block.rows) */
         fun rowWords(): List<String> = listOf(title) + modules.map { "$title: ${it.title}" } + options.map { it.title } + listOfNotNull(settings)
         fun pkgs(): List<Pair<String, Pkg>> = listOf("core" to core) + modules.map { it.id to it.pkg }
+        /** [held]: the user keeps this add-on on its pin for good (why, in words): GitHub is never asked about newer releases, no
+         *  notice or Update shows, and tools/check_addon_pins.py reports a newer one as HELD, never as lines to bump */
+        fun follows(p: Pkg): Boolean = held == null && p.follow != null && p.url == null
     }
 
     /** the [Follow] of a GitHub package: tags "<prefix><version>" and zips "<asset prefix><version><suffix>" (".zip"; Forever Loot
@@ -110,7 +118,8 @@ object ThirdPartyAddons {
      * Books -> Readables) and added Bosses; the core lost SpokenPlayer, Spoken_Books and Spoken_Zones ([Pkg.former]). What
      * Interact.lua calls (Spoken:StopAll, SpokenEnv's settings, SpokenWelcomeFrame) is checked in every package before it goes in. The
      * user's rulings: an explicit Install, modules opt-in, its own sound CVar writes ALLOWED, its top-screen windows hidden, the stop
-     * rules ours.
+     * rules ours. HELD on 3.13.2 and these packs (the user, 2026-11-30: "The newer versions of spoken use new AI voices and I dont
+     * want to use them. Can we keep it on whatever the current version is"): no notice, no Update, no pin bump.
      */
     val SPOKEN = Addon(
         id = "spoken", title = "Spoken", what = "Reads quests, NPCs, zone lore and books aloud in AI voices", by = "rustykey",
@@ -146,7 +155,8 @@ object ThirdPartyAddons {
         // Interact.lua's N.spk: Spoken:StopAll, SpokenEnv.Addon.db (profile.Frame.Style / HidePortrait, Minimap.LibDBIcon,
         // global.Welcomed), the SpokenWelcomeFrame
         needs = fns("Spoken", "StopAll") + Need("SpokenEnv", Regex("""\bSpokenEnv\s*=""")) + quoted("SpokenWelcomeFrame") +
-            words("HidePortrait", "Welcomed", "LibDBIcon"))
+            words("HidePortrait", "Welcomed", "LibDBIcon"),
+        held = "kept on 3.13.2: newer versions bring new AI voices (the user, 2026-11-30)")
 
     /**
      * POLESTAR (fitzforge/polestar, GPL-3.0-only; Polestar_Nav's .toc GPL-3.0-or-later; Map's "Quest tracking: Polestar"): walking
@@ -156,6 +166,9 @@ object ThirdPartyAddons {
      * are [Pkg.former]; the same file as CurseForge's 0.4.3.1). Every name DS Forever calls in it (Map.lua's Nav API, route, step, skip
      * and tab; Hub.lua's arrow and guide window hooks; the pqol setting keys; the frames Hub hides) is defined in 0.4.3.1 as in 0.2.5
      * (tools/test_polestar_tab.py's pin guard and [POLESTAR_NEEDS]), and is checked in every package before it goes in.
+     * v0.4.4.2 since test 1573 (2026-12-03; newer third-party versions go into a test build first): one new folder, Polestar_FreeMode
+     * (load on demand; its Core/Data.lua counts it as a required companion beside Polestar_Guides, Polestar_Codex and Polestar_Options);
+     * the same saved variables; every name above still defined (the pin guard run on the 0.4.4.2 source).
      * BASE INSTALL since 2026-11-12 (the user: "Lets start including this addon to the base install like questie and give a prompt"):
      * [Addon.base], switched by [PolestarGuide] (the launcher's prompt, Settings > Add-ons, Quest tracking). Still downloaded from the
      * project's own release (pinned tag, size and sha256), NEVER inside our APK (GPL-3.0: we do not redistribute it); its licence and
@@ -177,12 +190,12 @@ object ThirdPartyAddons {
         words("autoAccept", "autoTurnin", "sellJunk", "buyGoals", "autoRepair", "arrowPos")
     val POLESTAR = Addon(
         id = "polestar", title = "Polestar", what = "Walking routes to your quest goals (Shortest Path Forever's router)", by = "fitzforge",
-        license = "GPL-3.0-only", repo = "fitzforge/polestar", version = "0.4.3.1",
-        core = Pkg("v0.4.3.1", "Polestar-0.4.3.1.zip", 95_176_554L, "03931b56f86c6c31325ab7f4fa19b8ae482fdef6185c010b4341190dbe3863e1",
-            listOf("Polestar", "Polestar_Nav", "Polestar_Arcade", "Polestar_Codex", "Polestar_Guides", "Polestar_Guides_Alliance",
-                "Polestar_Guides_Horde", "Polestar_ItemDB", "Polestar_Nav_EK", "Polestar_Nav_Kalimdor", "Polestar_Options", "Polestar_QuestDB",
-                "Polestar_Skins", "Polestar_deDE", "Polestar_esES", "Polestar_esMX", "Polestar_frFR", "Polestar_koKR", "Polestar_ptBR",
-                "Polestar_ruRU", "Polestar_zhCN", "Polestar_zhTW"),
+        license = "GPL-3.0-only", repo = "fitzforge/polestar", version = "0.4.4.2",
+        core = Pkg("v0.4.4.2", "Polestar-0.4.4.2.zip", 96_185_201L, "def673c031fddb5f36ef5943f252b413b8376e4a2375759114ad10c421aab9ec",
+            listOf("Polestar", "Polestar_Nav", "Polestar_Arcade", "Polestar_Codex", "Polestar_FreeMode", "Polestar_Guides",
+                "Polestar_Guides_Alliance", "Polestar_Guides_Horde", "Polestar_ItemDB", "Polestar_Nav_EK", "Polestar_Nav_Kalimdor",
+                "Polestar_Options", "Polestar_QuestDB", "Polestar_Skins", "Polestar_deDE", "Polestar_esES", "Polestar_esMX", "Polestar_frFR",
+                "Polestar_koKR", "Polestar_ptBR", "Polestar_ruRU", "Polestar_zhCN", "Polestar_zhTW"),
             // 0.2.x's guide and name packs per language (0.3 moved them into Polestar_deDE ...)
             former = listOf("deDE", "esES", "esMX", "frFR", "koKR", "ptBR", "ruRU", "zhCN", "zhTW")
                 .flatMap { listOf("Polestar_Guides_$it", "Polestar_Names_$it") }, follow = follow("v", "Polestar-")),
@@ -220,11 +233,16 @@ object ThirdPartyAddons {
      * v1.11.0 digest is our old CurseForge pin's, so the same publisher): v1.12.6. 1.12 brings five optional modules beside Manners
      * (Manners_Achievements, _Combat, _MyBuffs, _Pets, _Services; each .toc Interface 16001 in its _Camelot.toc). What PadMap reads
      * (its MannersPrompt button, armed with a "macro" type and its "macrotext") is checked in every package before it goes in.
+     * v1.15.6 since test 1548 (2026-11-30; newer third-party versions go into a test build first): the same five modules, and its
+     * source at the tag read for what PadMap leans on (MannersPrompt's macro / macrotext, MannersOptions, MannersAPI's
+     * ModuleWelcomeOpen / DismissModuleWelcome and profile.moduleWelcome1125).
+     * v1.15.14 since test 1573 (2026-12-03): the same five modules and saved variables, every name above still there; a cast at somebody
+     * outside the group is now "/cast [help] <spell>" (PadMap's OV.mannersRead drops the conditional).
      */
     val MANNERS = Addon(
         id = "manners", title = "Manners", what = "On Smart Y: buffs other players back, and those missing your buff",
-        by = "Sacha", license = "MIT", repo = "fpsacha/Manners", version = "1.12.6",
-        core = Pkg("v1.12.6", "Manners-v1.12.6.zip", 16_270_902L, "4b5e2845dbf53946b6092caf7461cd896fac192c0dd8e36b685d8300634bdaf6",
+        by = "Sacha", license = "MIT", repo = "fpsacha/Manners", version = "1.15.14",
+        core = Pkg("v1.15.14", "Manners-v1.15.14.zip", 17_751_136L, "3f00e62a7bb93a34088b4c7a4b0bf12117c8fd48c3cb0137a75fa842a3945889",
             listOf("Manners", "Manners_Achievements", "Manners_Combat", "Manners_MyBuffs", "Manners_Pets", "Manners_Services"),
             follow = follow("v", "Manners-v")),
         space = Regex("""Manners(_\w+)?"""), scan = listOf("Manners"), needs = quoted("MannersPrompt", "macrotext"))
@@ -253,8 +271,32 @@ object ThirdPartyAddons {
             "sparkle) that stays on if you remove it. To switch it back: untick it in the game's AddOns options and restart, or type " +
             "/console outlineModeShowLootEffectWhenDisabled 0.")
 
+    /**
+     * FOREVER SMART GRAPHICS (racha/forever-smart-graphics, MIT, by HouseLegend; CurseForge project 1812448; the owner, 2026-12-01: "I
+     * want to try integrating this addon and seeing how it performs"): graphics settings that adjust themselves per place to a target
+     * FPS (profiles, Smart mode, Find my best settings). Pinned at the owner's pick, its plain release v1.1.0 (2026-12-02, "Review and
+     * pin 1.1.0"; was the prerelease v1.1.0-beta.3; GitHub's size and digest, rechecked from one download of the pinned zip; the
+     * reviews: C:/dsf-work/thirdparty-review/fsg-1.1.0b3/REVIEW.md and fsg-1.1.0/REVIEW.md, the diff against beta.3): one
+     * folder, ForeverSmartGraphics (.toc Interface 16001). It writes the game's graphics CVars (hidden engine ones too), the Target FPS
+     * switch and, with its FPS cap option, maxFPS / useMaxFPS; RenderScale up to 200 %; nothing in combat. DS Forever calls nothing in it
+     * (no [Addon.needs]). INSTALLED BY DEFAULT IN TEST BUILDS ONLY ([Addon.testOnly]: the owner, "only in your test build, to measure
+     * it"); a release build offers its card with Install (2026-12-03, "show the card"). ONLY THE FRAME LIMIT (the user, 2026-12-03: "only
+     * the frame limit when smart mode is on"; was "It takes over", 12-01): while it is in the game's AddOns and switched on AND its smart
+     * mode is on, DS Forever's own frame limit steps aside; Render size and low-memory graphics never do ([SmartGraphics]). Its release
+     * track is the plain releases (a newer plain release is a notice; betas are never followed).
+     */
+    val SMART_GRAPHICS = Addon(
+        id = "foreversmartgraphics", title = "Smart Graphics",
+        what = "Graphics that adjust themselves to your target FPS, place by place",
+        by = "HouseLegend", license = "MIT", repo = "racha/forever-smart-graphics", version = "1.1.0",
+        core = Pkg("v1.1.0", "ForeverSmartGraphics-v1.1.0.zip", 220_654L, "c92a8a374c94d78d7aec61e018351fe27a5bfc626b2bb37bbd55984c1a8d7d7e",
+            listOf("ForeverSmartGraphics"), follow = follow("v", "ForeverSmartGraphics-v")),
+        space = Regex("""ForeverSmartGraphics"""), scan = listOf("ForeverSmartGraphics"), testOnly = true,
+        note = "While its smart mode is on it sets the game's frame rate: DS Forever's frame limit steps aside. Render size " +
+            "and low-memory graphics stay yours. Type /fsg in the game to open it.")
+
     /** the registry as it ships (the off-device tests put [ALL] back to it) */
-    internal val PINNED: List<Addon> = listOf(SPOKEN, POLESTAR, QUESTTRAIL, MANNERS, SPARKLES)
+    internal val PINNED: List<Addon> = listOf(SPOKEN, POLESTAR, QUESTTRAIL, MANNERS, SPARKLES, SMART_GRAPHICS)
     var ALL: List<Addon> = PINNED
         internal set                                            // the off-device test swaps in its own
 
@@ -274,9 +316,12 @@ object ThirdPartyAddons {
     @Volatile private var app: Context? = null
     fun init(c: Context) {
         ImportedAddons.init(c)                                  // its queued replacements go in at this object's start step
+        SmartGraphics.init(c)                                   // Forever Smart Graphics' "in charge" record (Settings > Performance)
+        SmartPresets.init(c)                                    // feat/fsg-presets: the Open world / City rows' steps
         if (prefs != null) return
         Settings.init(c)                                        // the base add-ons' choice (PolestarGuide) lives in Settings
         app = c.applicationContext
+        if (awake == null) awake = wakeLockOf(c.applicationContext)
         val sp: SharedPreferences = c.applicationContext.getSharedPreferences("addons", Context.MODE_PRIVATE)
         start(object : Store {
             override fun get(k: String, d: Boolean) = sp.getBoolean(k, d)
@@ -319,9 +364,18 @@ object ThirdPartyAddons {
     /** a base add-on's Install / Uninstall is its choice (Polestar: [PolestarGuide.set]) */
     @Volatile var setBaseChoice: (Addon, Boolean) -> Unit = { a, on -> if (a.id == POLESTAR.id) PolestarGuide.set(on) }
 
-    /** the core is wanted: Install pressed (and not Uninstall since); a base add-on: its choice, and not asked yet = as it is now */
+    /**
+     * THE TEST BUILD FLAG (the owner, 2026-12-01, Forever Smart Graphics: "only in your test build"): BuildConfig.TEST_BUILD, false
+     * unless the APK was built with -PdsfTestBuild=true (tools/build_release.py --test-build). The off-device tests set their own
+     */
+    @Volatile var testBuild: () -> Boolean = { BuildConfig.TEST_BUILD }
+    /** a [Addon.testOnly] add-on in a test build: wanted until the player's Uninstall */
+    fun testDefault(a: Addon): Boolean = a.testOnly && runCatching { testBuild() }.getOrDefault(false)
+
+    /** the core is wanted: Install pressed (and not Uninstall since); a base add-on: its choice, and not asked yet = as it is now; a
+     *  test-only add-on in a test build: until its Uninstall ([testDefault]) */
     fun coreWanted(a: Addon): Boolean =
-        if (a.base) baseChoice(a) ?: present(a, "core") else prefs?.get("${a.id}.core", false) ?: false
+        if (a.base) baseChoice(a) ?: present(a, "core") else prefs?.get("${a.id}.core", testDefault(a)) ?: false
     fun setCore(a: Addon, on: Boolean) {
         if (a.base) { setBaseChoice(a, on); return }
         prefs?.put("${a.id}.core", on); if (on) clearFailed(a, "core"); changed(); resume()
@@ -369,8 +423,22 @@ object ThirdPartyAddons {
 
     // ---------------------------------------------------------------- newer versions: the notice, the Update, the way back (2026-11-29)
     /** the version in a tag or a file name: its last run of numbers ("spoken/v3.13.2" -> "3.13.2", "v0.4.3.1" -> "0.4.3.1") */
-    internal fun versionOf(tag: String): String = Regex("""\d+(?:\.\d+)*""").findAll(tag).lastOrNull()?.value ?: tag
-    private fun newerThan(tag: String, than: String): Boolean = DependencyAddons.compare(versionOf(tag), versionOf(than)) > 0
+    internal fun versionOf(tag: String): String = Regex("""\d+(?:\.\d+)*(?:-(?:alpha|beta|rc)\.?\d+)?""").findAll(tag).lastOrNull()?.value ?: tag
+    private fun newerThan(tag: String, than: String): Boolean = compareVersions(versionOf(tag), versionOf(than)) > 0
+    /**
+     * versions in order, a prerelease BELOW its plain version (Forever Smart Graphics' pin v1.1.0-beta.3: the plain 1.1.0 is newer,
+     * beta.4 newer than beta.3); plain versions exactly as [DependencyAddons.compare] ("1.10" above "1.2"). Pure
+     */
+    internal fun compareVersions(a: String, b: String): Int {
+        val pre = Regex("""-(alpha|beta|rc)\.?(\d+)$""")
+        val pa = pre.find(a); val pb = pre.find(b)
+        val base = DependencyAddons.compare(if (pa != null) a.substring(0, pa.range.first) else a, if (pb != null) b.substring(0, pb.range.first) else b)
+        if (base != 0) return base
+        if (pa == null || pb == null) return (if (pa == null) 1 else 0) - (if (pb == null) 1 else 0)
+        val rank = listOf("alpha", "beta", "rc")
+        val r = rank.indexOf(pa.groupValues[1]).compareTo(rank.indexOf(pb.groupValues[1]))
+        return if (r != 0) r else pa.groupValues[2].toLong().compareTo(pb.groupValues[2].toLong())
+    }
     private val SHA = Regex("[0-9a-f]{64}")
     /** a newer release's size is believable: more than nothing, at most [GROW] times the pin's and never past [MAX_PKG] */
     internal fun sane(p: Pkg, size: Long): Boolean = size in 1..minOf(p.bytes * GROW, MAX_PKG)
@@ -406,7 +474,7 @@ object ThirdPartyAddons {
     /** THE NOTICE: the newer release GitHub has for installed package [key], above the version in, not held, not pressed yet; null = none */
     fun notice(a: Addon, key: String): Pkg? {
         val pin = pinOf(a, key) ?: return null
-        if (a.repo.isEmpty() || !wanted(a, key) || !installed(a, key)) return null
+        if (a.repo.isEmpty() || !a.follows(pin) || !wanted(a, key) || !installed(a, key)) return null
         val p = recPkg(pin, stateObj("${a.id}/$key/latest")) ?: return null
         val inTag = state(a, key).optString("in")
         if (!newerThan(p.tag, inTag) || heldTag(a, key) == p.tag || taken(a, key)?.tag == p.tag) return null
@@ -486,7 +554,7 @@ object ThirdPartyAddons {
             if (r.optBoolean("draft") || r.optBoolean("prerelease")) continue
             val tag = r.optString("tag_name")
             val v = fo.tag.matchEntire(tag)?.groupValues?.get(1) ?: continue
-            if (DependencyAddons.compare(v, bestV) <= 0) continue
+            if (compareVersions(v, bestV) <= 0) continue
             val assets = r.optJSONArray("assets") ?: continue
             val asset = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
                 .firstOrNull { fo.asset.matchEntire(it.optString("name"))?.groupValues?.get(1) == v } ?: continue
@@ -509,7 +577,7 @@ object ThirdPartyAddons {
         for (a in ALL) {
             if (a.repo.isEmpty() || !coreWanted(a)) continue
             for ((key, pin) in a.pkgs()) {
-                if (pin.follow == null || pin.url != null || !wanted(a, key) || !installed(a, key)) continue
+                if (!a.follows(pin) || !wanted(a, key) || !installed(a, key)) continue
                 if (!byRepo.containsKey(a.repo)) {
                     val at = stateObj("check:${a.repo}")?.optLong("at") ?: 0L
                     if (!force && now - at in 0 until CHECK_MS) continue
@@ -531,7 +599,7 @@ object ThirdPartyAddons {
     }
     /** a check is due: an installed followed package of a wanted add-on's repo was not looked at for [CHECK_MS] */
     private fun checkDue(now: Long): Boolean = ALL.any { a ->
-        a.repo.isNotEmpty() && coreWanted(a) && a.pkgs().any { (k, p) -> p.follow != null && p.url == null && wanted(a, k) && installed(a, k) } &&
+        a.repo.isNotEmpty() && coreWanted(a) && a.pkgs().any { (k, p) -> a.follows(p) && wanted(a, k) && installed(a, k) } &&
             (stateObj("check:${a.repo}")?.optLong("at") ?: 0L).let { at -> now - at !in 0 until CHECK_MS }
     }
 
@@ -843,7 +911,8 @@ object ThirdPartyAddons {
             }
             // a base add-on the player said Yes to downloads on any network, as QuestieDB does (the user, 2026-11-12: "like questie";
             // 38 MB); fetched AHEAD (not asked yet) only on Wi-Fi (review of 2026-11-12: no mobile data spent before the answer)
-            if ((!a.base || prefetch(a, key)) && !unmetered()) { setLive(a, key, Status(Kind.WAITING_WIFI, "Waiting for Wi-Fi to download ${size(p.mb)}")); return }
+            // a test-only add-on in a test build (Forever Smart Graphics, 216 KB) as a base add-on: any network
+            if (((!a.base && !testDefault(a)) || prefetch(a, key)) && !unmetered()) { setLive(a, key, Status(Kind.WAITING_WIFI, "Waiting for Wi-Fi to download ${size(p.mb)}")); return }
             setLive(a, key, Status(Kind.DOWNLOADING, "Downloading ${size(p.mb)}", (have * 100 / p.bytes).toInt(), have, p.bytes))
             download(a.repo, p, part) { got ->
                 setLive(a, key, Status(Kind.DOWNLOADING, "Downloading: ${size((got / 1_000_000).toInt())} of ${size(p.mb)}",
@@ -1026,10 +1095,13 @@ object ThirdPartyAddons {
                 if (DependencyAddons.gameRunning()) {
                     lines.add("$name goes in at the next start with the game closed"); log("add-ons: $name not applied: the game is running"); continue
                 }
-                onStep("Installing add-ons: $name...")
+                // issue 648 ("keeps reinstalling at app launch": 1.0.44's new Spoken pins, the 1.5 GB Quests pack cut short by the app's
+                // close, resumed each launch): an older version in says "Updating", a big pack "(one time, 1.5 GB)"
+                val upd = state(a, key).optString("in").isNotEmpty()
                 // #412: a big pack (Spoken Quests: 1.5 GB, ~7 min on a Thor) says how far its unpack is (a line only when it changes)
-                var line = "Installing add-ons: $name..."
-                moveIn(a, key, p, flavorRoot) { pct -> installLine(name, pct).let { if (it != line) { line = it; onStep(it) } } }
+                var line = installLine(name, 0, upd, p.mb)
+                onStep(line)
+                moveIn(a, key, p, flavorRoot) { pct -> installLine(name, pct, upd, p.mb).let { if (it != line) { line = it; onStep(it) } } }
                 val ver = versionOf(p.tag)
                 lines.add("$name $ver installed")
                 log("add-ons: applied $name $ver${if (update) " (the player's Update: not tested by DS Forever)" else ""}")
@@ -1115,16 +1187,26 @@ object ThirdPartyAddons {
     /** one WCSETUP line (the off-device tests have no android.util.Log: ignored there) */
     private fun log(line: String) { runCatching { android.util.Log.i("WCSETUP", line) } }
 
-    /** #412: the install step's line while a package unpacks ("Installing add-ons: Spoken Quests 42%..."); 0 and 100 say no number */
-    internal fun installLine(name: String, pct: Int): String =
-        if (pct in 1..99) "Installing add-ons: $name $pct%..." else "Installing add-ons: $name..."
+    /**
+     * #412: the install step's line while a package unpacks ("Installing add-ons: Spoken Quests 42%..."); 0 and 100 say no number.
+     * Issue 648: [update] (an older version is in) says "Updating add-ons"; a package of [BIG_MB] or more says it is one time, with its
+     * size ("Updating add-ons (one time, 1.5 GB): Spoken Quests 42%...")
+     */
+    internal fun installLine(name: String, pct: Int, update: Boolean = false, mb: Int = 0): String {
+        val verb = (if (update) "Updating add-ons" else "Installing add-ons") + (if (mb >= bigMb) " (one time, ${size(mb)})" else "")
+        return if (pct in 1..99) "$verb: $name $pct%..." else "$verb: $name..."
+    }
+    /** issue 648: a package this big (MB) unpacks for minutes: its line says "one time" and its size, and the CPU is kept on ([awake]) */
+    const val BIG_MB = 100
+    /** [BIG_MB], the off-device tests' own (their packages are kilobytes) */
+    @Volatile internal var bigMb = BIG_MB
 
     /**
      * #556: the start screen's add-ons line for a step of the BACKGROUND start step (it showed "QuestieDB: checking for the latest"
      * through the whole 7-min unpack, so players closed the app and it began again): a package going in says so with its percent and
      * to keep the app open; null = a step the line does not show
      */
-    fun backgroundLine(step: String): String? = if (step.startsWith("Installing add-ons")) "$step Keep DS Forever open" else null
+    fun backgroundLine(step: String): String? = if (SetupFlow.addonsMoving(step)) "$step Keep DS Forever open" else null
 
     /** #556: the Settings > Add-ons row while its package unpacks */
     internal fun installRowLine(pct: Int): String = if (pct in 1..99) "Installing: $pct%. Keep DS Forever open" else "Installing. Keep DS Forever open"
@@ -1148,6 +1230,8 @@ object ThirdPartyAddons {
         if (!staged && flavorRoot.usableSpace < (p.bytes - have).coerceAtLeast(0L) + SPACE_MARGIN)
             throw Later("needs ${size((((p.bytes - have).coerceAtLeast(0L) + SPACE_MARGIN) / 1_000_000).toInt())} free for the game")
         var keep = false
+        // issue 648: the CPU stays on while a big package unpacks (the screen may go off meanwhile); never past [AWAKE_MS]
+        val held = !staged && p.mb >= bigMb && awakeOn("${a.id}-$key unpacks, ${size(p.mb)}")
         try {
             if (!staged) {
                 if (resume) log("add-ons: ${a.id}-$key: an unpack cut short goes on where it stopped (${have / 1_000_000} MB already there)")
@@ -1225,7 +1309,70 @@ object ThirdPartyAddons {
             if (!keep) staging.deleteRecursively()
             File(iface, DependencyAddons.STAGING).delete()                // only when empty
             setLive(a, key, null)
+            if (held) awakeOff("${a.id}-$key")
         }
+    }
+
+    /**
+     * ISSUE 648: A BIG PACKAGE'S UNPACK KEEPS THE CPU ON (Spoken Quests: 1.5 GB, ~7 min on a Thor; the player's screen went off or the
+     * app went to the background part-way, and each launch went on from where it stopped). A PARTIAL wake lock (the CPU only), held
+     * only while a package of [BIG_MB] or more unpacks, with a time limit; WAKE_LOCK is already declared (the indoor maps' and the
+     * stream's): no new permission. Not reference counted: one release always lets it go. Null = none (the off-device tests set theirs)
+     */
+    interface Awake { fun on(timeoutMs: Long); fun off() }
+    @Volatile internal var awake: Awake? = null
+    /** the wake lock's limit: well past the Quests pack's ~7 min, never for good */
+    const val AWAKE_MS = 20 * 60_000L
+    private fun awakeOn(why: String): Boolean {
+        val w = awake ?: return false
+        return runCatching { w.on(AWAKE_MS) }.onSuccess { log("add-ons: keep-alive on ($why)") }
+            .onFailure { log("add-ons: keep-alive refused ($why): ${it.javaClass.simpleName}: ${it.message}") }.isSuccess
+    }
+    private fun awakeOff(why: String) { runCatching { awake?.off() }; log("add-ons: keep-alive off ($why)") }
+    private fun wakeLockOf(c: Context): Awake? = runCatching {
+        val pm = c.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager ?: return null
+        val wl = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "DSForever:addon-unpack").apply { setReferenceCounted(false) }
+        object : Awake {
+            override fun on(timeoutMs: Long) = wl.acquire(timeoutMs)
+            override fun off() { if (wl.isHeld) wl.release() }
+        }
+    }.getOrNull()
+
+    /**
+     * ISSUE 648 ("keeps reinstalling at app launch"; the report could not tell a one-time job cut short from a loop): the problem
+     * report's line per third-party package wanted or in: the version in, the pin, wanted / due, its download (kept zip, the part's
+     * share), its staging copy in [flavorRoot] (complete, cut short with what it wrote, none), a failure's reason and the row's word.
+     * The same package due at every report, its staging "none" and its download done, is a loop
+     */
+    fun reportLines(flavorRoot: File?): List<String> {
+        if (dir == null) return listOf("Third-party add-ons: not started")
+        val out = ArrayList<String>()
+        for (a in ALL) for ((key, p) in pkgsNow(a)) {
+            val want = wanted(a, key)
+            val st = state(a, key)
+            val inTag = st.optString("in")
+            if (!want && inTag.isEmpty()) continue
+            val due = due(a, key)
+            val zip = zipOf(p); val part = File(zip.path + ".part")
+            val dl = when {
+                !due -> "done"
+                st.optString("zip") == p.tag && zip.length() == p.bytes -> "downloaded"
+                part.isFile -> "downloading ${(part.length() * 100 / p.bytes.coerceAtLeast(1L)).coerceIn(0L, 100L)}%"
+                else -> "not yet"
+            }
+            val staging = flavorRoot?.let { stagingOf(it, a, key) }
+            val staged = when {
+                staging == null -> "(no game folder)"
+                !staging.isDirectory -> "none"
+                runCatching { File(staging, STAGED).readText() }.getOrNull() == sig(p) -> "complete"
+                unpackCutShort(staging, p) -> "cut short (${runCatching { staging.walkBottomUp().filter { it.isFile }.sumOf { it.length() } }.getOrDefault(0L) / 1_000_000} MB written)"
+                else -> "another copy"
+            }
+            out += "Third-party ${nameOf(a, key)}: in ${inTag.ifEmpty { "none" }}, pin ${p.tag} (${size(p.mb)}), " +
+                "${if (want) "wanted" else "not wanted"}, ${if (due) "due" else "current"}; download $dl; staging $staged; " +
+                "failed ${failedWhy(a, key) ?: "no"}; row: ${status(a, key).line.ifEmpty { "-" }}"
+        }
+        return out.ifEmpty { listOf("Third-party add-ons: none wanted or in") }
     }
 
     /**

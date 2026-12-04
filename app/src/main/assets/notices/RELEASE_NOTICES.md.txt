@@ -39,6 +39,15 @@ Banners-Turnip Standard v27.0.0-20261123 was downloaded and inspected but is NOT
 bundled: it lacks the vk_icd* exports, needs API 30 symbols despite minApi 28,
 ships no licence texts, and its build recipes are GPL-3.0.
 
+### Opt-in test driver: DD-Turnip 1.1.0 (2026-12-02)
+
+Built by DS Forever from DroidDeck's source, pinned in tools/components-test-drivers.sha256. Used only when a player on an Adreno
+7xx GPU picks Settings > General > Graphics driver > "DD-Turnip 1.1.0"; never a default.
+
+| Archive | Observed provenance and terms | Remaining source/notice work |
+|---|---|---|
+| dd-turnip-1.1.0.zip | DroidDeck DD-Turnip v1.1.0 source ([release](https://github.com/Droid-Deck/Drivers-CI/releases/tag/DD-Turnip-v1.1.0), DD-Turnip-v1.1.0-source.tar.xz sha256 37389190...7590, GitHub's asset digest) = Mesa 27.0.0-devel 15c6fd6181 + the DD-Turnip patch set (android series kept) + our vk_icd export patch (tools/turnip-test/, in the zip). NDK r27c, API 29, KGSL only; no Meson subproject. GPL-3.0 (patch set and driver), Mesa MIT with per-file exceptions. Archive includes DroidDeck's NOTICE and every licence text (licenses/dd-turnip-1.1.0/). | Source, patch and recipe recorded (tools/dd-turnip/). GPL-3.0 section 6: before a PUBLIC release that carries this zip, host our copy of the source tarball beside that release (or ship a written offer) so the source stays available as long as we distribute the binary. |
+
 Download sources: [upstream components-v1](https://github.com/jaredgei/wow-forever-android/releases/tag/components-v1)
 for the first three, and the original
 [V32 URL](https://raw.githubusercontent.com/arusiasotto/wow-forever-a840/main/driver/turnip-V32-RP6sched.zip).
@@ -101,19 +110,20 @@ what ships.
 Settings > Add-ons downloads these from their own publishers' releases only when the player installs them
 (Polestar: the quest-guide prompt), each checked for its pinned size and SHA-256 before it goes in. None is
 inside the APK or redistributed by DS Forever; each package's own licence and notice files go into the game's
-AddOns with it. Pins as of 2026-11-29 (sizes and digests are GitHub's own, read from the GitHub API; the
+AddOns with it. Pins as of 2026-12-03 (sizes and digests are GitHub's own, read from the GitHub API; the
 Polestar, Spoken and Manners pins were brought up to date by PR 628 by divinesitcom):
 
 | Add-on | Version (tag) | Asset | Bytes | SHA-256 | Source | Licence |
 |---|---|---|---|---|---|---|
-| Polestar | v0.4.3.1 | Polestar-0.4.3.1.zip | 95,176,554 | 03931b56f86c6c31325ab7f4fa19b8ae482fdef6185c010b4341190dbe3863e1 | github.com/fitzforge/polestar releases | GPL-3.0 (Polestar_Nav GPL-3.0-or-later), with its section 7 exceptions |
+| Polestar (was v0.4.3.1) | v0.4.4.2 | Polestar-0.4.4.2.zip | 96,185,201 | def673c031fddb5f36ef5943f252b413b8376e4a2375759114ad10c421aab9ec | github.com/fitzforge/polestar releases | GPL-3.0 (Polestar_Nav GPL-3.0-or-later), with its section 7 exceptions; its node spawn data MIT (Lvcid; Wuild), in its LICENSE-NODES.txt |
 | Spoken | spoken/v3.13.2 | Spoken-3.13.2.zip | 72,638,495 | d3861be4c71648ed48de56e1bb62e127a3f140f4f7b275fa76c3182e398c4808 | github.com/rusty-key/spoken-wow releases | MIT (Rusty Key) |
 | Spoken Quests | quests-audio/v2.5.0 | SpokenQuestsAudioAll-2.5.0.zip | 1,479,966,451 | bbe702b71f00f8c3586b6fd1c7d74ba67581449513b558627dfdc9787b0eb790 | github.com/rusty-key/spoken-wow releases | MIT (Rusty Key) |
 | Spoken Places (was Zones) | places-audio/v2.1.0 | SpokenPlacesAudio-2.1.0.zip | 456,216,109 | dc61d74619f40d7f91fa2ab8e547046a43dadac82d6095e07dd82ea335196e4b | github.com/rusty-key/spoken-wow releases | MIT (Rusty Key) |
 | Spoken Readables (was Books) | readables-audio/v2.3.0 | SpokenReadablesAudio-2.3.0.zip | 475,448,118 | 7ef8d681a54b8b36c3096763795d45ec85f086df1135a70668f9fe7695bebbfa | github.com/rusty-key/spoken-wow releases | MIT (Rusty Key) |
 | Spoken Bosses (new, opt-in) | bosses-audio/v1.0.0 | SpokenBossesAudio-1.0.0.zip | 157,070,901 | 9d023d923bbf7894d0f92fec025ff99bbfb64cba42b86d1659874f422e1e71d6 | github.com/rusty-key/spoken-wow releases | MIT (Rusty Key) |
-| Manners | v1.12.6 | Manners-v1.12.6.zip | 16,270,902 | 4b5e2845dbf53946b6092caf7461cd896fac192c0dd8e36b685d8300634bdaf6 | github.com/fpsacha/Manners releases (was CurseForge's CDN) | MIT (Sacha); bundled Ace3, LibStub, LibDataBroker, LibDBIcon, LibRangeCheck, LibSharedMedia (LGPL-2.1), listed in its THIRD-PARTY-NOTICES.md |
+| Manners (was v1.15.6) | v1.15.14 | Manners-v1.15.14.zip | 17,751,136 | 3f00e62a7bb93a34088b4c7a4b0bf12117c8fd48c3cb0137a75fa842a3945889 | github.com/fpsacha/Manners releases (was CurseForge's CDN) | MIT (Sacha); bundled Ace3, LibStub, LibDataBroker, LibDBIcon, LibRangeCheck, LibSharedMedia (LGPL-2.1), listed in its THIRD-PARTY-NOTICES.md |
 | Forever Loot Sparkles (new, optional, off) | v2.1.0 | ForeverLootSparkles-v2.1.0-forever.zip | 27,113 | 84feef6c7096fce387880bad14c3ba8ede5b8882e4d90de076bd2287629d06af | github.com/svengabr/ForeverLootSparkles releases | GPL-3.0-or-later (Sven, "conoar" on CurseForge; LICENSE is the GPL-3.0 text) |
+| Forever Smart Graphics (TEST BUILDS ONLY; was v1.1.0-beta.3) | v1.1.0 | ForeverSmartGraphics-v1.1.0.zip | 220,654 | c92a8a374c94d78d7aec61e018351fe27a5bfc626b2bb37bbd55984c1a8d7d7e | github.com/racha/forever-smart-graphics releases | MIT (HouseLegend) |
 | QuestTrail (unchanged) | 3.2.1 | QuestTrail-3.2.1.zip | 7,656,314 | 3e1c72b7a159d2d895d8bee46c059d49c02fe0d54e3098b4abe5342fd98ad8b2 | CurseForge file CDN, file 9234965 | MIT (Krom) |
 
 Forever Loot Sparkles (added 2026-11-30; CurseForge project 1729017, its .toc's X-Curse-Project-ID; the repo's README
@@ -123,11 +133,33 @@ after the add-on is removed (its card says how to switch it back). DS Forever wr
 newer on purpose: 1.2.0 - 1.3.1 changed the soft-target / interact-key settings (self-cast and interact key issues);
 2.0.0 removed that. The SHA-256 is GitHub's digest and was recomputed from one download of the pinned zip.
 
+Forever Smart Graphics (added 2026-12-01; CurseForge project 1812448, its .toc's X-Curse-Project-ID; by HouseLegend, MIT):
+installed for everyone ONLY in a test build (an APK built with `tools/build_release.py --test-build`, BuildConfig.TEST_BUILD);
+a release build never installs it by itself (since 2026-12-03 its Settings > Add-ons card offers Install there). The owner pinned the prerelease v1.1.0-beta.3 to measure it, then its plain
+release v1.1.0 (2026-12-02, "Review and pin 1.1.0"). It writes the
+game's graphics CVars (hidden engine ones too), the Target FPS switch and, with its FPS cap option, maxFPS / useMaxFPS
+(render scale up to 200 %; never in combat); it sends nothing off the device. While it is installed and switched on with
+its smart mode on, DS Forever's own frame limit steps aside (render size and low-memory graphics never do, since 2026-12-03). The
+SHA-256 is GitHub's digest and was recomputed from one download of the pinned zip (the review of its Lua:
+C:/dsf-work/thirdparty-review/fsg-1.1.0b3/REVIEW.md, and of 1.1.0 against it:
+C:/dsf-work/thirdparty-review/fsg-1.1.0/REVIEW.md, on the build PC).
+
 Manners' GitHub v1.11.0 asset digest equals the old CurseForge pin's (20dc080b...), so the source move keeps the
 same publisher.
 
+Manners v1.15.6 (2026-11-30, test 1548; was v1.12.6): GitHub's size and digest from tools/check_addon_pins.py, MIT as before;
+its source at the tag was read for what DS Forever's PadMap calls (MannersPrompt's macro and macrotext, MannersOptions,
+MannersAPI:ModuleWelcomeOpen / DismissModuleWelcome, profile.moduleWelcome1125): unchanged, the same six folders.
+
+Polestar v0.4.4.2 and Manners v1.15.14 (2026-12-03, test 1573; were v0.4.3.1 and v1.15.6): GitHub's sizes and digests
+from tools/check_addon_pins.py, each recomputed from one download of the pinned zip; licences as before (Polestar
+GPL-3.0-only, its LICENSE unchanged; 0.4.4 adds LICENSE-NODES.txt for its MIT node spawn data, kept in its Polestar
+folder; Manners MIT, its THIRD-PARTY-NOTICES.md unchanged). Polestar adds one folder, Polestar_FreeMode (load on
+demand). Every name DS Forever calls in either is still there (tools/test_polestar_tab.py's pin guard on the 0.4.4.2
+source; the same read of the Manners 1.15.14 source); no new saved variables and no new CVar writes in either.
+
 Newer releases (2026-11-29): the app reads GitHub's release metadata for the installed Polestar, Spoken,
-Manners and Forever Loot Sparkles packages (at most every 6 hours, metadata only) and shows "A newer version is out" in Settings > Add-ons.
+Manners, Forever Loot Sparkles and Forever Smart Graphics packages (at most every 6 hours, metadata only; plain releases only) and shows "A newer version is out" in Settings > Add-ons.
 A newer version is downloaded only when the player presses Update, is checked for GitHub's size and digest and
 the same install checks, is marked as not tested by DS Forever, and can be undone ("Go back" to the pinned,
 tested version). DS Forever Desktop always takes the pins above.

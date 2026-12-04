@@ -174,6 +174,11 @@ class HomeEditShotsTest {
         if (m.tab == HomeTab.PARTY) editAct { it.toggleFight() } else editAct { it.tabTo(if (m.tab == HomeTab.COMBAT) HomeTab.OUT else HomeTab.COMBAT) }
     }
     private fun model(p: Page): HomeEditModel = p.home.editModel()!!
+    /** EDIT HOME'S EMPTY BOX (the user, 2026-11-30): the band's rest room Edit Home keeps on a Top-screen page (the page under it) */
+    private fun kept(p: Page): Float = HomeLayoutSolver.restBottom(model(p).page)
+    /** the fight pencil's place in that box (BandEdit.inEmpty), null = no box */
+    private fun emptyPen(p: Page): HomeLayoutSolver.Box? =
+        p.home.editChrome.emptyBox()?.let { BandEdit.inEmpty(HomeLayoutSolver.Box(it.left, it.top, it.right, it.bottom)) }
 
     private val shots = ArrayList<Pair<String, Bitmap>>()
     private fun shot(p: Page, name: String, frames: Int = 0) {
@@ -208,6 +213,14 @@ class HomeEditShotsTest {
     private fun ShadowSystemClockNow(): Long = android.os.SystemClock.uptimeMillis()
 
     // ---------------------------------------------------------------- the whole tour (every state drawn)
+
+    /** HOME MODULES: a finger's tap on Edit Home's chrome at ([x], [y]) in Home's px (the band's corners) */
+    private fun editTap(p: Page, x: Float, y: Float) {
+        val t = android.os.SystemClock.uptimeMillis()
+        for (a in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val e = MotionEvent.obtain(t, android.os.SystemClock.uptimeMillis(), a, x, y, 0); p.home.editChrome.touch(e); e.recycle()
+        }
+    }
 
     @Test fun editModeTour() {
         val classic = HomeLayout(cast = HomeLayout.CastDock.UNDER_CHAT)
@@ -321,6 +334,8 @@ class HomeEditShotsTest {
         home.editAct { it.tap(EditStop.PLUS) }; settle()
         assertEquals(HomeEditModel.Sheet.ADD, m.sheet)
         shot(p, "19_add_tray")
+        // (HOME MODULES: "+" opens the module picker - the bar's card picked, it comes back lifted)
+        home.editAct { it.trayPick(it.picker.indexOfFirst { e -> e.stop == EditStop.CAST }); emptyList() }
         home.editKey("PAD1"); settle()
         assertEquals(HomeLayout.CastDock.SPLIT, m.draft.cast)
         // the divider (Up from a column's top reaches it) steps the width; the map's picture scales along the glide
@@ -472,6 +487,8 @@ class HomeEditShotsTest {
             // the buttons' pictures are CastView's own (the toolbar's `d` pictures and their cross-fade run on their own clock): their
             // place is checked below (unmoved), not their pictures
             for (r in listOfNotNull(g.padPen, g.facePen, g.look, g.plus, g.chip) + g.extras.map { it.second }) allowed += RectF(r).apply { inset(-16f, -16f) }
+            // HOME MODULES (the owner's pick 2026-12-01: "+" and the trash in the band's empty corners, edit mode only), their gold box's glow
+            for (r in listOfNotNull(p.home.editChrome.plusBox(), p.home.editChrome.trashBox())) allowed += RectF(r).apply { inset(-28f, -28f) }
             for (r in listOf(g.pad, g.face)) allowed += RectF(r).apply { inset(-32f, -32f) }          // a button's glow round it
             // 2026-11-23 ("declutter it in that mode we can hide them"): the L / R shoulder plates are gone in edit mode (and nothing else)
             for (side in 0..1) allowed += RectF().also { p.cast.shoulderPlateRect(side, it); it.offset(bars.left, bars.top); it.inset(-8f, -8f) }
@@ -506,7 +523,8 @@ class HomeEditShotsTest {
             for (i in 0 until 8) { val r = RectF().also { p.cast.slotRect(i, it) }; assertEquals("$cast: button $i unmoved", slots0[i], r) }
             val ev = p.home.editChrome
             for ((s, bx) in ev.stops()) {
-                if (s.band) assertTrue("$cast: $s inside the band", bx.t >= bars.top - 0.5f && bx.b <= bars.bottom + 0.5f)
+                // (HOME MODULES: "+" and the trash are the band's corners - inside it, as its pieces)
+                if (s.band || s == EditStop.PLUS || s == EditStop.TRASH) assertTrue("$cast: $s inside the band", bx.t >= bars.top - 0.5f && bx.b <= bars.bottom + 0.5f)
                 else assertTrue("$cast: $s at ${bx.t} below the band (${bars.bottom})", bx.t >= bars.bottom - 0.5f)
             }
             for (s in listOf(EditStop.PAD_PEN, EditStop.FACE_PEN, EditStop.LOOK, EditStop.EXTRAS)) assertTrue("$cast: $s a stop", s in ev.stops())
@@ -616,7 +634,8 @@ class HomeEditShotsTest {
             for (side in 0..1) assertEquals("$look: plate $side's room kept", plates[side], RectF().also { p.cast.shoulderPlateRect(side, it) })
             for ((side, r) in chips.withIndex()) assertEquals("$look: chip $side's room kept", r, RectF().also { p.cast.triggerChipRect(side, it) })
             // no stop of edit mode's on a plate or a chip
-            for ((s, bx) in home.editChrome.stops()) for (r in plates + chips) {
+            // (HOME MODULES: "+" and the trash take the band's corners while editing - where the hidden plates rest; their room is kept)
+            for ((s, bx) in home.editChrome.stops()) if (s != EditStop.PLUS && s != EditStop.TRASH) for (r in plates + chips) {
                 val hr = RectF(r).apply { offset(bars.left, bars.top) }
                 assertFalse("$look: $s on a plate or a chip $r", RectF(bx.l, bx.t, bx.r, bx.b).let { it.intersect(hr) && it.width() * it.height() > hr.width() * hr.height() / 4f })
             }
@@ -872,17 +891,18 @@ class HomeEditShotsTest {
             // (Cast bar in fights = Bottom screen, the default: the fight strip across the top, the columns a gap under it)
             // (full width in Party mode, 2026-11-23: the map under the list across both columns)
             assertEquals("$n: the map grown up to under the fight strip (Party mode: under the list)", if (party) b.getValue("PARTY").bottom + PartyLayout.CHAT_GAP
-                else (8f + HomeLayoutSolver.FIGHT_STRIP_H + 8f), b.getValue("MAP").top, 0.01f)
-            assertEquals("$n: the fight strip", RectF(8f, 8f, W - 8f, 8f + HomeLayoutSolver.FIGHT_STRIP_H), b.getValue("FIGHT_CAST"))
+                else (kept(p) + 8f + HomeLayoutSolver.FIGHT_STRIP_H + 8f), b.getValue("MAP").top, 0.01f)
+            assertEquals("$n: the fight strip", RectF(8f, kept(p) + 8f, W - 8f, kept(p) + 8f + HomeLayoutSolver.FIGHT_STRIP_H), b.getValue("FIGHT_CAST"))
             val strip = b.getValue("STRIP")
             assertTrue("$n: the tap-to-cast bar stays in its dock ($strip)", strip.bottom <= H + 0.5f && strip.top > b.getValue("CHAT").top)
             if (party) {
                 val pv = views(p.home).getValue("PARTY") as PartyModuleView
                 assertEquals("Party mode: the Party-mode Top fight's rows", PartyLayout.Mode.FIGHT_TOP, pv.mode)
-                assertEquals("Party mode: the party list from under the fight strip", (8f + HomeLayoutSolver.FIGHT_STRIP_H + 8f), b.getValue("PARTY").top, 0.01f)
-                assertTrue("Party mode: the party list fills the freed strip", b.getValue("PARTY").height() > rest.getValue("PARTY").height() + 150f)
+                assertEquals("Party mode: the party list from under the fight strip", (kept(p) + 8f + HomeLayoutSolver.FIGHT_STRIP_H + 8f), b.getValue("PARTY").top, 0.01f)
+                // (2026-11-30: Edit Home keeps the band's room as its empty box - no freed strip; the list at least the rest's height)
+                assertTrue("Party mode: the party list as tall as at rest at least", b.getValue("PARTY").height() >= rest.getValue("PARTY").height() - 0.5f)
                 assertEquals("Party mode: the chat where the Party fight has it", b.getValue("PARTY").bottom + PartyLayout.CHAT_GAP, b.getValue("CHAT").top, 0.01f)
-            } else assertEquals("solo: the chat grown up to under the fight strip", (8f + HomeLayoutSolver.FIGHT_STRIP_H + 8f), b.getValue("CHAT").top, 0.01f)
+            } else assertEquals("solo: the chat grown up to under the fight strip", (kept(p) + 8f + HomeLayoutSolver.FIGHT_STRIP_H + 8f), b.getValue("CHAT").top, 0.01f)
             val stops = p.home.editChrome.stops()
             for ((st, x) in stops) assertTrue("$n: $st on the page ($x)", x.t >= -0.01f && x.b <= H + Strip.HEIGHT + 0.5f)
             assertFalse("$n: the D-pad's pencil left with the band", EditStop.PAD_PEN in stops)
@@ -893,10 +913,10 @@ class HomeEditShotsTest {
             // 2026-11-23; theFightPencilSitsAtTheStripsLeftEnd has the cases)
             // (ruling D, the user's pick 2026-11-25 "Party pencil to the right": BandEdit.onStrip's full-size pencil everywhere - the
             // Party mode tab's too: the party list's pencil is at the list's right end, 1530's 32 px fallback gone)
-            val sb = HomeLayoutSolver.Box(8f, 8f, W - 8f, 8f + HomeLayoutSolver.FIGHT_STRIP_H)
-            assertEquals("$n: on the fight strip's left end, full size", BandEdit.onStrip(sb), pen)
-            // (test 1530, "way to small": the strip's pencil PEN_ON_STRIP now - it hangs from the strip's left end, 1530's 32 px stood in it)
-            assertTrue("$n: on the page's top ($pen)", pen!!.t >= 0f && pen.b <= BandEdit.RING + BandEdit.PEN_ON_STRIP + 0.5f)
+            // (2026-11-30, the user: "I still want a blank box so that its clear that I can use the pencil with it": the pencil in Edit
+            // Home's empty box - the band's room kept on the page - not on the strip's left end any more)
+            assertEquals("$n: in Edit Home's empty box, full size", emptyPen(p), pen)
+            assertTrue("$n: in the band's room at the page's top ($pen)", pen!!.t >= 0f && pen.b <= kept(p))
             p.home.editAct { it.pencilTap(EditStop.FIGHT_PEN) }; settle(10)
             assertEquals(EditStop.FIGHT_PEN, model(p).menu)
             val bubble = p.home.editChrome.menuBox(EditStop.FIGHT_PEN)
@@ -954,22 +974,17 @@ class HomeEditShotsTest {
             val strip = b["FIGHT_CAST"]
             at("$n: the fight strip laid as the record has it ($strip)", (strip != null) == (cw != "top"))
             if (strip != null) {
-                at("$n: the fight strip ($strip)", strip == RectF(8f, 8f, W - 8f, 8f + HomeLayoutSolver.FIGHT_STRIP_H))
-                at("$n: the pencil at the strip's left end ($pen / $strip)", pen.cx >= strip.left && pen.cx <= strip.left + 64f)
-                // (test 1530: the bigger pencil hangs from the strip's left end, over the strip's whole height)
-                at("$n: over the strip's height ($pen / $strip)", pen.t < strip.bottom && pen.b > strip.bottom && pen.t <= strip.top + BandEdit.RING)
-                at("$n: the strip's middle clear ($pen / $strip)", pen.r < strip.centerX() - strip.width() / 4f)
-                at("$n: the cursor round it on the page ($pen)", pen.l - BandEdit.RING >= -0.01f && pen.t - BandEdit.RING >= -0.01f)
-            } else {
-                at("$n: no strip - the page's top centre ($pen)", kotlin.math.abs(pen.cx - W / 2f) <= 1f)
-                at("$n: no strip - AWAY_TOP down ($pen)", kotlin.math.abs(pen.t - BandEdit.AWAY_TOP) <= 0.5f)
+                at("$n: the fight strip ($strip)", strip == RectF(8f, kept(p) + 8f, W - 8f, kept(p) + 8f + HomeLayoutSolver.FIGHT_STRIP_H))
+                at("$n: the strip clear of the pencil ($pen / $strip)", pen.b < strip.top)
             }
+            // (2026-11-30: strip or none, the pencil in Edit Home's empty box, the cursor round it on the page)
+            at("$n: in the empty box ($pen)", pen == emptyPen(p))
+            at("$n: the cursor round it on the page ($pen)", pen.l - BandEdit.RING >= -0.01f && pen.t - BandEdit.RING >= -0.01f)
             stops[EditStop.PARTY_PEN]?.let { q -> at("$n: clear of the party list's pencil ($pen / $q)", !pen.overlaps(q)) }
             // RULING D (the user's pick 2026-11-25, "Party pencil to the right (Recommended)"): the fight pencil full size everywhere -
             // the Party mode tab's too, the list at the top of the left column under the strip - and the party list's pencil at the
             // list's RIGHT end (left of its Select tab when the tab is on the right), never on the strip's pencil
-            if (strip != null) at("$n: the fight pencil full size (${pen.w})", pen.w >= BandEdit.PEN_ON_STRIP - 0.5f && pen == BandEdit.onStrip(
-                HomeLayoutSolver.Box(strip.left, strip.top, strip.right, strip.bottom)))
+            at("$n: the fight pencil full size (${pen.w})", pen.w >= BandEdit.PEN_FIGHT - 0.5f)
             if (party) {
                 val q = stops[EditStop.PARTY_PEN]
                 val pl = b.getValue("PARTY")
@@ -1027,11 +1042,10 @@ class HomeEditShotsTest {
         val rowsOf = HomeView::class.java.getDeclaredMethod("editMenuRows", EditStop::class.java).apply { isAccessible = true }
         val fails = ArrayList<String>()
         fun at(msg: String, ok: Boolean) { if (!ok && fails.size < 60) fails += msg }
-        val stripBox = HomeLayoutSolver.Box(8f, 8f, W - 8f, 8f + HomeLayoutSolver.FIGHT_STRIP_H)
-        // its own place (theFightPencilSitsAtTheStripsLeftEnd): the strip's left end, or the page's top centre AWAY_TOP down
-        fun ownPlace(pen: HomeLayoutSolver.Box?, strip: Boolean): Boolean = pen != null &&
+        // its own place (2026-11-30): in Edit Home's empty box, strip or none - the change never moves it
+        fun ownPlace(pen: HomeLayoutSolver.Box?, p: Page): Boolean = pen != null &&
             // (ruling D 2026-11-25: the full-size strip pencil everywhere, the Party mode tab's too)
-            if (strip) pen == BandEdit.onStrip(stripBox) else kotlin.math.abs(pen.cx - W / 2f) <= 1f && kotlin.math.abs(pen.t - BandEdit.AWAY_TOP) <= 0.5f
+            pen == emptyPen(p)
         // the changes: (name, the record's Cast bar in fights, the game's swing timer `gsw` at the open, Swing timer at the open, the row's
         // key and pick - or, [gswTo], the add-on's padmap saying the game's own swing timer went on / off: the swing-alone strip comes or
         // goes; [strip] = the change lays or takes away the strip (Swing timer, ours, paints the strip's swing only)
@@ -1066,7 +1080,7 @@ class HomeEditShotsTest {
                 assertEquals("$tag: the cursor on the fight pencil", EditStop.FIGHT_PEN, model(p).cursor)
                 val strip0 = boxes(p.home)["FIGHT_CAST"] != null
                 val pen0 = p.home.editChrome.stops().getValue(EditStop.FIGHT_PEN)
-                at("$tag: at the open, its own place ($pen0)", ownPlace(pen0, strip0))
+                at("$tag: at the open, its own place ($pen0)", ownPlace(pen0, p))
                 // the bubble: A on the pencil, or a finger on it
                 if (byPad) p.home.editKey("PAD1") else { touch(p, MotionEvent.ACTION_DOWN, pen0.cx, (pen0.t + pen0.b) / 2f); settle(2); touch(p, MotionEvent.ACTION_UP, pen0.cx, (pen0.t + pen0.b) / 2f) }
                 settle(10)
@@ -1108,7 +1122,7 @@ class HomeEditShotsTest {
                 settle(10)
                 at("$tag: the bubble closed by ${if (byPad) "B" else "a tap on the held pencil"}", model(p).menu == null)
                 val pen1 = p.home.editChrome.stops()[EditStop.FIGHT_PEN]
-                at("$tag: closed, the pencil at its new place ($pen1, the strip $strip1)", ownPlace(pen1, strip1))
+                at("$tag: closed, the pencil at its new place ($pen1, the strip $strip1)", ownPlace(pen1, p))
                 val bb1 = p.home.editChrome.bandBox(EditStop.FIGHT_PEN)
                 at("$tag: closed, the cursor round it there ($bb1)", pen1 != null && bb1 != null && bb1.left == pen1.l && bb1.top == pen1.t)
                 if (shoot) { shot(p, "fightpen_hold_${c.name}_${if (party) "party" else "solo"}_3_closed_moved"); shots++ }
@@ -1196,12 +1210,12 @@ class HomeEditShotsTest {
             // (Cast bar in fights = Bottom screen, the default: the fight strip across the top, the columns a gap under it)
             // (full width in Party mode, 2026-11-23: the map under the list across both columns)
             assertEquals("$n: the map grown up to under the fight strip (Party mode: under the list)", if (party) b.getValue("PARTY").bottom + PartyLayout.CHAT_GAP
-                else (8f + HomeLayoutSolver.FIGHT_STRIP_H + 8f), b.getValue("MAP").top, 0.01f)
-            assertEquals("$n: the fight strip", RectF(8f, 8f, W - 8f, 8f + HomeLayoutSolver.FIGHT_STRIP_H), b.getValue("FIGHT_CAST"))
+                else (kept(p) + 8f + HomeLayoutSolver.FIGHT_STRIP_H + 8f), b.getValue("MAP").top, 0.01f)
+            assertEquals("$n: the fight strip", RectF(8f, kept(p) + 8f, W - 8f, kept(p) + 8f + HomeLayoutSolver.FIGHT_STRIP_H), b.getValue("FIGHT_CAST"))
             if (party) {
                 assertEquals("Party mode: the Party-mode Top fight's rows", PartyLayout.Mode.FIGHT_TOP, (views(p.home).getValue("PARTY") as PartyModuleView).mode)
-                assertEquals("Party mode: the party list from under the fight strip", (8f + HomeLayoutSolver.FIGHT_STRIP_H + 8f), b.getValue("PARTY").top, 0.01f)
-            } else assertEquals("solo: the chat grown up to under the fight strip", (8f + HomeLayoutSolver.FIGHT_STRIP_H + 8f), b.getValue("CHAT").top, 0.01f)
+                assertEquals("Party mode: the party list from under the fight strip", (kept(p) + 8f + HomeLayoutSolver.FIGHT_STRIP_H + 8f), b.getValue("PARTY").top, 0.01f)
+            } else assertEquals("solo: the chat grown up to under the fight strip", (kept(p) + 8f + HomeLayoutSolver.FIGHT_STRIP_H + 8f), b.getValue("CHAT").top, 0.01f)
             p.home.fightToggle(); settle(40)
             assertEquals("$n: the band back at its rest box", rest.getValue("BARS"), boxes(p.home).getValue("BARS"))
             p.home.editCancel()
@@ -1249,7 +1263,16 @@ class HomeEditShotsTest {
             assertFalse("$n: Home shows no fight", p.home.fightShown())
             assertEquals("$n: the preview's rows are the takeover's", PartyLayout.Mode.FIGHT_OFF, (views(p.home).getValue("PARTY") as PartyModuleView).mode)
             val b = boxes(p.home)
-            for (part in listOf("PARTY", "CHAT", "MAP")) assertEquals("$n: $part as the takeover lays it", want.getValue(part), b.getValue(part))
+            // (2026-11-30: Top screen's preview keeps the band's room as Edit Home's empty box - the page under it, never in play)
+            if (band == HomeLayout.FightBand.TOP) {
+                val e = p.home.editChrome.emptyBox()
+                assertNotNull("$n: the empty box", e)
+                for (part in listOf("PARTY", "CHAT", "MAP")) {
+                    assertTrue("$n: $part under the box", b.getValue(part).top >= e!!.bottom)
+                    assertEquals("$n: $part's column as the takeover lays it", want.getValue(part).left, b.getValue(part).left, 0.01f)
+                    assertEquals(want.getValue(part).right, b.getValue(part).right, 0.01f)
+                }
+            } else for (part in listOf("PARTY", "CHAT", "MAP")) assertEquals("$n: $part as the takeover lays it", want.getValue(part), b.getValue(part))
             p.home.editCancel()
         }
     }
@@ -1962,9 +1985,10 @@ class HomeEditShotsTest {
         assertTrue(p.home.editOpen(EditStop.CHAT)); settle()
         p.home.editAct { it.remove(EditStop.CAST) }; settle()
         assertTrue(model(p).plusShown)
-        assertTrue(ev.ribbonTouch(r.plus.centerX(), Strip.TRACKS + 12f, MotionEvent.ACTION_DOWN))
-        ev.ribbonTouch(r.plus.centerX(), Strip.TRACKS + 12f, MotionEvent.ACTION_UP); settle()
-        assertEquals("a tap just under \"+\": its tray", HomeEditModel.Sheet.ADD, model(p).sheet)
+        // HOME MODULES: "+" left the ribbon (nothing there takes a tap now) for the band's left corner: a tap on it opens the picker
+        assertFalse(ev.ribbonTouch(r.plus.centerX(), Strip.TRACKS + 12f, MotionEvent.ACTION_DOWN))
+        ev.plusBox()!!.let { pb -> editTap(p, pb.centerX(), pb.centerY()) }; settle()
+        assertEquals("a tap on \"+\": the picker", HomeEditModel.Sheet.ADD, model(p).sheet)
         p.home.editKey("PAD2"); settle()
         // the controller's Discard with no held B: Right past the bar's end is Done, X there Discards
         p.home.editKey("PADBACK"); settle()
@@ -2038,8 +2062,8 @@ class HomeEditShotsTest {
             ShadowSystemClock.advanceBy(Duration.ofSeconds(25)); home.tick(); settle(); drawStrip(p)
             assertFalse(m.parked)
             assertTrue("no Discard from the held finger", home.editing)
-            // the first ribbon tap after the fight: "+" opens its tray (never swallowed)
-            stripTouch(p, MotionEvent.ACTION_DOWN, r.plus.centerX(), r.plus.centerY()); stripTouch(p, MotionEvent.ACTION_UP, r.plus.centerX(), r.plus.centerY())
+            // the first tap after the fight: "+" opens the picker (never swallowed) - HOME MODULES: "+" in the band's left corner
+            ev.plusBox()!!.let { pb -> editTap(p, pb.centerX(), pb.centerY()) }
             settle()
             assertEquals("up while parked $upWhileParked: the first tap is a tap", HomeEditModel.Sheet.ADD, m.sheet)
             home.editKey("PAD2"); settle()
@@ -2078,8 +2102,8 @@ class HomeEditShotsTest {
         stripTouch(p, MotionEvent.ACTION_UP, r2.done.centerX(), r2.done.centerY()); settle()
         assertTrue(home.editOpen(EditStop.CHAT)); settle()
         home.editAct { it.remove(EditStop.CAST) }; settle(); drawStrip(p)
-        val r3 = home.editChrome.ribbon(W.toFloat())
-        stripTouch(p, MotionEvent.ACTION_DOWN, r3.plus.centerX(), r3.plus.centerY()); stripTouch(p, MotionEvent.ACTION_UP, r3.plus.centerX(), r3.plus.centerY())
+        // (HOME MODULES: "+" is the band's left corner)
+        home.editChrome.plusBox()!!.let { pb -> editTap(p, pb.centerX(), pb.centerY()) }
         settle()
         assertEquals("the next session's first tap is a tap", HomeEditModel.Sheet.ADD, model(p).sheet)
         home.editKey("PAD2"); settle()

@@ -107,6 +107,52 @@ object FrameGen {
         return v != null
     }
 
+    /**
+     * 30 FPS ON THE GENERIC ADRENO 7XX PROFILE (the owner, 2026-12-01, on the Retroid Pocket Duo's Adreno 722: "its running ... but its
+     * not great. anything we can do to help performance?"; the picked symptoms: low fps all the time, stutters, slow loading). ONCE per
+     * install, at a game start on that profile ([genericProfile], set by the launcher's GPU profile pick): a container still at the 1529
+     * default ([LIMIT_DEFAULT] 60) goes to [GENERIC_DEFAULT] 30 (even pacing below what the GPU holds, less heat on a device that reports
+     * thermal throttling at 55-60 C). A limit the player set before (any value but 60, Off included) stays; a pick in Settings since the
+     * last start is applied after this, so it wins. Never on any other profile: every Thor's limit is exactly as before.
+     */
+    const val GENERIC_DEFAULT = 30
+    private const val KEY_GENERIC = "fpsLimitGeneric30"
+    /** the generic Adreno 7xx profile is running this launcher (WoWForeverScreen's GPU profile pick); false on every Thor */
+    @Volatile var genericProfile = false
+
+    /** pure: the limit to write now on the generic profile, null = leave it ([done]: it ran before) */
+    fun generic30(done: Boolean, containerLimit: Int): Int? = if (!done && containerLimit == LIMIT_DEFAULT) GENERIC_DEFAULT else null
+
+    /** the one-time generic profile default on this install's flags (after [migrateLimit]); marks it done whatever it decided. true = wrote */
+    fun migrateGeneric(current: Int, write: (Int) -> Unit): Boolean {
+        val p = prefs ?: return false
+        if (p.getBoolean(KEY_GENERIC, false)) return false
+        val v = generic30(false, current)
+        if (v != null) write(v)
+        p.edit().putBoolean(KEY_GENERIC, true).apply()
+        return v != null
+    }
+
+    /**
+     * SMART GRAPHICS WITH SMART MODE ON (the user, 2026-12-03: "only the frame limit when smart mode is on"; was the 12-01 "It takes
+     * over"; [SmartGraphics.limitAside]): the launcher's limiter steps aside. Pure: [inCharge] this start's decision (in charge AND smart
+     * mode on); [saved] the player's limit kept aside at an earlier start (null = none); [current] the container's limit
+     * now. In charge: the limiter Off ([Aside.write] 0, unless it is Off already) and the limit kept aside (the first one only: a later
+     * start never keeps our own Off). Not in charge with one kept: it comes back while the container is still at our Off (a limit the
+     * player set in the launcher's quick menu meanwhile is theirs), and the record goes. Neither: nothing.
+     */
+    data class Aside(val write: Int?, val saved: Int?)
+    fun asideLimit(inCharge: Boolean, saved: Int?, current: Int): Aside = when {
+        inCharge -> Aside(if (current != 0) 0 else null, saved ?: current)
+        saved != null -> Aside(if (current == 0 && saved != 0) saved else null, null)
+        else -> Aside(null, null)
+    }
+    private const val KEY_ASIDE = "fpsLimitAside"
+    /** the player's limit kept aside while it steps aside for Smart Graphics' smart mode ([asideLimit]); null = none */
+    var asideSaved: Int?
+        get() = prefs?.getInt(KEY_ASIDE, -1)?.takeIf { it >= 0 }
+        set(v) { prefs?.edit()?.apply { if (v == null) remove(KEY_ASIDE) else putInt(KEY_ASIDE, v.coerceAtLeast(0)) }?.apply() }
+
     /** the container's limit from its extras (absent = the launcher's own default: on, 60); 0 = Off */
     fun containerLimit(enabledExtra: String?, targetExtra: String?): Int {
         val on = enabledExtra?.trim()?.lowercase()?.let { it == "true" || it == "1" } ?: true
@@ -122,7 +168,9 @@ object FrameGen {
             val p = prefs ?: return LIMIT_ENGINE_DEFAULT
             val stored = p.getInt(KEY_LIMIT, LIMIT_ENGINE_DEFAULT).coerceAtLeast(0)
             // 1529: before the first game start of this build Settings already shows what that start will set (the 60 migration)
-            return limit60(p.getBoolean(KEY_60, false), p.getBoolean(KEY_MIGRATED, false), p.getBoolean(KEY_NOTE, false), stored) ?: stored
+            val base = limit60(p.getBoolean(KEY_60, false), p.getBoolean(KEY_MIGRATED, false), p.getBoolean(KEY_NOTE, false), stored) ?: stored
+            // the generic Adreno 7xx profile: Settings shows its one-time 30 before the start that sets it (never on a Thor)
+            return if (genericProfile) generic30(p.getBoolean(KEY_GENERIC, false), base) ?: base else base
         }
 
     /** Settings' pick: written into the container at the next game start */
@@ -206,7 +254,17 @@ object FrameGen {
     @Volatile var launched: Applied? = null
         private set
 
-    fun markLaunched() { launched = current(); launchedLimit = fpsLimit; changed() }
+    fun markLaunched() { launched = current(); live = null; launchedLimit = fpsLimit; changed() }
+
+    /**
+     * feat/city-cpu (the coordinator's report of the owner's measure files, 2026-12-02: a frame generation toggle in the running game
+     * left the files tagged with the launch's state): what the quick menu last hot-applied to the RUNNING game (on, multiplier);
+     * null = nothing since the start ([launched] holds). Set by LsfgQuickMenuHelper.applySettings, cleared at each start
+     */
+    @Volatile var live: Applied? = null
+
+    /** the quick menu's hot-apply in the running game ([live]): on with [multiplier], or off */
+    fun noteLive(on: Boolean, multiplier: Int) { live = if (on) Applied(true, sanitizeMultiplier(multiplier)) else OFF }
 
     /** a restart would change what frame generation does in the running game */
     fun needsRestart(launched: Applied?, now: Applied): Boolean = launched != null && launched != now

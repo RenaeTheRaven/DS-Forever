@@ -93,6 +93,7 @@ class ThirdPartyAddonsTest {
         ThirdPartyAddons.renameDir = realRename; ThirdPartyAddons.fileRename = realFileRename; ThirdPartyAddons.settleMs = 5_000L
         ThirdPartyAddons.baseChoice = realBaseChoice; ThirdPartyAddons.setBaseChoice = realSetBaseChoice
         ThirdPartyAddons.noFetch = false
+        ThirdPartyAddons.awake = null; ThirdPartyAddons.bigMb = ThirdPartyAddons.BIG_MB
     }
     private val realBaseChoice = ThirdPartyAddons.baseChoice
     private val realSetBaseChoice = ThirdPartyAddons.setBaseChoice
@@ -283,7 +284,7 @@ class ThirdPartyAddonsTest {
         assertEquals("spoken/v3.13.2", ThirdPartyAddons.SPOKEN.core.tag)
         assertEquals(listOf("quests", "places", "readables", "bosses"), ThirdPartyAddons.SPOKEN.modules.map { it.id })
         assertTrue(ThirdPartyAddons.SPOKEN.core.former.containsAll(listOf("SpokenPlayer", "Spoken_Books", "Spoken_Zones")))
-        assertEquals("v0.4.3.1", ThirdPartyAddons.POLESTAR.core.tag)
+        assertEquals("v0.4.4.2", ThirdPartyAddons.POLESTAR.core.tag)
         // QuestTrail stays exactly as it was: CurseForge's CDN, its pin
         assertEquals("3.2.1", ThirdPartyAddons.QUESTTRAIL.core.tag)
         assertEquals(7_656_314L, ThirdPartyAddons.QUESTTRAIL.core.bytes)
@@ -292,7 +293,7 @@ class ThirdPartyAddonsTest {
         assertEquals(null, ThirdPartyAddons.MANNERS.core.url)
         assertEquals("Manners", ThirdPartyAddons.MANNERS.core.folders.first())
         assertEquals(6, ThirdPartyAddons.MANNERS.core.folders.size)
-        assertEquals(16_270_902L, ThirdPartyAddons.MANNERS.core.bytes)
+        assertEquals(17_751_136L, ThirdPartyAddons.MANNERS.core.bytes)
         // the add-ons DS Forever calls into carry what it calls
         assertTrue(ThirdPartyAddons.POLESTAR.needs.size > 40)
         assertTrue(ThirdPartyAddons.SPOKEN.needs.any { it.what == "Spoken.StopAll" })
@@ -415,7 +416,7 @@ class ThirdPartyAddonsTest {
     }
 
     /**
-     * THE REAL PINS against their checks (PR 628; run with ADDON_PINS="polestar=<unpacked Polestar-0.4.3.1.zip>;spoken=...;manners=..."):
+     * THE REAL PINS against their checks (PR 628; run with ADDON_PINS="polestar=<unpacked Polestar-0.4.4.2.zip>;spoken=...;manners=..."):
      * every pin passes its own checks. Skipped without the variable (no zip is downloaded by the tests)
      */
     @Test fun theRealPinsPassTheirChecks() {
@@ -974,6 +975,27 @@ class ThirdPartyAddonsTest {
         assertFalse(ThirdPartyAddons.SPOKEN.core.follow!!.tag.matches("quests-audio/v2.5.0"))
     }
 
+    /** A HELD ADD-ON STAYS ON ITS PIN (the user, 2026-11-30, on Spoken: "The newer versions of spoken use new AI voices and I dont want
+     *  to use them. Can we keep it on whatever the current version is"): GitHub is never asked, no notice, no Update, even with a
+     *  newer release found before the hold */
+    @Test fun aHeldAddonStaysOnItsPin() {
+        val a = noticed()
+        assertEquals("t/v1.1", ThirdPartyAddons.notice(a, "core")?.tag)
+        val h = a.copy(held = "kept on 1.0"); ThirdPartyAddons.ALL = listOf(h)
+        assertEquals("the earlier find is no notice", null, ThirdPartyAddons.notice(h, "core"))
+        assertEquals(null, ThirdPartyAddons.updateLine(h))
+        assertFalse("no Update to press", ThirdPartyAddons.takeUpdate(h))
+        val calls = apiCalls
+        assertFalse(ThirdPartyAddons.checkUpdates(force = true))
+        assertEquals("GitHub never asked", calls, apiCalls)
+        assertTrue(ThirdPartyAddons.coreInstalled(h))
+        // the real registry: Spoken is held, on 3.13.2 and the packs 1.0.44 shipped; the others still follow
+        assertTrue(ThirdPartyAddons.SPOKEN.held != null)
+        assertEquals("spoken/v3.13.2", ThirdPartyAddons.SPOKEN.core.tag)
+        assertTrue(ThirdPartyAddons.SPOKEN.pkgs().none { ThirdPartyAddons.SPOKEN.follows(it.second) })
+        assertTrue(ThirdPartyAddons.POLESTAR.follows(ThirdPartyAddons.POLESTAR.core))
+    }
+
     /** A NEWER RELEASE IS A NOTICE ONLY: the check reads GitHub's metadata (one call per repo, at most every 6 h), and NOTHING is
      *  downloaded - not by the worker, not by the start step - until the player presses Update; the version in stays as it is */
     @Test fun aNewerReleaseIsANoticeAndNothingDownloads() {
@@ -1176,7 +1198,9 @@ class ThirdPartyAddonsTest {
         assertTrue(note, note.contains("It turns on a game setting (loot sparkle) that stays on if you remove it."))
         assertTrue(note, note.contains("To switch it back: untick it in the game's AddOns options and restart, or type " +
             "/console outlineModeShowLootEffectWhenDisabled 0."))
-        assertEquals("only Loot Sparkles carries a note", listOf(a), ThirdPartyAddons.ALL.filter { it.note != null })
+        // Forever Smart Graphics' card says it is a test add-on in charge of the game's graphics (2026-12-01)
+        assertEquals("only Loot Sparkles and Smart Graphics carry a note", listOf(a, ThirdPartyAddons.SMART_GRAPHICS),
+            ThirdPartyAddons.ALL.filter { it.note != null })
     }
 
     /** its release track: tags v<version>, zips ForeverLootSparkles-v<version>-forever.zip (the asset's own suffix); a newer plain
@@ -1211,5 +1235,196 @@ class ThirdPartyAddonsTest {
         File(d, "ForeverLootSparkles_Coloring").deleteRecursively()
         File(d, "ForeverLootSparkles/ForeverLootSparkles.toc").writeText("## Interface: 11508\n## Version: v2.1.0\n")
         assertTrue("a Classic Era build never goes in", ThirdPartyAddons.verify(a, "core", a.core, d)!!.contains("another game version"))
+    }
+
+    // ---------------------------------------------------------------- Forever Smart Graphics (the owner, 2026-12-01: a test add-on)
+    /** FOREVER SMART GRAPHICS: pinned at the owner's pick, its plain release v1.1.0 (was the prerelease v1.1.0-beta.3; GitHub's size
+     *  and digest, rechecked from one download), MIT by HouseLegend, its own GitHub release; test builds only ([ThirdPartyAddons.Addon.testOnly]); DS Forever calls
+     *  nothing in it; never held, it follows its plain releases */
+    @Test fun smartGraphicsIsPinnedForTestBuilds() {
+        val a = ThirdPartyAddons.SMART_GRAPHICS
+        assertTrue("in the registry", ThirdPartyAddons.PINNED.any { it.id == "foreversmartgraphics" })
+        assertEquals("racha/forever-smart-graphics", a.repo)
+        assertEquals("1.1.0", a.version)
+        assertEquals("v1.1.0", a.core.tag)
+        assertEquals("ForeverSmartGraphics-v1.1.0.zip", a.core.asset)
+        assertEquals(220_654L, a.core.bytes)
+        assertEquals("c92a8a374c94d78d7aec61e018351fe27a5bfc626b2bb37bbd55984c1a8d7d7e", a.core.sha256)
+        assertEquals(listOf("ForeverSmartGraphics"), a.core.folders)
+        assertEquals(null, a.core.url)
+        assertEquals("MIT", a.license); assertEquals("HouseLegend", a.by)
+        assertTrue(a.testOnly); assertFalse(a.base); assertNull(a.inUse); assertTrue(a.modules.isEmpty()); assertTrue(a.needs.isEmpty())
+        assertEquals(null, a.held); assertTrue("it follows its releases", a.follows(a.core))
+        assertEquals("the version shown", "1.1.0", ThirdPartyAddons.versionOf(a.core.tag))
+        assertTrue("only Smart Graphics is test-only", ThirdPartyAddons.PINNED.filter { it.testOnly } == listOf(a))
+        // every other add-on: nothing changed by the test flag
+        val was = ThirdPartyAddons.testBuild
+        try {
+            ThirdPartyAddons.testBuild = { true }
+            for (x in ThirdPartyAddons.PINNED.filter { !it.testOnly && !it.base }) assertFalse(x.id, ThirdPartyAddons.coreWanted(x))
+            assertTrue(ThirdPartyAddons.coreWanted(a))
+        } finally { ThirdPartyAddons.testBuild = was }
+    }
+
+    /** a prerelease below its plain version: the plain 1.1.0 is newer than 1.1.0-beta.3, beta.4 newer than beta.3; the app's track is
+     *  the plain releases only (a later beta is never a notice); plain versions in order exactly as before. Smart Graphics' pin is the
+     *  plain v1.1.0 now: on its own track, nothing above it until a plain 1.1.1 / 1.2.0 */
+    @Test fun aPrereleasePinsVersionOrder() {
+        val c = ThirdPartyAddons::compareVersions
+        assertTrue(c("1.1.0", "1.1.0-beta.3") > 0); assertTrue(c("1.1.0-beta.3", "1.1.0") < 0)
+        assertTrue(c("1.1.0-beta.4", "1.1.0-beta.3") > 0); assertTrue(c("1.1.0-rc1", "1.1.0-beta.9") > 0)
+        assertTrue(c("1.1.0-beta.3", "1.0.9") > 0); assertEquals(0, c("1.1.0-beta.3", "1.1.0-beta.3"))
+        assertTrue(c("1.10", "1.2") > 0); assertEquals(0, c("1.0", "1.0.0")); assertTrue(c("0.4.3.1", "0.4.3") > 0)
+        assertEquals("1.1.0-beta.3", ThirdPartyAddons.versionOf("v1.1.0-beta.3"))
+        assertEquals("2.5.0", ThirdPartyAddons.versionOf("quests-audio/v2.5.0"))
+        val p = ThirdPartyAddons.SMART_GRAPHICS.core
+        val fo = p.follow!!
+        assertTrue("the pin itself is a plain release, on its track", fo.tag.matches(p.tag))
+        assertTrue(fo.tag.matches("v1.2.0")); assertTrue(fo.asset.matches("ForeverSmartGraphics-v1.2.0.zip"))
+        val rels = JSONArray()
+            .put(rel("v1.2.0-beta.1", "ForeverSmartGraphics-v1.2.0-beta.1.zip", null, pre = true))
+            .put(rel("v1.1.0-beta.3", "ForeverSmartGraphics-v1.1.0-beta.3.zip", null, pre = true))
+            .put(rel("v1.1.0", p.asset, null, size = p.bytes, digest = "sha256:" + p.sha256))
+        val n = ThirdPartyAddons.newest(rels, p)
+        assertTrue("no plain release above the pin (a later beta never counts)", n == null || n.getString("tag") == "v1.1.0")
+        rels.put(rel("v1.2.0", "ForeverSmartGraphics-v1.2.0.zip", null, size = 221_000L))
+        assertEquals("v1.2.0", ThirdPartyAddons.newest(rels, p)!!.getString("tag"))
+    }
+
+    /** a beta pin installed, the plain release out: a NOTICE ("A newer version is out: Test 1.0 (you have 1.0-beta.3)"), nothing
+     *  downloaded; a later beta alone is no notice */
+    @Test fun aPrereleasePinGetsThePlainReleasesNotice() {
+        val f = following(zipBytes)
+        val a = f.copy(core = f.core.copy(tag = "t/v1.0-beta.3", asset = "Test-1.0-beta.3.zip")); ThirdPartyAddons.ALL = listOf(a)
+        ThirdPartyAddons.noFetch = true
+        publish(rel("t/v1.0-beta.3", "Test-1.0-beta.3.zip", zipBytes, pre = true) to zipBytes)
+        choices["t.core"] = true; ThirdPartyAddons.fetchNow(a, "core"); ThirdPartyAddons.applyAtStart(game)
+        assertTrue(ThirdPartyAddons.coreInstalled(a))
+        publish(rel("t/v1.0-beta.4", "Test-1.0-beta.4.zip", zip11, pre = true) to zip11,
+            rel("t/v1.0-beta.3", "Test-1.0-beta.3.zip", zipBytes, pre = true) to zipBytes)
+        assertFalse("a later beta: no notice", ThirdPartyAddons.checkUpdates(force = true))
+        assertEquals(null, ThirdPartyAddons.notice(a, "core"))
+        publish(rel("t/v1.0", "Test-1.0.zip", zip11) to zip11, rel("t/v1.0-beta.3", "Test-1.0-beta.3.zip", zipBytes, pre = true) to zipBytes)
+        assertTrue(ThirdPartyAddons.checkUpdates(force = true))
+        assertEquals("t/v1.0", ThirdPartyAddons.notice(a, "core")?.tag)
+        assertEquals("A newer version is out: Test 1.0 (you have 1.0-beta.3)", ThirdPartyAddons.updateLine(a))
+        assertEquals("1.0-beta.3", ThirdPartyAddons.versionNow(a))
+    }
+
+    /** the checks before it goes in: its one folder (a WoW Forever .toc) passes; any other folder never rides in with it */
+    @Test fun smartGraphicsChecksItsOwnFolderOnly() {
+        val a = ThirdPartyAddons.SMART_GRAPHICS
+        val d = File(tmp, "fsg"); File(d, "ForeverSmartGraphics").mkdirs()
+        File(d, "ForeverSmartGraphics/ForeverSmartGraphics.toc").writeText("## Interface: 16001\n## Version: v1.1.0\n\nCore.lua\n")
+        File(d, "ForeverSmartGraphics/Core.lua").writeText("local addonName, ns = ...\n")
+        assertEquals(null, ThirdPartyAddons.verify(a, "core", a.core, d))
+        File(d, "ForeverControllerTweaks").mkdirs()
+        File(d, "ForeverControllerTweaks/ForeverControllerTweaks.toc").writeText("## Interface: 16001\n## Version: 1.0\n")
+        assertTrue(ThirdPartyAddons.verify(a, "core", a.core, d)!!.contains("ForeverControllerTweaks"))
+    }
+
+    // ---------------------------------------------------------------- issue 648 ("keeps reinstalling at app launch")
+
+    /** the CPU kept on while a big package unpacks: each on and off, in order */
+    private class FakeAwake : ThirdPartyAddons.Awake {
+        val calls = ArrayList<String>()
+        override fun on(timeoutMs: Long) { calls += "on $timeoutMs" }
+        override fun off() { calls += "off" }
+    }
+
+    @Test fun anUpdateSaysItIsOneTimeWithItsSize() {
+        assertEquals("Installing add-ons: Spoken Quests 42%...", ThirdPartyAddons.installLine("Spoken Quests", 42))
+        assertEquals("Updating add-ons: Polestar...", ThirdPartyAddons.installLine("Polestar", 0, update = true, mb = 38))
+        assertEquals("Updating add-ons (one time, 1.5 GB): Spoken Quests 53%...",
+            ThirdPartyAddons.installLine("Spoken Quests", 53, update = true, mb = 1480))
+        assertEquals("Installing add-ons (one time, 1.5 GB): Spoken Quests...",
+            ThirdPartyAddons.installLine("Spoken Quests", 100, update = false, mb = 1480))
+        // the start screen's line and row: still the add-ons row with its bar (the percent), "Keep DS Forever open" after it
+        val l = ThirdPartyAddons.backgroundLine(ThirdPartyAddons.installLine("Spoken Quests", 53, true, 1480))!!
+        assertEquals("Updating add-ons (one time, 1.5 GB): Spoken Quests 53%... Keep DS Forever open", l)
+        val i = SetupFlow.Inputs(path = "/g", folderFound = true, loginSaved = true, art = SetupFlow.Art.READY, addonsInstalled = true, dependencies = l)
+        val row = SetupFlow.checks(i).first { SetupFlow.addonsMoving(it.label) }
+        assertEquals(l, row.label)
+        assertEquals(SetupFlow.Mark.WAIT, row.mark)
+        assertEquals(0.53f, SetupFlow.bar(row, i)!!, 1e-4f)
+        assertEquals("one stage in the start-up trace", StartupTrace.busyKey(ThirdPartyAddons.installLine("Spoken Quests", 7, true, 1480)),
+            StartupTrace.busyKey(ThirdPartyAddons.installLine("Spoken Quests", 93, true, 1480)))
+        assertNull(ThirdPartyAddons.backgroundLine("Removing add-ons: Test..."))
+    }
+
+    @Test fun aBigUpdateSaysSoAndKeepsTheCpuOnWhileItUnpacks() {
+        val b = installedThenRepinned()
+        val awake = FakeAwake(); ThirdPartyAddons.awake = awake; ThirdPartyAddons.bigMb = 1      // the test's package is "big"
+        val steps = ArrayList<String>()
+        Thread.sleep(1100)                                              // a new backup stamp
+        val line = ThirdPartyAddons.applyAtStart(game) { steps.add(it) }
+        assertTrue(line, line.contains("Test 1.1 installed"))
+        assertTrue(steps.toString(), steps.isNotEmpty() && steps.all { !it.startsWith("Installing add-ons") })
+        assertTrue(steps.toString(), steps.any { it.startsWith("Updating add-ons (one time, 1 MB): Test") })
+        assertEquals("on for the unpack, off after it", listOf("on ${ThirdPartyAddons.AWAKE_MS}", "off"), awake.calls)
+        assertTrue(ThirdPartyAddons.coreInstalled(b))
+        // in: nothing more to do, and no keep-alive at the next start
+        ThirdPartyAddons.applyAtStart(game)
+        assertEquals(2, awake.calls.size)
+    }
+
+    @Test fun aSmallPackageNeverHoldsTheCpu() {
+        downloaded()
+        val awake = FakeAwake(); ThirdPartyAddons.awake = awake
+        val line = ThirdPartyAddons.applyAtStart(game)
+        assertTrue(line, line.contains("Test 1.0 installed"))
+        assertTrue(awake.calls.toString(), awake.calls.isEmpty())
+    }
+
+    /** the app closed part-way again: the next start goes on with the kept download and the staged files, the CPU on meanwhile */
+    @Test fun aCutShortUnpackGoesOnWithoutDownloadingAgain() {
+        val a = downloaded()
+        val got = served
+        val st = File(staging, "t-core")
+        File(st, "TestA").mkdirs()
+        File(st, ThirdPartyAddons.UNPACKING).writeText(ThirdPartyAddons.sig(a.core))
+        File(st, "TestA/TestA.toc").writeText("## Version: 1.0\n")
+        val awake = FakeAwake(); ThirdPartyAddons.awake = awake; ThirdPartyAddons.bigMb = 1
+        val report = ThirdPartyAddons.reportLines(game).single()
+        assertTrue(report, report.startsWith("Third-party Test: in none, pin t/v1.0") && report.contains("wanted, due") &&
+            report.contains("download downloaded") && report.contains("staging cut short") && report.contains("failed no"))
+        val line = ThirdPartyAddons.applyAtStart(game)
+        assertTrue(line, line.contains("Test 1.0 installed"))
+        assertEquals("nothing downloaded again", got, served)
+        assertEquals(listOf("on ${ThirdPartyAddons.AWAKE_MS}", "off"), awake.calls)
+    }
+
+    @Test fun theReportHasALinePerPackage() {
+        val a = addon(zipBytes); ThirdPartyAddons.ALL = listOf(a)
+        assertEquals(listOf("Third-party add-ons: none wanted or in"), ThirdPartyAddons.reportLines(game))
+        choices["t.core"] = true
+        val part = File(tmp, "private/dl/Test-1.0.zip.part"); part.parentFile.mkdirs()
+        part.writeBytes(zipBytes.copyOfRange(0, zipBytes.size / 2))
+        ThirdPartyAddons.noFetch = true
+        val dl = ThirdPartyAddons.reportLines(game).single()
+        assertTrue(dl, dl.contains("download downloading ${(zipBytes.size / 2) * 100 / zipBytes.size}%") && dl.contains("staging none"))
+        ThirdPartyAddons.noFetch = false
+        part.delete()
+        ThirdPartyAddons.fetchNow(a, "core"); ThirdPartyAddons.applyAtStart(game)
+        val done = ThirdPartyAddons.reportLines(game).single()
+        assertTrue(done, done.contains("in t/v1.0, pin t/v1.0") && done.contains("current; download done; staging none; failed no; row: Installed"))
+        assertTrue(ThirdPartyAddons.reportLines(null).single().contains("staging (no game folder)"))
+    }
+
+    @Test fun theUpdateWordsAreTranslated() {
+        val dir = listOf("../companion/app/src/main/assets/companion/i18n", "companion/app/src/main/assets/companion/i18n").map { File(it) }.first { it.isDirectory }
+        val words = listOf(
+            ThirdPartyAddons.backgroundLine(ThirdPartyAddons.installLine("Spoken Quests", 42, true, 1480))!!,
+            ThirdPartyAddons.backgroundLine(ThirdPartyAddons.installLine("Spoken Quests", 0, false, 1480))!!,
+            ThirdPartyAddons.backgroundLine(ThirdPartyAddons.installLine("Polestar", 42, true, 38))!!)
+        try {
+            for (l in listOf("es", "fr")) {
+                val b = File(dir, "$l.json").readBytes()
+                assertEquals("$l.json stays CRLF", b.count { it == '\n'.code.toByte() }, Regex("\r\n").findAll(String(b, Charsets.UTF_8)).count())
+                Tr.load(l, String(b, Charsets.UTF_8))
+                for (w in words) Tr.t(w, l).let { t -> assertTrue("$l: $w -> $t", t != w && t.contains("1.5 GB") == w.contains("1.5 GB")) }
+            }
+            assertEquals("Actualizando accesorios (una sola vez, 1.5 GB): Spoken Quests 42%... Mantén DS Forever abierto", Tr.t(words[0], "es"))
+        } finally { Tr.load("es", "{}"); Tr.load("fr", "{}") }
     }
 }

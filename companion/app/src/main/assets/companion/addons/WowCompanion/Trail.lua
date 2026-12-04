@@ -210,7 +210,7 @@ end
 -- "we need to make a way to basically edit the UI locations on the top screen from our UI menu"): the bar's place and size are the layout's (TapPad pad22 WC.lay.get("compass"): its top-centre at (dx, 4 + dy)
 -- 1080-line pixels from the screen's top-centre, scale s % of the frame: C.place); C.lay is the piece Hub's editor gathers. The target
 -- bar follows it until the target bar is moved itself (Hub uf23).
-WC.compass = { V = "cp44" }
+WC.compass = { V = "cp46" }
 do
     local C = WC.compass
     local PI = math.pi
@@ -417,6 +417,17 @@ do
         if psHold and psLoc then
             psW = C.world(PS.m, PS.x, PS.y)
             if psW then t.quest, C.qsrc, C.qid = psW, "polestar", num(PS.q) end  -- (an accept / go-to step: no quest, C.qid nil)
+        end
+        -- cp45 / cpin1 (Map.lua WC.cpin; the user, 2026-11-30: "Yes, add it"): DS Forever's custom pin, while the app says it is the
+        -- focus, is the compass's objective - its arrow and distance - over Polestar's goal and the focused quest (the player's own pick
+        -- of the moment; t.stq keeps the game's super-tracked spot for the engine reads). No quest: C.qid nil, as a Polestar go-to step
+        local CP = WC.cpin
+        if type(CP) == "table" and type(CP.get) == "function" then
+            local okP, pm, ppx, ppy = pcall(CP.get)
+            if okP and num(pm) and num(ppx) and num(ppy) then
+                local pw = C.world(pm, ppx, ppy)
+                if pw then t.quest, C.qsrc, C.qid = pw, "dspin", nil end
+            end
         end
         -- cp38 (the user, 2026-11-11: "Okay now I actually do have a polestar objective that is not in my bag and not telling me where to
         -- go"; the device's missing goal was not reproduced off-device): what the Polestar goal stood on, for the diag's psd -
@@ -1791,12 +1802,31 @@ do
         C.pa = o
         return o
     end
+    -- cp46 THE WAY BACK TO THE BODY (r1557; the user, 2026-12-02: "I want the path back to my body to show with the polestar pathing
+    -- except with red arrows instead of blue"): while the player is a ghost the app's GO is the corpse (MapView polestarGoal: Map.lua's
+    -- ghost, UnitIsGhost),
+    -- so the route read back is the corpse run's - the path marker's chevrons, the side arrow and the distance turn RED (C.PA.RED, the
+    -- app's CorpsePath.ARROW_RED); the gold dots stay. Back to the light blue once alive. Read only (UnitIsGhost, as Map.lua reads
+    -- it); nothing of the game's written.
+    C.PA.RED = { 1, 60 / 255, 45 / 255 }
+    function C.paRgb(red) return red and C.PA.RED or C.PA.RGB end
+    function C.paTint(o, red)
+        red = red and true or false
+        if o.red == red then return end
+        o.red = red
+        local R = C.paRgb(red)
+        for i = 1, #o.ln do o.ln[i]:SetColorTexture(R[1], R[2], R[3], 1) end
+        o.d:SetTextColor(R[1], R[2], R[3], 1)
+        o.a:SetVertexColor(R[1], R[2], R[3])
+    end
     function C.paVis(o, on)                                          -- (no new locals: show / hide come later)
         if on then if not o:IsShown() then o:Show() end elseif o:IsShown() then o:Hide() end
     end
     function C.paDraw(m, w)
         local f, u, S, PA = C.frame, C.u, C.SPEC, C.PA
         local o = C.paBuild()
+        local okG, ghost = pcall(UnitIsGhost, "player")
+        C.paTint(o, okG and ghost == true)                                 -- cp46: red on the way back to the body
         local cx, cy = m.x, -S.line
         local now = (type(GetTime) == "function" and GetTime()) or 0
         -- the drift's clock steps at most every TICK (a clock that went back: re-started)

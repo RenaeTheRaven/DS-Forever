@@ -222,6 +222,10 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     /** f-cast-name: the running cast's name (hudS.cs.nm, any player cast); kept through its finish. b-cast-bar-size (the user: "A
      *  except remove the icon from the bottom"): no spell icon anywhere, the name only */
     private var castName: String? = null
+    /** fix/cast-glow: the running cast's spell (hudS.cs.id, ActionBar nbar37; 0 = not said) and icon (hudS.cs.i; 0 = none): the
+     *  normal buttons' casting outline ([castOn]) */
+    private var castSpellId = 0
+    private var castIcon = 0
     /** the finish being played is a CHANNEL's (hudS.ce.h): the channel's full bar, glow and sparkles */
     private var finishChannel = false
     private var castEndSeen = Double.NaN
@@ -764,9 +768,20 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     /** tcd1: the fight-cooldown fraction for the slot drawn at layer [li], position [src] with override [fb]: the bare layer's fight
      *  faces (facecd), else a trigger layer's own slot or In-combat spell (trigcd); nothing for a command / Party mode / toolbar picture */
     private fun slotFightCd(li: Int, src: Int, fb: Btn?, now: Long): Float = when {
+        fb != null && isRadialCmd(fb) -> radialCmdCd(fb.id, li, src, now)
         fb != null && fb.k == "spell" && !isTrigFight(fb) -> fightCdLeft(src, now)
         li in 1 until STATE_LAYERS && (fb == null || isTrigFight(fb)) -> trigCdLeft(li * 8 + src, now)
         else -> -1f
+    }
+
+    /** q9: a command button wearing a spell radial's shown spell ([commandSpells]) */
+    private fun isRadialCmd(b: Btn) = b.k == "command" && b.id > 0
+    /** q9: a spell radial's button's cooldown: its spell's as the radial counts it ([RadialModel.Cd], the add-on's `sradialcd` after a
+     *  cast from the wheel), else a trigger layer's own (trigcd: ActionBar nbar37 resolves the place to the same spell) */
+    private fun radialCmdCd(id: Int, li: Int, src: Int, now: Long): Float {
+        val len = RadialModel.Cd.len(id)
+        if (len > 0.0) return (RadialModel.Cd.left(id) / len).toFloat().coerceIn(0f, 1f)
+        return if (li in 1 until STATE_LAYERS) trigCdLeft(li * 8 + src, now) else -1f
     }
 
     private fun holdCdLeft(key: Int, now: Long): Float {
@@ -974,6 +989,22 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         return ref.stateId?.let { fightStates[it] } ?: neutralSt.also { it.reset() }
     }
     /** the game's checked ring round the slot at the canvas's centre (drawSlot's own, for the cache's face drawn over it) */
+    /** the game's checked ring (frame_*_selected, 4 units beyond the button) or its vector stand-in */
+    private fun checkedRing(c: Canvas, fr: FrameArt, cx: Float, cy: Float, sizeU: Float, half: Float, corner: Float, circle: Boolean) {
+        val sel = fr.selected
+        if (sel != null) drawCentered(c, sel, cx, cy, sizeU + 8f, sizeU + 8f)
+        else {
+            pStroke.color = RING_CHECKED; pStroke.strokeWidth = 1.5f * k
+            shape(c, cx, cy, half + 1.6f * k, corner * 1.2f, circle, pStroke)
+        }
+    }
+
+    /** fix/cast-glow: [b]'s spell is the cast running now (hudS.cs: its id, else its icon) */
+    private fun castOn(b: Btn, now: Long): Boolean {
+        if (castStartMs.isNaN() || now >= castEndMs + CAST_GRACE_MS) return false
+        return castMatch(if (b.k == "spell") b.id else 0, b.rk, b.icon, castSpellId, castIcon)
+    }
+
     private fun drawChecked(c: Canvas, circle: Boolean) {
         val fr = if (circle) ci else sq
         val sizeU = if (circle) 38f else 40f
@@ -1052,6 +1083,10 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     var commands: Map<Int, Int>? = null
         set(v) { if (field != v) { field = v; cmdBtns.fill(null); invalidate() } }
     private val cmdBtns = arrayOfNulls<Btn>(32)
+    /** q9 ([HomeFightFace.commandSpells]): a spell radial's command place -> the spell it wears (the button's [Btn.id]: its state by
+     *  spell id, its cooldown, its rank badge) */
+    var commandSpells: Map<Int, Int>? = null
+        set(v) { if (field != v) { field = v; cmdBtns.fill(null); invalidate() } }
 
     /**
      * PadMap m188 SHOW WHAT'S ON TOP (the tester, 2026-11-23: "couldn't use any macros on LT or RT with a face button"; the user's pick
@@ -1100,8 +1135,9 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             return cached?.takeIf { it.kit == "home_stone_rough" } ?: Btn().apply { p = src + 1; k = "command"; e = true; kit = "home_stone_rough"; kitCut = true; kitScale = 0.95f }
                 .also { cmdBtns[at] = it }
         }
-        if (cached != null && cached.icon == icon) { if (cached.shader == null) resolve(cached, src >= 4); return cached }
-        val b = Btn().apply { p = src + 1; k = "command"; this.icon = icon; e = true }
+        val sid = commandSpells?.get(at) ?: 0                              // q9: a spell radial's shown spell
+        if (cached != null && cached.icon == icon && cached.id == sid) { if (cached.shader == null) resolve(cached, src >= 4); return cached }
+        val b = Btn().apply { p = src + 1; k = "command"; this.icon = icon; e = true; id = sid }
         classify(b)
         resolve(b, src >= 4)
         cmdBtns[at] = b
@@ -1128,6 +1164,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     private var fightStatesAt = Long.MIN_VALUE
     private val fightCt = HashMap<Int, Int>()
     private fun fightStateOf(fb: Btn?, src: Int): St? {
+        if (fb != null && isRadialCmd(fb)) return fightStates[fb.id]             // q9: a spell radial's command: its shown spell's
         if (fb == null || fb.k != "spell") return null
         val ti = trigBtns.indexOfFirst { it === fb }
         if (ti >= 0) return trigFights?.get(ti)?.second?.takeIf { it > 0 }?.let { fightStates[it] }
@@ -1743,6 +1780,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             castChannel = str(cs.opt("k")) == "h"; castStartMs = cs0 * 1000.0; castEndMs = cs1 * 1000.0
             castNi = ji(cs.opt("n"), 0) == 1
             castName = str(cs.opt("nm"))
+            castSpellId = ji(cs.opt("id"), 0); castIcon = ji(cs.opt("i"), 0)
             // b-cast-bar-late: the game's start lands; the predicted bar (if any) hands over; press -> real start, logged once
             val pressAt = predPressAt
             if (pressAt > 0L) {
@@ -2700,7 +2738,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             val py = if (drawCollapsed) COL_POS_Y[pos] else POS_Y[pos]
             next = min(next, drawSlot(c, pos, ox + px * k, oy - py * k, pos >= 4,
                 b, st, if (li < STATE_LAYERS) li * 8 + src else -1, now, pressed, flash, null,
-                if (li in 1 until STATE_LAYERS) slotFightCd(li, src, fb, now) else -1f))      // tcd1: the trigger layers' cooldowns
+                if (li in 1 until STATE_LAYERS || (fb != null && isRadialCmd(fb))) slotFightCd(li, src, fb, now) else -1f))      // tcd1: the trigger layers' cooldowns; q9 a radial's
         }
         if (trig) drawTriggers(c, li, now, false)
         drawLegend(c, h)
@@ -2866,6 +2904,14 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         if (glowing) {
             drawMask(c, if (circle) maskCiWide else maskSqWide, cx, cy, Color.argb((pulse * 230f).toInt(), 255, 214, 60))
             next = 33L
+        }
+        // fix/cast-glow (the user: "on the not hold to cast buttons they don't glow at all when casting either and I want them to"): the
+        // button whose spell is the cast running now wears hold to cast's casting gold - the checked ring (below) - over a steady soft
+        // gold glow behind it, until the cast ends
+        val castHere = !empty && b != null && castOn(b, now)
+        if (castHere) {
+            drawMask(c, if (circle) maskCiWide else maskSqWide, cx, cy, CAST_GLOW)
+            next = min(next, (castEndMs - now).toLong().coerceIn(16L, 1000L))
         }
 
         // ---- well, or the empty slot's own art (SlotArt: D-pad arrow / face letter or shape)
@@ -3052,14 +3098,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
                     shape(c, cx, cy, half - 1.8f * k, corner, circle, pStroke)
                 }
             }
-            if (st.chk == 1) {
-                val sel = fr.selected
-                if (sel != null) drawCentered(c, sel, cx, cy, sizeU + 8f, sizeU + 8f)
-                else {
-                    pStroke.color = RING_CHECKED; pStroke.strokeWidth = 1.5f * k
-                    shape(c, cx, cy, half + 1.6f * k, corner * 1.2f, circle, pStroke)
-                }
-            }
+            if (st.chk == 1 || castHere) checkedRing(c, fr, cx, cy, sizeU, half, corner, circle)
             if (glowing) {
                 val hv = fr.hover
                 if (hv != null) drawCentered(c, hv, cx, cy, sizeU, sizeU, (pulse * 255f).toInt())
@@ -3094,7 +3133,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         if (over) UiKit.overMark(c, cx - iconHalf * 0.62f, cy + iconHalf * 0.62f, iconHalf * 0.36f)
         else if (b != null && b.ds) drawDsMark(c, cx - iconHalf * 0.62f, cy + iconHalf * 0.62f, iconHalf * 0.34f)
         // #471 the rank badge, top LEFT (the glyph is top right, a reagent count bottom right, the DS mark a macro's): a ranked spell only
-        if (b != null && !empty && b.k == "spell" && !(drawCollapsed && keyText == null)) SpellRanks.of(if (b.rk > 0) b.rk else b.id)?.let { rb ->
+        if (b != null && !empty && (b.k == "spell" || isRadialCmd(b)) && !(drawCollapsed && keyText == null)) SpellRanks.of(if (b.rk > 0) b.rk else b.id)?.let { rb ->
             rect.set(cx - iconHalf, cy - iconHalf, cx + iconHalf, cy + iconHalf)
             UiKit.spellRank(c, rect, rb)
         }
@@ -4331,7 +4370,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
      * edge, the same anti-aliased pill and metal rim - [frac] full, the game's [label] on the left and the [time] left on the right ([warn]:
      * the time light red, under 25 %), all at [alpha]. Draw only.
      */
-    fun drawMirrorBar(c: Canvas, r: RectF, frac: Float, tint: Int, label: String, time: String, alpha: Float, warn: Boolean) {
+    fun drawMirrorBar(c: Canvas, r: RectF, frac: Float, tint: Int, label: String, time: String, alpha: Float, warn: Boolean, textK: Float = 1f) {
         val w = r.width(); val bh = r.height()
         if (w <= 8f || bh <= 2f || alpha <= 0.01f) return
         val save = c.saveLayerAlpha(r.left - 4f, r.top - 4f, r.right + 4f, r.bottom + 4f, (alpha * 255f).toInt().coerceIn(0, 255))
@@ -4369,7 +4408,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             val rim = RectF(pr.left + rimW / 2f, pr.top + rimW / 2f, pr.right - rimW / 2f, pr.bottom - rimW / 2f)
             c.drawRoundRect(rim, rad - rimW / 2f, rad - rimW / 2f, pPillRim)
             val tp = mirrorPaint ?: Paint(Paint.ANTI_ALIAS_FLAG).also { mirrorPaint = it }
-            BreathBarView.mirrorWords(c, RectF(0f, 0f, w, bh), label, time, 255, warn, tp)
+            BreathBarView.mirrorWords(c, RectF(0f, 0f, w, bh), label, time, 255, warn, tp, textK)
         } finally {
             c.restoreToCount(save)
         }
@@ -4882,6 +4921,13 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     }
 
     companion object {
+        /** fix/cast-glow: a button casts the running cast - its spell (or its rank badge's override) is the cast's id, or (no id said, a
+         *  macro's / an item's button, a talent's override) its picture is the cast's icon */
+        fun castMatch(spell: Int, rk: Int, icon: Int, castId: Int, castIcon: Int): Boolean =
+            (castId > 0 && (spell == castId || rk == castId)) || (castIcon > 0 && icon == castIcon)
+        /** fix/cast-glow: the casting glow behind the button (the hold-to-cast casting gold, soft) and how long past the cast's end */
+        private val CAST_GLOW = Color.argb(150, 246, 214, 56)
+        private const val CAST_GRACE_MS = 150.0
         /** bright, unsaturated pixels -> red (by their brightness); everything else as it was */
         fun redLetter(src: Bitmap): Bitmap {
             val w = src.width; val h = src.height

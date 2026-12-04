@@ -1322,7 +1322,7 @@ object UiKit {
         } else if (p.measureText(name) <= room) {
             c.drawText(Tr.t(name), tx, r.centerY() - (p.ascent() + p.descent()) / 2f, p)
         } else {
-            val l = StaticLayout.Builder.obtain(Tr.span(name), 0, Tr.span(name).length, p, room.toInt())
+            val l = StaticLayout.Builder.obtain(Tr.span(name), 0, Tr.span(name).length, p, room.toInt().coerceAtLeast(1))
                 .setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).setLineSpacing(0f, 0.95f).build()
             c.save(); c.translate(tx, r.centerY() - l.height / 2f); l.draw(c); c.restore()
         }
@@ -2633,9 +2633,33 @@ object UiKit {
     /** the 1535 polish: a module's well over the game in single screen mode's docks - the fill see-through
      *  (SinglePlayLayout.GROUND_ALPHA), the metal edge softened (EDGE_ALPHA) */
     fun dockWell(c: Canvas, r: RectF) {
+        if (SingleVision.on) { glass(c, r); return }
         pFlat.style = Paint.Style.FILL; pFlat.shader = null; pFlat.color = Theme.panel; pFlat.alpha = SinglePlayLayout.GROUND_ALPHA
         c.drawRoundRect(r, MODULE_R, MODULE_R, pFlat)
         module(c, r, alpha = SinglePlayLayout.EDGE_ALPHA, edgeOnly = true)
+    }
+
+    /**
+     * THE VISION'S SURFACE (SingleVision, proposed; docs/SINGLE_SCREEN_VISION.md): one tint at the level [s] over the game, the one corner,
+     * the ink edge (a dark outline, a warm hairline inside it) - never the bottom screen's opaque panel or its metal ring. [edgeOnly] =
+     * the edge alone (the map: its own picture fills the well)
+     */
+    fun glass(c: Canvas, r: RectF, s: SingleVision.Surface = SingleVision.Surface.GLASS, edgeOnly: Boolean = false, k: Float = 1f) {
+        val rad = SingleVision.R * k
+        pFlat.shader = null
+        if (!edgeOnly) {
+            pFlat.style = Paint.Style.FILL
+            pFlat.color = Color.argb(s.alpha, SingleVision.TINT_R, SingleVision.TINT_G, SingleVision.TINT_B)
+            c.drawRoundRect(r, rad, rad, pFlat)
+        }
+        pFlat.style = Paint.Style.STROKE
+        val iw = SingleVision.INK_W * k
+        pFlat.strokeWidth = iw; pFlat.color = Color.argb(SingleVision.INK_ALPHA, 0, 0, 0)
+        c.drawRoundRect(RectF(r).apply { inset(iw / 2f, iw / 2f) }, rad, rad, pFlat)
+        val lw = SingleVision.LINE_W * k
+        pFlat.strokeWidth = lw; pFlat.color = Theme.gold; pFlat.alpha = SingleVision.LINE_ALPHA
+        c.drawRoundRect(RectF(r).apply { inset(iw + lw / 2f, iw + lw / 2f) }, maxOf(0f, rad - iw), maxOf(0f, rad - iw), pFlat)
+        pFlat.style = Paint.Style.FILL; pFlat.alpha = 255
     }
 
     fun module(c: Canvas, r: RectF, alpha: Int = 255, edgeOnly: Boolean = false, scale: Float = 1f) {
@@ -2788,7 +2812,12 @@ object UiKit {
                     val item: QuestItem? = null,
                     /** a quest the tracker does not hold (Home's list, the user 2026-11-17: "its confusing on that its not tracked"): the
                      *  map's grey disc in place of the number and a dim "Untracked" at the title row's end */
-                    val untracked: Boolean = false)
+                    val untracked: Boolean = false,
+                    /** the custom pin's card ([CustomPin]): its gold map pin in the disc's place */
+                    val pin: Boolean = false,
+                    /** ps8 (the user's pick, 2026-12-01: "Home keeps showing the live step with a 'looking back' mark"): a dim word at
+                     *  the title row's end (as "Untracked"), null none */
+                    val tag: String? = null)
 
     /** the card's measures at scale 1 (the Map room's list: 400 px wide); Home draws it at [CARD_HOME_SCALE] */
     const val CARD_PAD = 12f
@@ -2801,7 +2830,8 @@ object UiKit {
     const val CARD_DOCK_SCALE = SingleType.CARD_SCALE
 
     /** [questCard]'s height for [q] at [scale] (one title line + one line per objective; the empty card has two lines) */
-    fun questCardHeight(q: QuestCard?, scale: Float = 1f, collapsed: Boolean = false): Float {
+    fun questCardHeight(q: QuestCard?, scale: Float = 1f, collapsed: Boolean = false, keepLine: Boolean = false): Float {
+        if (collapsed && keepLine && keptLine(q) >= -1) return (CARD_PAD * 2f + CARD_TITLE + CARD_LINE) * scale   // ps7: title + one line
         if (collapsed) return (CARD_PAD * 2f + CARD_TITLE) * scale            // the title row only (the user: "Minimize the focused quest")
         val lines = when { q == null -> 1; q.turnIn -> 1; else -> q.objectives.size.coerceAtLeast(1) }
         return (CARD_PAD * 2f + CARD_TITLE + lines * CARD_LINE) * scale
@@ -2826,16 +2856,30 @@ object UiKit {
         pFlat.shader = null
     }
 
+    /**
+     * ps7 (the user, 2026-12-01, test 1550: "I REALLY had when we have it like sort of minimized with no objective during something
+     * thats like "Accept this quest""): the ONE line a minimized card keeps ([questCard] / [questCardHeight]'s keepLine: Home's
+     * minimized quest module) - -1 = "Ready for turn-in", else the objective's index (the first one not done, else the first; a
+     * Polestar step's card: its terse line of what to do), -2 = none (no card, or a card with no line at all: the title row only)
+     */
+    fun keptLine(q: QuestCard?): Int = when {
+        q == null -> -2
+        q.turnIn -> -1
+        q.objectives.isEmpty() -> -2
+        else -> q.objectives.indexOfFirst { !it.second }.let { if (it < 0) 0 else it }
+    }
+
     fun questCard(c: Canvas, box: RectF, q: QuestCard?, alpha: Int = 255, scale: Float = 1f, bgAlpha: Int = 255,
-                  collapsed: Boolean = false, itemButton: Boolean = false) {
+                  collapsed: Boolean = false, itemButton: Boolean = false, keepLine: Boolean = false, glassPlate: Boolean = false) {
         val s = scale
         val layer = alpha < 255
         if (layer) c.saveLayerAlpha(box, alpha.coerceIn(0, 255))
         // [bgAlpha] < 255 = the card over the map (the user, b120: "give the quest a see through background so that I can still see
         // the map"): only the plate (fill + edge) is see-through; the words, the disc and the gold bar stay whole. Over a light map
         // the words keep their footing on a soft dark band that fades out from the card's left (where the words are) to the right
-        module(c, box, alpha = bgAlpha.coerceIn(0, 255), scale = s)
-        if (bgAlpha < 255) {
+        // the vision (SingleVision, proposed): the one glass surface, no metal ring, no second band
+        if (glassPlate) glass(c, box) else module(c, box, alpha = bgAlpha.coerceIn(0, 255), scale = s)
+        if (bgAlpha < 255 && !glassPlate) {
             pFlat.style = Paint.Style.FILL
             pFlat.shader = LinearGradient(box.left, 0f, box.left + box.width() * 0.75f, 0f,
                 Color.argb(((255 - bgAlpha) * 0.55f).toInt(), 0, 0, 0), Color.argb(0, 0, 0, 0), Shader.TileMode.CLAMP)
@@ -2858,7 +2902,8 @@ object UiKit {
             pFlat.style = Paint.Style.FILL; pFlat.color = Theme.gold
             c.drawRoundRect(RectF(box.left + 5f * s, box.top + 10f * s, box.left + 10f * s, box.bottom - 10f * s), 2.5f * s, 2.5f * s, pFlat)
         }
-        if (q.untracked && !q.turnIn) questDiscMuted(c, box.left + pad + 26f * s, titleMid, CARD_DISC * s, marker = false)
+        if (q.pin) CustomPinArt.draw(c, box.left + pad + 26f * s, titleMid + CARD_DISC * s * 0.46f, CARD_DISC * s * 0.98f)
+        else if (q.untracked && !q.turnIn) questDiscMuted(c, box.left + pad + 26f * s, titleMid, CARD_DISC * s, marker = false)
         else questDisc(c, box.left + pad + 26f * s, titleMid, CARD_DISC * s, if (q.turnIn) Quest.TURN_IN else Quest.PROGRESS, q.focused,
             if (q.turnIn) null else q.number)
         val pt = bodyPaint(27f * s, q.colour)
@@ -2867,15 +2912,18 @@ object UiKit {
         val qi = if (itemButton) q.item else null
         var iw = if (qi != null) CARD_ITEM * s + 12f * s else 0f
         if (qi != null) questItemButton(c, questItemBox(box, s), qi)
-        if (q.untracked) {
+        val tagWord = if (q.untracked) "Untracked" else q.tag
+        if (tagWord != null) {
             val tg = bodyPaint(20f * s, Theme.dim)
-            val word = Tr.t("Untracked")
+            val word = Tr.t(tagWord)
             val tw = tg.measureText(word)
             c.drawText(word, box.right - pad - iw - tw, titleMid - (tg.ascent() + tg.descent()) / 2f, tg)
             iw += tw + 12f * s
         }
-        c.drawText(Tr.t(TextUtils.ellipsize(title, pt, box.right - pad - tx - iw, TextUtils.TruncateAt.END).toString()), tx,
-            titleMid - (pt.ascent() + pt.descent()) / 2f, pt)
+        // ps8: beside a mark the title is cut by its measured width (fitEnd), so it never runs under the mark
+        val shownTitle = if (tagWord != null) fitEnd(Tr.t(title), pt, box.right - pad - tx - iw)
+            else Tr.t(TextUtils.ellipsize(title, pt, box.right - pad - tx - iw, TextUtils.TruncateAt.END).toString())
+        c.drawText(shownTitle, tx, titleMid - (pt.ascent() + pt.descent()) / 2f, pt)
         var y = box.top + pad + CARD_TITLE * s
         // [collapsed] = the title row only (the user: "Minimize the focused quest down to see more of the minimap"): no objective, no
         // turn-in line. While the box eases between the two heights, a line fades with the room it has (never a half line peeking)
@@ -2883,12 +2931,15 @@ object UiKit {
             val room = (box.bottom - pad * 0.5f) - top
             return (255 * (room / (CARD_LINE * s)).coerceIn(0f, 1f)).toInt()
         }
-        if (collapsed) Unit
+        // ps7: minimized with [keepLine] (Home) = the title row and its ONE kept line ([keptLine]), never the title alone
+        val kept = if (collapsed && keepLine) keptLine(q) else -2
+        if (collapsed && kept == -2) Unit
         else if (q.turnIn) {
             val po = bodyPaint(23f * s, Color.rgb(120, 220, 120)).apply { setAlpha(lineAlpha(y)) }
             val cy = y + CARD_LINE * s / 2f
             c.drawText(Tr.t("Ready for turn-in"), tx, cy - (po.ascent() + po.descent()) / 2f, po)
         } else for ((li, lp) in q.objectives.withIndex()) {
+            if (collapsed && li != kept) continue
             val (line, done) = lp
             val la = lineAlpha(y)
             if (la <= 0) break
@@ -3585,7 +3636,7 @@ object UiKit {
         val room = r.right - (if (mark != null) 66f else 16f) - (r.left + 100f)
         while (p.measureText(label) > room && p.textSize > 28f) p.textSize -= 1f
         if (p.measureText(label) > room && r.height() >= 92f) {
-            val l = StaticLayout.Builder.obtain(Tr.span(label), 0, Tr.span(label).length, TextPaint(p), room.toInt()).setMaxLines(2)
+            val l = StaticLayout.Builder.obtain(Tr.span(label), 0, Tr.span(label).length, TextPaint(p), room.toInt().coerceAtLeast(1)).setMaxLines(2)
                 .setEllipsize(TextUtils.TruncateAt.END).setLineSpacing(0f, 0.92f).build()
             c.save(); c.translate(r.left + 100f, cy - l.height / 2f); l.draw(c); c.restore()
             return
@@ -6145,15 +6196,17 @@ object UiKit {
      * Home's pad-layer notes while Home's page is not drawn): the kit's dark plate with its bronze edge and the words in the body font,
      * white with the kit's shadow, Tr'd here, laid by [singleHintFit] ([r] is [SINGLE_HINT_W] x [singleHintH] at the screen's scale)
      */
-    fun singleHint(c: Canvas, r: RectF, text: String) {
-        val k = r.width() / SINGLE_HINT_W
+    fun singleHint(c: Canvas, r: RectF, text: String, k: Float = r.width() / SINGLE_HINT_W, textK: Float = 1f) {
         val rad = SingleType.R * k                                   // the tidy pass: every plate's corner (was 14)
-        pFlat.style = Paint.Style.FILL; pFlat.color = Color.argb(232, 13, 12, 14)
-        c.drawRoundRect(r, rad, rad, pFlat)
-        pFlat.style = Paint.Style.STROKE; pFlat.strokeWidth = 3f * k; pFlat.color = Theme.bronze
-        c.drawRoundRect(RectF(r).apply { inset(2f * k, 2f * k) }, rad, rad, pFlat)
-        pFlat.style = Paint.Style.FILL
-        val (lines, size) = singleHintFit(text, k)
+        if (SingleVision.on) glass(c, r, SingleVision.Surface.SHEET, k = k)      // the vision (proposed): the sheet level, the ink edge
+        else {
+            pFlat.style = Paint.Style.FILL; pFlat.color = Color.argb(232, 13, 12, 14)
+            c.drawRoundRect(r, rad, rad, pFlat)
+            pFlat.style = Paint.Style.STROKE; pFlat.strokeWidth = 3f * k; pFlat.color = Theme.bronze
+            c.drawRoundRect(RectF(r).apply { inset(2f * k, 2f * k) }, rad, rad, pFlat)
+            pFlat.style = Paint.Style.FILL
+        }
+        val (lines, size) = singleHintFit(text, k, textK, r.width() - 40f * k)
         val tp = bodyPaint(size, Color.WHITE).apply { textAlign = Paint.Align.CENTER }
         val lh = size * SINGLE_HINT_LEAD
         val y0 = r.centerY() - (lines.size - 1) * lh / 2f - (tp.ascent() + tp.descent()) / 2f
@@ -6174,26 +6227,39 @@ object UiKit {
      * Tr'd, at the scale [k] (the screen's height / 1080), in the plate's 600 px - ONE line at 30 px down to 22, else TWO lines (the
      * word break whose longer half is shortest) at 28 px down to the 14 px floor. The lines and the text size (px)
      */
-    fun singleHintFit(text: String, k: Float): Pair<List<String>, Float> {
+    fun singleHintFit(text: String, k: Float, textK: Float = 1f, maxW: Float = (SINGLE_HINT_W - 40f) * k): Pair<List<String>, Float> {
         val words = Tr.t(text)
-        val maxW = (SINGLE_HINT_W - 40f) * k
+        // the layout editor (SingleLayout's hint text): every size of the fit x [textK]; the plate's own width ([maxW]) from its box
+        val tk = k * textK
+        // THE VISION (SingleVision: the type scale, no auto-fit): one size - the layout's step - on one line, else two at the gap nearest
+        // the middle, each cut with an ellipsis when it is still too long
+        if (SingleVision.on) {
+            val tp = bodyPaint(SingleType.BODY * tk, Color.WHITE)
+            val fit = { l: String -> CastFx.fit(l, maxW) { tp.measureText(it) } }
+            if (tp.measureText(words) <= maxW) return listOf(words) to tp.textSize
+            val gaps = words.indices.filter { words[it] == ' ' }
+            if (gaps.isEmpty()) return listOf(fit(words)) to tp.textSize
+            val at = gaps.minByOrNull { i -> maxOf(tp.measureText(words, 0, i), tp.measureText(words, i + 1, words.length)) }!!
+            return listOf(fit(words.substring(0, at)), fit(words.substring(at + 1))) to tp.textSize
+        }
         // the tidy pass (SingleType): one line at the body size (was 30) down to the small one, two lines from the small size down
-        val tp = bodyPaint(SingleType.BODY * k, Color.WHITE)
-        while (tp.measureText(words) > maxW && tp.textSize > SingleType.SMALL * k) tp.textSize -= 1f
+        val tp = bodyPaint(SingleType.BODY * tk, Color.WHITE)
+        while (tp.measureText(words) > maxW && tp.textSize > SingleType.SMALL * tk) tp.textSize -= 1f
         if (tp.measureText(words) <= maxW) return listOf(words) to tp.textSize
         val gaps = words.indices.filter { words[it] == ' ' }
-        tp.textSize = SingleType.SMALL * k
+        tp.textSize = SingleType.SMALL * tk
         if (gaps.isEmpty()) {
-            while (tp.measureText(words) > maxW && tp.textSize > 14f * k) tp.textSize -= 1f
+            while (tp.measureText(words) > maxW && tp.textSize > 14f * tk) tp.textSize -= 1f
             return listOf(words) to tp.textSize
         }
         val at = gaps.minByOrNull { i -> maxOf(tp.measureText(words, 0, i), tp.measureText(words, i + 1, words.length)) }!!
         val lines = listOf(words.substring(0, at), words.substring(at + 1))
-        while (lines.any { tp.measureText(it) > maxW } && tp.textSize > 14f * k) tp.textSize -= 1f
+        while (lines.any { tp.measureText(it) > maxW } && tp.textSize > 14f * tk) tp.textSize -= 1f
         return lines to tp.textSize
     }
-    /** the plate's height for [text] at the scale [k]: one line's or two lines' */
-    fun singleHintH(text: String, k: Float): Float = (if (singleHintFit(text, k).first.size > 1) SINGLE_HINT_H2 else SINGLE_HINT_H) * k
+    /** the plate's height for [text] at the scale [k]: one line's or two lines' (x [textK] when the layout's text is larger) */
+    fun singleHintH(text: String, k: Float, textK: Float = 1f, maxW: Float = (SINGLE_HINT_W - 40f) * k): Float =
+        (if (singleHintFit(text, k, textK, maxW).first.size > 1) SINGLE_HINT_H2 else SINGLE_HINT_H) * k * maxOf(1f, textK)
 
     /** a pencil across [r] (Edit Home's badge pencil: the body, the ferrule, the sharpened tip and its lead), in [colour] with the dark
      *  outline of the kit's marks (the power mark's) */
@@ -6238,7 +6304,7 @@ object UiKit {
      * Close (A); [pressed] = [POWER_CANCEL] / [POWER_CLOSE] held, -1 none. [closing] non-null = the close is under way: that line and
      * the game's spinner instead of the buttons.
      */
-    fun pausePowerPrompt(c: Canvas, screen: RectF, context: String, closing: String? = null, pressed: Int = -1) {
+    fun pausePowerPrompt(c: Canvas, screen: RectF, context: String, closing: String? = null, pressed: Int = -1, closeNow: Boolean = false) {
         val k = minOf(screen.width() / 1240f, screen.height() / 1080f)
         pFlat.style = Paint.Style.FILL; pFlat.color = Color.argb(150, 0, 0, 0)
         c.drawRect(screen, pFlat)
@@ -6249,6 +6315,12 @@ object UiKit {
         val tw = box.width() - 120f * k
         c.drawText(fitEnd(Tr.t(if (closing != null) "Closing DS Forever" else "Close DS Forever?"), title, tw), box.centerX(), box.top + 96f * k, title)
         c.drawText(fitEnd(Tr.t(closing ?: context), line, tw), box.centerX(), box.top + 146f * k, line)
+        // issue 644: while the game saves first, the spinner on the left and Close now (A) where Close stood: the wait skipped
+        if (closing != null && closeNow) {
+            waitSpinner(c, cancel.centerX(), cancel.centerY(), 70f * k)
+            button(c, close, ExitNow.CLOSE_NOW, okGlyph(), if (pressed == POWER_CLOSE) Button.DOWN else Button.UP)
+            return
+        }
         if (closing != null) { waitSpinner(c, box.centerX(), cancel.centerY(), 70f * k); return }
         button(c, cancel, "Cancel", backGlyph(), if (pressed == POWER_CANCEL) Button.DOWN else Button.UP)
         button(c, close, "Close", okGlyph(), if (pressed == POWER_CLOSE) Button.DOWN else Button.UP)
@@ -6666,7 +6738,7 @@ object UiKit {
         val pl = bodyPaint(25f, Theme.gold)
         c.drawText(Tr.t(label), left + 8f, y - (pl.ascent() + pl.descent()) / 2f, pl)
         val pv = TextPaint(bodyPaint(25f, Color.WHITE))
-        val sl = StaticLayout.Builder.obtain(Tr.span(value), 0, Tr.span(value).length, pv, (right - left - 140f).toInt()).setLineSpacing(2f, 1f).build()
+        val sl = StaticLayout.Builder.obtain(Tr.span(value), 0, Tr.span(value).length, pv, (right - left - 140f).toInt().coerceAtLeast(1)).setLineSpacing(2f, 1f).build()
         c.save(); c.translate(left + 140f, y - 16f); sl.draw(c); c.restore()
         return y + 12f + maxOf(32f, sl.height.toFloat())
     }
@@ -7173,7 +7245,7 @@ object UiKit {
         listLine(c, RectF(r.left, r.top, r.right, r.bottom - 4f), chosen)
         val left = if (picture != null) r.left + 96f else r.left + 28f
         if (picture != null) c.drawBitmap(picture, null, RectF(r.left + 20f, r.top + 18f, r.left + 84f, r.top + 82f), pBmp)
-        val room = (r.right - 18f - left).toInt()
+        val room = (r.right - 18f - left).toInt().coerceAtLeast(1)
         val pt = TextPaint(bodyPaint(25f, colour))
         while (pt.measureText(title) > room && pt.textSize > 21f) pt.textSize -= 1f
         val sl = StaticLayout.Builder.obtain(Tr.span(title), 0, Tr.span(title).length, pt, room).setMaxLines(2)
@@ -7509,7 +7581,9 @@ object UiKit {
     fun tooltip(c: Canvas, x: Float, y: Float, w: Float, name: String, nameColour: Int, lines: List<TipLine>,
                 header: String? = null, alpha: Int = 255, scale: Float = 1f): RectF {
         val pad = 22f * scale
-        val tw = (w - 2f * pad).toInt()
+        // never a layout below 1 px wide (the 1549 crash: "Layout: -159 < 0" from a negative [w]); a box narrower than its padding
+        // draws its text cut, never throws
+        val tw = (w - 2f * pad).toInt().coerceAtLeast(1)
         val ph = bodyPaint(21f * scale, Color.rgb(128, 128, 128))
         val pn = TextPaint(bodyPaint(30f * scale, nameColour))
         val pl = TextPaint(bodyPaint(24f * scale))

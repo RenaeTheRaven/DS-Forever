@@ -22,8 +22,8 @@ text = open(cap.SRC, encoding="utf-8").read()
 pins = {a["id"]: a for a in cap.parse_pins(text)}
 check(set(pins) >= {"spoken", "polestar", "questtrail", "manners"}, "the registry's add-ons are read: %s" % sorted(pins))
 pole = pins["polestar"]
-check(pole["repo"] == "fitzforge/polestar" and pole["version"] == "0.4.3.1", "Polestar's repo and version")
-check(len(pole["pkgs"]) == 1 and pole["pkgs"][0]["tag"] == "v0.4.3.1" and pole["pkgs"][0]["bytes"] == 95176554
+check(pole["repo"] == "fitzforge/polestar" and pole["version"] == "0.4.4.2", "Polestar's repo and version")
+check(len(pole["pkgs"]) == 1 and pole["pkgs"][0]["tag"] == "v0.4.4.2" and pole["pkgs"][0]["bytes"] == 96185201
       and pole["pkgs"][0]["follow"] == ("v", "Polestar-"), "Polestar's pin and track: %s" % pole["pkgs"])
 sp = pins["spoken"]
 check([p["key"] for p in sp["pkgs"]] == ["core", "quests", "places", "readables", "bosses"], "Spoken's core and packs, each its key: %s"
@@ -36,6 +36,20 @@ check(fls["repo"] == "svengabr/ForeverLootSparkles" and fls["pkgs"][0].get("tag"
       and fls["pkgs"][0].get("suffix") == "-forever.zip", "Forever Loot Sparkles from its GitHub, its zips' own suffix: %s" % fls["pkgs"])
 check(all(p.get("suffix") == ".zip" for a in pins.values() for p in a["pkgs"] if a["id"] != "foreverlootsparkles" and p["follow"]),
       "every other track ends .zip")
+# Forever Smart Graphics (the owner, 2026-12-01; its plain v1.1.0 since 2026-12-02): its own GitHub releases, plain .zip names
+fsg = pins.get("foreversmartgraphics") or {"repo": None, "pkgs": [{}]}
+FSG_SHA = "c92a8a374c94d78d7aec61e018351fe27a5bfc626b2bb37bbd55984c1a8d7d7e"
+FSG_B3_SHA = "da3061c9e96e426b2348270a89e9c3805df9f665d8ffb71a688a10836eb68b1d"
+check(fsg["repo"] == "racha/forever-smart-graphics" and fsg["version"] == "1.1.0" and fsg["pkgs"][0].get("tag") == "v1.1.0"
+      and fsg["pkgs"][0].get("asset") == "ForeverSmartGraphics-v1.1.0.zip" and fsg["pkgs"][0].get("bytes") == 220654
+      and fsg["pkgs"][0].get("sha256") == FSG_SHA and fsg["pkgs"][0].get("follow") == ("v", "ForeverSmartGraphics-v")
+      and fsg["pkgs"][0].get("suffix") == ".zip", "Forever Smart Graphics' pin and track: %s" % fsg["pkgs"])
+# a prerelease orders below its plain version; numbers padded (1.0 = 1.0.0)
+check(cap.vkey("1.1.0") > cap.vkey("1.1.0-beta.3") > cap.vkey("1.0.9") and cap.vkey("1.1.0-beta.4") > cap.vkey("1.1.0-beta.3")
+      and cap.vkey("1.1.0-rc1") > cap.vkey("1.1.0-beta.9") and cap.vkey("1.0") == cap.vkey("1.0.0") and cap.vkey("0.4.10") > cap.vkey("0.4.9"),
+      "version order with prereleases")
+check(cap.version_of("v1.1.0-beta.3") == "1.1.0-beta.3" and cap.version_of("spoken/v3.13.2") == "3.13.2"
+      and cap.version_of("quests-audio/v2.5.0") == "2.5.0", "the version in a tag")
 qt = pins["questtrail"]["pkgs"][0]
 check(qt["url"] and qt["follow"] is None, "QuestTrail: a CurseForge pin, no track")
 
@@ -54,7 +68,7 @@ RELS = {
         rel("client-v9.0", "Polestar-9.0.zip"),
         rel("v0.4.10", "Polestar-0.4.10.zip", size=96000000, sha="c" * 64),
         rel("v0.4.4", "Polestar-0.4.4.zip"),
-        rel("v0.4.3.1", "Polestar-0.4.3.1.zip", size=pin["bytes"], sha=pin["sha256"]),
+        rel("v0.4.4.2", "Polestar-0.4.4.2.zip", size=pin["bytes"], sha=pin["sha256"]),
     ],
     "/repos/fitzforge/polestar/license?ref=v0.4.10": {"license": {"spdx_id": "NOASSERTION"}, "path": "LICENSE"},
     # Spoken: nothing newer; its core's pinned asset edited on GitHub (another digest)
@@ -70,6 +84,15 @@ RELS = {
             sha="84feef6c7096fce387880bad14c3ba8ede5b8882e4d90de076bd2287629d06af", by="svengabr"),
     ],
     "/repos/svengabr/ForeverLootSparkles/license?ref=v2.2.0": {"license": {"spdx_id": "GPL-3.0"}, "path": "LICENSE"},
+    # Forever Smart Graphics: its plain pin, a newer beta on its track (never said for a plain pin), the old beta pin, an older plain
+    # release, another add-on's zip
+    "/repos/racha/forever-smart-graphics/releases?per_page=100": [
+        rel("v1.2.0-beta.1", "ForeverSmartGraphics-v1.2.0-beta.1.zip", size=221000, sha="f" * 64, pre=True, by="racha"),
+        rel("v1.1.0", "ForeverSmartGraphics-v1.1.0.zip", size=220654, sha=FSG_SHA, by="racha"),
+        rel("v1.1.0-beta.3", "ForeverSmartGraphics-v1.1.0-beta.3.zip", size=216166, sha=FSG_B3_SHA, pre=True, by="racha"),
+        rel("v1.1.0-beta.2", "OtherAddon-v1.1.0-beta.2.zip", pre=True, by="racha"),
+        rel("v1.0.0", "ForeverSmartGraphics-v1.0.0.zip", by="racha"),
+    ],
 }
 calls = []
 
@@ -103,9 +126,50 @@ check(f.get("pin_check") == "ok" and f.get("state", "").startswith("NEWER: 2.2.0
 check(f.get("lines", [None])[0] == 'Pkg("v2.2.0", "ForeverLootSparkles-v2.2.0-forever.zip", 28_000L, "%s",' % ("e" * 64),
       "its pin lines: %s" % f.get("lines"))
 check(f.get("license", "").startswith("GPL-3.0"), "its licence at the newest tag: %s" % f.get("license"))
-check(sum(1 for c in calls if c.endswith("releases?per_page=100")) == 4, "one releases call per repo: %s" % calls)
+g = by.get(("foreversmartgraphics", "core"), {})
+check(g.get("pin_check") == "ok" and g.get("state") == "up to date" and "lines" not in g,
+      "Forever Smart Graphics: its plain pin ok and up to date; the older plain 1.0.0 is not newer, a later beta never said: %s / %s"
+      % (g.get("pin_check"), g.get("state")))
+check(sum(1 for c in calls if c.endswith("releases?per_page=100")) == 5, "one releases call per repo: %s" % calls)
 check(all(c.startswith("/repos/") for c in calls), "only GitHub's read API paths")
 out = cap.report(rows)
-check("2 package(s) with a newer release" in out and "Polestar  pin v0.4.3.1" in out, "the report's lines")
+check("2 package(s) with a newer release" in out and "Polestar  pin v0.4.4.2" in out, "the report's lines")
+# a newer plain 1.2.0 out: said as NEWER with its pin lines
+RELS["/repos/racha/forever-smart-graphics/releases?per_page=100"] = [
+    rel("v1.2.0", "ForeverSmartGraphics-v1.2.0.zip", size=222000, sha="a" * 64, by="racha"),
+    rel("v1.1.0", "ForeverSmartGraphics-v1.1.0.zip", size=220654, sha=FSG_SHA, by="racha")]
+g2 = {(r["id"], r["key"]): r for r in cap.check(text, fake)}[("foreversmartgraphics", "core")]
+check(g2["state"] == "NEWER: 1.2.0" and g2["lines"][1] == 'version = "1.2.0"', "a plain 1.2.0 is newer than the 1.1.0 pin: %s" % g2)
+# A PRERELEASE PIN still works as it did for v1.1.0-beta.3 (the registry text with the old beta pin put back): a newer beta on its
+# track is NEWER PRERELEASE while no plain release is newer; the plain 1.1.0 out is NEWER; the beta pin alone is nothing to bump
+BETA_TEXT = text.replace('version = "1.1.0",', 'version = "1.1.0-beta.3",').replace(
+    'Pkg("v1.1.0", "ForeverSmartGraphics-v1.1.0.zip", 220_654L, "%s",' % FSG_SHA,
+    'Pkg("v1.1.0-beta.3", "ForeverSmartGraphics-v1.1.0-beta.3.zip", 216_166L, "%s",' % FSG_B3_SHA)
+check(BETA_TEXT != text and BETA_TEXT.count('Pkg("v1.1.0-beta.3"') == 1, "the beta pin text put back for the prerelease checks")
+RELS["/repos/racha/forever-smart-graphics/releases?per_page=100"] = [
+    rel("v1.1.0-beta.4", "ForeverSmartGraphics-v1.1.0-beta.4.zip", size=217000, sha="f" * 64, pre=True, by="racha"),
+    rel("v1.1.0-beta.3", "ForeverSmartGraphics-v1.1.0-beta.3.zip", size=216166, sha=FSG_B3_SHA, pre=True, by="racha"),
+    rel("v1.1.0-beta.2", "OtherAddon-v1.1.0-beta.2.zip", pre=True, by="racha"),
+    rel("v1.0.0", "ForeverSmartGraphics-v1.0.0.zip", by="racha")]
+gb = {(r["id"], r["key"]): r for r in cap.check(BETA_TEXT, fake)}[("foreversmartgraphics", "core")]
+check(gb.get("pin_check") == "ok" and gb.get("state", "").startswith("NEWER PRERELEASE: 1.1.0-beta.4")
+      and gb.get("lines", [None])[0] == 'Pkg("v1.1.0-beta.4", "ForeverSmartGraphics-v1.1.0-beta.4.zip", 217_000L, "%s",' % ("f" * 64),
+      "a beta pin: beta.4 on its track is said, the older plain 1.0.0 is not: %s" % gb)
+RELS["/repos/racha/forever-smart-graphics/releases?per_page=100"] = [
+    rel("v1.1.0", "ForeverSmartGraphics-v1.1.0.zip", size=218000, sha="a" * 64, by="racha"),
+    rel("v1.1.0-beta.3", "ForeverSmartGraphics-v1.1.0-beta.3.zip", size=216166, sha=FSG_B3_SHA, pre=True, by="racha")]
+gb2 = {(r["id"], r["key"]): r for r in cap.check(BETA_TEXT, fake)}[("foreversmartgraphics", "core")]
+check(gb2["state"] == "NEWER: 1.1.0" and gb2["lines"][1] == 'version = "1.1.0"', "the plain 1.1.0 is newer than a 1.1.0-beta.3 pin: %s" % gb2)
+# only the pin itself: up to date
+RELS["/repos/racha/forever-smart-graphics/releases?per_page=100"] = [
+    rel("v1.1.0", "ForeverSmartGraphics-v1.1.0.zip", size=220654, sha=FSG_SHA, by="racha")]
+g3 = {(r["id"], r["key"]): r for r in cap.check(text, fake)}[("foreversmartgraphics", "core")]
+check(g3["state"] == "up to date" and "lines" not in g3 and g3.get("pin_check") == "ok", "the pin alone: nothing to bump: %s" % g3)
+# HELD (the user, 2026-11-30: Spoken's newer versions bring new AI voices): a newer Spoken is said as HELD, never as lines to bump
+check(bool(sp.get("held")), "Spoken is held: %s" % sp.get("held"))
+RELS["/repos/rusty-key/spoken-wow/releases?per_page=100"] = [rel("spoken/v3.14.0", "Spoken-3.14.0.zip", by="rusty-key")] + [
+    rel(p["tag"], p["asset"], size=p["bytes"], sha=p["sha256"], by="rusty-key") for p in sp["pkgs"]]
+h = {(r["id"], r["key"]): r for r in cap.check(text, fake)}[("spoken", "core")]
+check(h["state"].startswith("HELD") and "3.14.0" in h["state"] and "lines" not in h, "a newer Spoken is HELD, no pin lines: %s" % h)
 print("\n%d failure(s)" % len(FAILS))
 sys.exit(1 if FAILS else 0)

@@ -15,7 +15,7 @@ import java.io.File
  * Agent, our sign-in bridge and explorer.exe starting the game stay refused). On DS Forever's GAME request it runs one step of a
  * COLD-ONLY pass (dsf_pageout.h po_g_run): the probe sends a few sample pages of each resident 1 MiB chunk of its private anonymous
  * memory out; seconds later the commit pages out only the chunks none of whose samples came back (untouched: cold). At most
- * [REQ_KIB] a request and [PASS_KIB] a pass, samples included; never GPU / dmabuf / kgsl, file, shared, executable or locked memory,
+ * [REQ_KIB] a request and [CHARSELECT_PASS_KIB] (character select) / [WORLD_PASS_KIB] (world) a pass, samples included; never GPU / dmabuf / kgsl, file, shared, executable or locked memory,
  * never the stack in use. The code there only reads /proc/self/maps, cmdline and comm, asks mincore(2) and calls madvise(MADV_PAGEOUT)
  * on its own memory: it never reads or writes the game's memory contents and hooks no game function (the ToS note, also in
  * SOURCE_PROVENANCE.md and the C headers).
@@ -29,8 +29,14 @@ import java.io.File
  *  - IN THE WORLD ONLY WHEN MEMORY IS CRITICALLY LOW: free memory under half the helpers' trigger (359 MB on the 8 GB Thors), or
  *    Android's running-critical / low-memory warning in the last 10 s with free memory under the trigger itself; never during a loading
  *    screen or while the world is closed (a logout); at most once per [WORLD_EVERY_MS], doubling up to [WORLD_MAX_EVERY_MS] while the
- *    paged memory comes straight back or there is nothing cold to page.
- *  Never without [SWAP_ROOM_KB] of free swap. Each step is checked again before it is sent: a loading screen (or the world, for the
+ *    paged memory comes straight back or there is nothing cold to page. fix/duo-city-memory (the Duo's Stormwind kills at ~400 MB
+ *    free): on the 8 GB class also EARLIER - under 1.5 x the trigger, a fall of over 500 MB in 30 s, or psi full >= 10 ([criticalWhy]).
+ *    fix/duo-kgsl-trigger (the Duo's Ironforge kill, 12-03; test builds only): EARLIER STILL from the graphics memory and the
+ *    kernel's stall time, sampled every 2 s in the world ([sampleFor]) - kgsl up 150 MB within 20 s, or a 'some' stall of 100 ms a
+ *    second over the last 4 s, while under 3 x the trigger ([criticalWhy], [GpuRise], [Stall]).
+ *  WHY NOT (fix/duo-city-memory): a "pageout (game, charselect): waiting, ..." line each time the reason changes, a "not run in this
+ *  game run; the last wait: ..." line at the world, and "pageout (game, world-critical): due (...) but not started: ..." lines.
+ *  Never without room in the swap: a pass is sized to the free swap less [SWAP_HEADROOM_KB] ([passCapKib]; 1554). Each step is checked again before it is sent: a loading screen (or the world, for the
  *  character select pass) ends the pass at once, and so does the game's memory climbing during a character select pass ([climbing]:
  *  Enter World pressed, the world loading before the add-ons can say so).
  *  WHICH THREAD: every request goes to one idle (asleep, least CPU) thread of the game, never to the process: the kernel hands a
@@ -41,19 +47,37 @@ import java.io.File
  */
 object GamePageOut {
     /**
-     * TEST BUILD 1529: OFF ON EVERY THOR (the user's pick 2026-11-24, "8 GB memory fixes (Recommended)" = "... stop paging the game's own
-     * memory until we've measured it"; the 1529 performance comparison: a pass at character select pages up to [PASS_KIB] of the game's
-     * memory into zram, and what the world then touches comes back as page-in stalls - not measured yet). Compress idle memory keeps the
-     * Wine helpers and DS Forever's own memory; the game client's mode switch ([ENV_MODE]) is "0" at the launch, so the preload installs
-     * nothing in the game, and [tick] is never asked. Everything below stays for the measurement build, which turns this on.
+     * TEST BUILD 1554 (the Retroid Pocket Duo's Stormwind kills, 7.2 GB; the user's pick 2026-12-02 "Game compression on"): ON AGAIN
+     * for devices under [ON_BELOW_MB] of RAM (the 8 GB class: Thor Base / Lite, the Duo), and only while Settings > Performance > Memory
+     * > Compress idle memory is on (on by default there). The 12 / 16 GB devices stay off, whatever the setting (1529's ruling: "stop
+     * paging the game's own memory until we've measured it" holds for them). Off: the game client's mode switch ([ENV_MODE]) is "0" at
+     * the launch, the preload installs nothing in the game, and [tick] is never asked.
      */
-    const val ON_BY_DEFAULT = false
-    /** the game's cold-only passes in this build ([ON_BY_DEFAULT]; the tests' seam) */
-    @Volatile var on: Boolean = ON_BY_DEFAULT
+    const val ON_BELOW_MB = 9_216L
+    /** the game's cold-only passes on a device of [totalMb] with Compress idle memory [compressOn] (pure) */
+    fun onFor(totalMb: Long, compressOn: Boolean): Boolean = compressOn && totalMb in 1 until ON_BELOW_MB
+    /** the tests' seam: null = [onFor] this device and its setting */
+    @Volatile var forceOn: Boolean? = null
+    /** the game's cold-only passes now ([onFor]) */
+    val on: Boolean get() = forceOn ?: runCatching { onFor(DeviceTier.totalMb, Settings.pageOut) }.getOrDefault(false)
     /** a commit request's cap (the preload holds the same: PO_G_REQ_MAX) */
     const val REQ_KIB = 32 * 1024
-    /** a pass's cap, its samples included (PO_G_PASS_MAX) */
-    const val PASS_KIB = 256 * 1024
+    /** 1554: the character select pass's cap, its samples included (PO_G_PASS_MAX; DroidDeck compresses ~1.5 GB there) */
+    const val CHARSELECT_PASS_KIB = 1024 * 1024
+    /**
+     * the world pass's cap. 1561 (the Duo's third kill, on DD-Turnip: lmkd took it at ~570 MB free, gpu 1432 -> 1759 MB, swap 5 GB
+     * free, no game pass on 1560): 512 MiB, twice 1554's 256 (PO_G_PASS_WORLD stays the preload's default for a 'P' with no cap; a cap
+     * above it gets the full probe table, dsf_pageout.h po_g_run), so one pass sends more of the cold memory out in time
+     */
+    const val WORLD_PASS_KIB = 512 * 1024
+    /** the most any pass pages (PO_G_PASS_MAX) */
+    const val PASS_KIB = CHARSELECT_PASS_KIB
+    /**
+     * 1554 (the Duo's exit records: swap 5.5 - 5.7 GB of 6 GB used the whole session): a pass is sized to the free swap less this, so
+     * the zram never fills; under [MIN_PASS_KIB] after that, no pass (a "skipped, swap nearly full" line)
+     */
+    const val SWAP_HEADROOM_KB = 512L * 1024
+    const val MIN_PASS_KIB = REQ_KIB
     const val ENV_MODE = "DSF_PAGEOUT_GAME_MODE"
     /**
      * THE WORLD ENTRY'S BURST: the 11-22 triage's reports put it at 3 - 4 GB (12 GB Thors: the game 3.8 GB + its GPU memory at world
@@ -78,11 +102,30 @@ object GamePageOut {
     const val CHECK_AFTER_MS = 15_000L
     const val WORLD_EVERY_MS = 10_000L
     const val WORLD_MAX_EVERY_MS = 160_000L
-    /** the free swap a pass needs: the helpers' room plus a whole pass */
-    const val SWAP_ROOM_KB = PageOut.SWAP_ROOM_KB + PASS_KIB
-    /** a pass's requests at most: the probe's (PO_G_PROBE_MAX / PO_G_PROBE_REQ = 4, one spare) and the commits (8 of 32 MiB, two spare) */
-    const val MAX_PROBES = 5
-    const val MAX_COMMITS = 10
+    /** a world pass's requests at most: the probe's (PO_G_PROBE_WORLD / PO_G_PROBE_REQ = 4, one spare) and the commits (8 of 32 MiB,
+     *  two spare) */
+    const val MAX_PROBES = 11
+    const val MAX_COMMITS = 18
+    /** 1554: a character select pass's: the probe's (PO_G_PROBE_MAX / PO_G_PROBE_REQ = 10, one spare), the commits (32 of 32 MiB, two spare) */
+    const val MAX_PROBES_CHARSELECT = 11
+    const val MAX_COMMITS_CHARSELECT = 34
+    /** fix/duo-city-memory: the character select "waiting" lines a game run at most, and the world's "due but not started" gap */
+    const val WAIT_LINES = 16
+    const val WORLD_WAIT_NOTE_MS = 30_000L
+
+    /** the pass's cap for [phase] with [swapFreeKb] of free swap: the phase's cap, less when the swap is nearly full (it keeps
+     *  [SWAP_HEADROOM_KB] free); null = no pass (under [MIN_PASS_KIB] of room, or the swap unknown) (pure) */
+    fun passCapKib(phase: Phase, swapFreeKb: Long): Int? {
+        if (swapFreeKb < 0) return null
+        val room = swapFreeKb - SWAP_HEADROOM_KB
+        if (room < MIN_PASS_KIB) return null
+        return minOf(phase.passKib.toLong(), room).toInt()
+    }
+
+    /** "pageout (game, charselect): skipped, swap nearly full (430 MB free; a pass needs 544 MB)" (pure) */
+    fun skipLine(phase: Phase, why: String, swapFreeKb: Long): String =
+        "pageout (game, ${phase.words}): skipped, swap nearly full (${if (swapFreeKb < 0) "?" else MemWatch.mb(swapFreeKb).toString()} MB free; " +
+            "a pass needs ${MemWatch.mb(SWAP_HEADROOM_KB + MIN_PASS_KIB)} MB); $why"
 
     // ---------------------------------------------------------------- which process (pure; the same rules as dsf_pageout.h)
 
@@ -117,30 +160,235 @@ object GamePageOut {
     fun charselectWhy(availKb: Long, swapFreeKb: Long, totalMb: Long, gameUp: Boolean, startedAtMs: Long, nowMs: Long, inWorld: Boolean,
                       signedIn: Boolean, rssKb: Long, steady: Boolean, done: Boolean): String? {
         if (done || !gameUp || startedAtMs <= 0L || inWorld) return null
-        if (totalMb <= 0 || availKb < 0 || swapFreeKb < SWAP_ROOM_KB) return null
-        if (rssKb < CHARSELECT_MIN_MB * 1024 || rssKb >= AddonSilence.IN_WORLD_MB * 1024) return null
-        if (!steady) return null
-        if (!signedIn && nowMs - startedAtMs < CHARSELECT_FALLBACK_MS) return null
-        val below = charselectBelowMb(totalMb)
-        if (availKb >= below * 1024) return null
-        return "free ${MemWatch.mb(availKb)} MB < $below"
+        if (totalMb <= 0 || availKb < 0) return null                   // the swap: [passCapKib] sizes (or skips) the pass
+        if (charselectWait(availKb, totalMb, startedAtMs, nowMs, signedIn, rssKb, steady) != null) return null
+        return "free ${MemWatch.mb(availKb)} MB < ${charselectBelowMb(totalMb)}"
     }
+
+    /** why a pass is not started now: [key] the kind (a mem.log line when it changes), [words] that line's words */
+    data class Wait(val key: String, val words: String)
+
+    /**
+     * WHY THE CHARACTER SELECT PASS WAITS (pure; fix/duo-city-memory: test 1560's two Duo sessions had the game mode on at the launch
+     * and no "pageout (game ...)" line at all, and nothing said why). Its own conditions in [charselectWhy]'s order; null = none of
+     * them holds it back (the pass is due as far as the memory goes)
+     */
+    fun charselectWait(availKb: Long, totalMb: Long, startedAtMs: Long, nowMs: Long, signedIn: Boolean, rssKb: Long, steady: Boolean): Wait? {
+        fun m(kb: Long) = MemWatch.mb(kb)
+        return when {
+            rssKb < 0 -> Wait("rss", "the game client's memory unreadable")
+            rssKb < CHARSELECT_MIN_MB * 1024 -> Wait("small", "the game client's memory ${m(rssKb)} MB < $CHARSELECT_MIN_MB (not at character select yet)")
+            rssKb >= AddonSilence.IN_WORLD_MB * 1024 ->
+                Wait("big", "the game client's memory ${m(rssKb)} MB >= ${AddonSilence.IN_WORLD_MB} (the world's size)")
+            !steady -> Wait("moving", "the game client's memory ${m(rssKb)} MB not steady for ${STEADY_MS / 1000} s (within ${STEADY_KB / 1024} MB)")
+            !signedIn && nowMs - startedAtMs < CHARSELECT_FALLBACK_MS ->
+                Wait("login", "not past the login screen yet (${(nowMs - startedAtMs).coerceAtLeast(0) / 1000} s since Play; " +
+                    "the fallback at ${CHARSELECT_FALLBACK_MS / 1000} s)")
+            availKb >= charselectBelowMb(totalMb) * 1024 -> Wait("roomy", "free ${m(availKb)} MB >= ${charselectBelowMb(totalMb)} (the world fits)")
+            else -> null
+        }
+    }
+
+    /** the game client's own word on the preload (dsf_pageout_hook.c po_gpre: "DSFPO3 mode=1 installed=0 why=sigurg-ignored") in a
+     *  line's words: "the preload says installed 0 (sigurg-ignored)"; null = not that line (pure) */
+    fun gpreWords(line: String?): String? {
+        val t = line?.trim() ?: return null
+        if (!t.startsWith("DSFPO3 ")) return null
+        val kv = t.removePrefix("DSFPO3 ").split(' ').mapNotNull { p -> p.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
+        val inst = kv["installed"] ?: return null
+        return "the preload says installed $inst (${kv["why"] ?: "?"}), mode ${kv["mode"] ?: "?"}"
+    }
+
+    /** [ENV_MODE]'s value in a /proc/<pid>/environ text (NUL-separated), "unset" when absent (pure; only that one variable is read) */
+    fun envModeOf(environ: String): String =
+        environ.split('\u0000').firstOrNull { it.startsWith("$ENV_MODE=") }?.substringAfter('=') ?: "unset"
+
+    /**
+     * "the game client (pid 4242) has no SIGURG handler: preload mapped yes, DSF_PAGEOUT_GAME_MODE=1, the preload says installed 0
+     * (sigurg-ignored), mode 1" (pure)
+     */
+    fun noHandlerWords(pid: Int, mapped: Boolean?, envMode: String?, gpre: String?): String =
+        "the game client (pid $pid) has no SIGURG handler: preload mapped ${when (mapped) { true -> "yes"; false -> "no"; null -> "?" }}, " +
+            "$ENV_MODE=${envMode ?: "?"}, " + (gpre ?: "no word from the preload")
+
+    /**
+     * fix/duo-city-memory (the owner, 2026-12-02: "on the duo I loaded in to stormwind and the same thing happened. 8 seconds then
+     * crash"; their graphics "already on the lowest possible everything. we need another solution"; the pick "Build game pageout").
+     * Test 1560's mem.txt on the Duo (7398 MB): free memory 957 MB at 20:54:37, 402 MB at 20:54:57 (555 MB gone in 20 s, the game at
+     * 3072 MB, swap 5 GB free) and Android's killer (lmkd, under high PSI) took the game about 1 s later at ~400 MB free: the world
+     * pass's old trigger (free under half the helpers' trigger, 369 MB there) never came. So on the 8 GB class (the only devices
+     * GamePageOut is [on] for: under [ON_BELOW_MB]) a world pass now also starts EARLIER, well above the kill point:
+     *  - [EARLY_NUM] / [EARLY_DEN] of the helpers' trigger: free memory under 1.5 x the floor (1108 MB on the Duo, 1078 on an 8 GB Thor);
+     *  - a fast fall: free memory down more than [DROP_KB] within [DROP_MS] in the world (a city coming in: Stormwind) while under
+     *    [DROP_BELOW_X] x the floor;
+     *  - the kernel's own pressure: psi full avg10 at least [PSI_FULL] (%) with free memory under 2 x the floor.
+     * Still cold-only, at most [WORLD_PASS_KIB] a pass and sized to the swap ([passCapKib]), at most once per [WORLD_EVERY_MS] and
+     * backing off up to [WORLD_MAX_EVERY_MS] when the pages come straight back or nothing is cold, never on a loading screen.
+     */
+    const val EARLY_NUM = 3L
+    const val EARLY_DEN = 2L
+    const val DROP_KB = 500L * 1024
+    const val DROP_MS = 30_000L
+    const val DROP_BELOW_X = 3L
+    const val PSI_FULL = 10.0
+
+    /** the early mark (MB) for a device of [totalMb]: 1.5 x the helpers' trigger (pure) */
+    fun earlyBelowMb(totalMb: Long): Long = PageOut.floorMb(totalMb) * EARLY_NUM / EARLY_DEN
 
     /**
      * the world's critical pass is due now (its words), null = not: in the world ([inWorld], not [away] after a logout, no loading
      * screen [loading]), and free memory under half the helpers' trigger, or Android's warning [warnAgoMs] ago (-1 = none) with free
-     * memory under the trigger itself
+     * memory under the trigger itself. fix/duo-city-memory, the 8 GB class only (under [ON_BELOW_MB]): also under [earlyBelowMb], a
+     * fall of free memory of more than [DROP_KB] over the last [DROP_MS] ([dropKb], -1 = unknown) while under [DROP_BELOW_X] x the
+     * floor, or psi full avg10 [psiFull] (-1 = unknown) at least [PSI_FULL] under 2 x the floor. fix/duo-kgsl-trigger (the samples
+     * of a test build, else -1): the kgsl total up [gpuRiseKb] over [gpuRiseMs] ([GpuRise]) at least [GPU_RISE_KB] within
+     * [GPU_RISE_MS], or a 'some' stall [psiSomeMsPerS] ([Stall]) at least [PSI_SOME_MS_PER_S], either under [RISE_BELOW_X] x the floor
      */
     fun criticalWhy(availKb: Long, swapFreeKb: Long, totalMb: Long, warnAgoMs: Long, gameUp: Boolean, inWorld: Boolean, loading: Boolean,
-                    away: Boolean): String? {
+                    away: Boolean, dropKb: Long = -1L, psiFull: Double = -1.0, gpuRiseKb: Long = -1L, gpuRiseMs: Long = -1L,
+                    psiSomeMsPerS: Double = -1.0): String? {
         if (!gameUp || !inWorld || loading || away) return null
-        if (totalMb <= 0 || availKb < 0 || swapFreeKb < SWAP_ROOM_KB) return null
+        if (totalMb <= 0 || availKb < 0) return null                   // the swap: [passCapKib]
         val floor = PageOut.floorMb(totalMb)
+        val early = totalMb < ON_BELOW_MB
         return when {
             availKb < floor * 1024 / 2 -> "free ${MemWatch.mb(availKb)} MB < ${floor / 2}"
             warnAgoMs in 0..PageOut.WARN_MS && availKb < floor * 1024 -> "Android's warning, free ${MemWatch.mb(availKb)} MB"
+            early && availKb < earlyBelowMb(totalMb) * 1024 -> "early: free ${MemWatch.mb(availKb)} MB < ${earlyBelowMb(totalMb)}"
+            early && dropKb > DROP_KB && availKb < floor * DROP_BELOW_X * 1024 ->
+                "drop: free fell ${MemWatch.mb(dropKb)} MB in ${DROP_MS / 1000} s to ${MemWatch.mb(availKb)} MB"
+            early && psiFull >= PSI_FULL && availKb < floor * 2 * 1024 ->
+                "psi full ${"%.2f".format(java.util.Locale.US, psiFull)}, free ${MemWatch.mb(availKb)} MB"
+            early && gpuRiseKb >= GPU_RISE_KB && gpuRiseMs in 0..GPU_RISE_MS && availKb < floor * RISE_BELOW_X * 1024 ->
+                "gpu rise +${MemWatch.mb(gpuRiseKb)} MB in ${(gpuRiseMs + 500) / 1000} s, free ${MemWatch.mb(availKb)} MB"
+            early && psiSomeMsPerS >= PSI_SOME_MS_PER_S && availKb < floor * RISE_BELOW_X * 1024 ->
+                "psi some ${Math.round(psiSomeMsPerS)} ms/s, free ${MemWatch.mb(availKb)} MB"
             else -> null
         }
+    }
+
+    /**
+     * fix/duo-kgsl-trigger. THE OWNER, 2026-12-03, after the Retroid Pocket Duo's Ironforge low-memory kill: "we really need to build a
+     * fix for that. its a critical stopper" and "in game settings are probably not going to be a long term fix. you need to get
+     * creative and pioneer this". Test build 1562 fixed the game pass itself (it never ran: Android's linker64 in front of Wine); on
+     * 1562 / 1563 the Duo holds ~1.1 - 1.3 GB free in Ironforge, but its graphics memory (kgsl) climbs 1.37 -> ~2.0 GB and the game
+     * runs ~20 fps with many 50 ms+ hitches. In its logs kgsl jumps (1366 -> 2007 MB within 5 s) SHORTLY BEFORE free memory collapses,
+     * and [criticalWhy] only looked at free memory, the warning, a 30 s fall and psi full avg10 (a 10 s average, read only under 2 x
+     * the floor): the kill came faster than any of them. So in a TEST BUILD on the 8 GB class ([sampleFor]), in the world with no
+     * loading screen, MemWatch's own kgsl reader (MemWatch.gpuBytesNow, one file) and /proc/pressure/memory's stall counters
+     * (MemWatch.psiTextNow, the "total=" microseconds) are sampled every [SAMPLE_MS] into two small rings, and a world pass also starts:
+     *  - GPU RISE: the kgsl total up at least [GPU_RISE_KB] within [GPU_RISE_MS] ([GpuRise]) with free memory under [RISE_BELOW_X] x
+     *    the helpers' trigger (2217 MB on the Duo) - "gpu rise +641 MB in 5 s, free 1900 MB";
+     *  - STALL: the kernel's 'some' memory stall at least [PSI_SOME_MS_PER_S] ms a second over the last [PSI_WINDOW_MS] ([Stall]: the
+     *    counters' delta, not a 10 s average) under the same mark - "psi some 140 ms/s, free 1500 MB".
+     * Nothing else changes: still cold-only, the world pass's cap sized to the swap ([passCapKib]), the same limiter ([worldGo]: at
+     * most once per [WORLD_EVERY_MS], backing off to [WORLD_MAX_EVERY_MS]), never a second pass while one runs, never on a loading
+     * screen; a rise answered by a pass starts its window again ([GpuRise.restart]). Release builds and the 12 / 16 GB devices: no
+     * sample, so both inputs stay -1 and neither branch can fire.
+     */
+    const val SAMPLE_MS = 2_000L
+    /** MemWatch's 1 s tick jitters: a sample is due this much early, so it is every second tick, never every third */
+    const val SAMPLE_SLACK_MS = 250L
+    const val GPU_RISE_KB = 150L * 1024
+    const val GPU_RISE_MS = 20_000L
+    const val RISE_BELOW_X = 3L
+    const val PSI_SOME_MS_PER_S = 100.0
+    const val PSI_WINDOW_MS = 4_000L
+    /** the stall window's give: samples up to [PSI_WINDOW_MS] + this old are kept, and a rate needs at least [PSI_WINDOW_MS] - this */
+    const val PSI_SLACK_MS = 1_000L
+    /** the 5 s line's "stall ..." part only while the samples are this fresh */
+    const val STALL_FRESH_MS = 6_000L
+
+    /** the 2 s world sample runs on a device of [totalMb] in a [testBuild] (pure): the Retroid Pocket Duo ([duo]) of the 8 GB class
+     *  only (the int/1564 review: the 8 GB Thors logged an SELinux denial at each kgsl read - MemWatch's 60 s gap - and the pressure
+     *  file is read there only at a trim or a relief; every 2 s would bring both back) */
+    fun sampleFor(totalMb: Long, testBuild: Boolean, duo: Boolean): Boolean = testBuild && duo && totalMb in 1 until ON_BELOW_MB
+
+    /** a sample is due at [nowMs], the last at [lastMs] (0 = none) (pure) */
+    fun sampleDue(nowMs: Long, lastMs: Long): Boolean = lastMs <= 0L || nowMs < lastMs || nowMs - lastMs >= SAMPLE_MS - SAMPLE_SLACK_MS
+
+    /**
+     * THE GRAPHICS MEMORY'S RISE over the last [GPU_RISE_MS] (pure): the newest kgsl total less the lowest earlier one in the window,
+     * and the time between them; null = fewer than two samples or no rise
+     */
+    class GpuRise {
+        data class Rise(val kb: Long, val ms: Long)
+        private val at = ArrayDeque<Pair<Long, Long>>()
+        fun add(nowMs: Long, kb: Long) {
+            if (kb < 0) return
+            at.addLast(nowMs to kb)
+            while (at.size > 1 && nowMs - at.first().first > GPU_RISE_MS) at.removeFirst()
+        }
+        fun rise(): Rise? {
+            if (at.size < 2) return null
+            val last = at.last()
+            val low = at.take(at.size - 1).minByOrNull { it.second } ?: return null
+            val kb = last.second - low.second
+            return if (kb <= 0) null else Rise(kb, last.first - low.first)
+        }
+        /** a pass answered the rise: the newest sample is the window's new start */
+        fun restart() { val l = at.lastOrNull() ?: return; at.clear(); at.addLast(l) }
+        fun reset() = at.clear()
+    }
+
+    /**
+     * THE KERNEL'S MEMORY STALL TIME (pure): /proc/pressure/memory's 'some' and 'full' totals (microseconds since boot) a sample, and
+     * their rise over the last [PSI_WINDOW_MS] as ms of stall per second (us per ms = ms per s); -1 = less than a window's view yet,
+     * the counter unknown, or gone backwards (the window starts again)
+     */
+    class Stall {
+        private data class S(val t: Long, val some: Long, val full: Long)
+        private val at = ArrayDeque<S>()
+        fun add(nowMs: Long, someUs: Long, fullUs: Long) {
+            if (someUs < 0) return
+            val l = at.lastOrNull()
+            if (l != null && (someUs < l.some || (fullUs >= 0 && l.full >= 0 && fullUs < l.full))) at.clear()
+            at.addLast(S(nowMs, someUs, fullUs))
+            while (at.size > 1 && nowMs - at.first().t > PSI_WINDOW_MS + PSI_SLACK_MS) at.removeFirst()
+        }
+        private fun rate(v: (S) -> Long): Double {
+            if (at.size < 2) return -1.0
+            val a = at.first(); val b = at.last()
+            val dt = b.t - a.t
+            if (dt < PSI_WINDOW_MS - PSI_SLACK_MS) return -1.0
+            if (v(a) < 0 || v(b) < 0) return -1.0
+            return (v(b) - v(a)).toDouble() / dt
+        }
+        fun someMsPerS(): Double = rate { it.some }
+        fun fullMsPerS(): Double = rate { it.full }
+        fun reset() = at.clear()
+    }
+
+    /** the 5 s line's part: "stall some 120 full 40 ms/s" ("full ?" without a full counter); "" = no rate (pure) */
+    fun stallWords(someMsPerS: Double, fullMsPerS: Double): String {
+        if (someMsPerS < 0) return ""
+        val full = if (fullMsPerS < 0) "?" else Math.round(fullMsPerS).toString()
+        return "stall some ${Math.round(someMsPerS)} full $full ms/s"
+    }
+
+    /** a world pass starts now (pure): a reason [why] and the world limiter [limit] due at [nowMs] - every reason, the new ones too,
+     *  waits for the same minimum gap and back-off */
+    fun worldGo(why: String?, limit: PageOut.Limiter, nowMs: Long): Boolean = why != null && limit.due(nowMs)
+
+    /** the "full avg10" of a "psi some 2.10 full 0.40" note (MemWatch.psiNote), -1 = none (pure) */
+    fun psiFullOf(note: String): Double = note.substringAfter(" full ", "").trim().substringBefore(' ').toDoubleOrNull() ?: -1.0
+
+    /**
+     * FREE MEMORY'S FALL over the last [DROP_MS] (pure): the highest free memory in the window less the newest sample; -1 = less than
+     * the window's worth of samples yet (a fall is only said over a whole window's view, from its start)
+     */
+    class Drop {
+        private val at = ArrayDeque<Pair<Long, Long>>()
+        fun add(nowMs: Long, availKb: Long) {
+            if (availKb < 0) return
+            at.addLast(nowMs to availKb)
+            while (at.size > 1 && nowMs - at.first().first > DROP_MS) at.removeFirst()
+        }
+        fun fallKb(): Long {
+            if (at.size < 2) return -1L
+            return (at.maxOf { it.second } - at.last().second).coerceAtLeast(0L)
+        }
+        fun reset() = at.clear()
     }
 
     /**
@@ -211,7 +459,10 @@ object GamePageOut {
             v("pass_kb"), kv["more"] == "1", v("ms"))
     }
 
-    enum class Phase(val words: String) { CHARSELECT("charselect"), WORLD("world-critical") }
+    enum class Phase(val words: String, val passKib: Int, val maxProbes: Int, val maxCommits: Int) {
+        CHARSELECT("charselect", CHARSELECT_PASS_KIB, MAX_PROBES_CHARSELECT, MAX_COMMITS_CHARSELECT),
+        WORLD("world-critical", WORLD_PASS_KIB, MAX_PROBES, MAX_COMMITS)
+    }
 
     /** what a pass does next: send [op] with [capKib] after [delayMs], or it is over ([why]) */
     sealed class Step {
@@ -220,11 +471,12 @@ object GamePageOut {
     }
 
     /**
-     * ONE PASS (pure): 'P' starts it, 'p' while the probe says more (at most [MAX_PROBES] requests), then after [waitMs] the commits
-     * of [REQ_KIB] while the answer says more (at most [MAX_COMMITS]); the first missing or refused answer ends it. Its sums feed the
-     * mem.log line
+     * ONE PASS (pure): 'P' starts it with its cap [capKib] (the preload holds the pass to it), 'p' while the probe says more (at most
+     * the phase's maxProbes requests), then after [waitMs] the commits of [REQ_KIB] while the answer says more (at most its
+     * maxCommits); the first missing or refused answer ends it. Its sums feed the mem.log line
      */
-    class Pass(val phase: Phase, val waitMs: Long = if (phase == Phase.CHARSELECT) CHARSELECT_WAIT_MS else WORLD_WAIT_MS) {
+    class Pass(val phase: Phase, val capKib: Int = phase.passKib,
+               val waitMs: Long = if (phase == Phase.CHARSELECT) CHARSELECT_WAIT_MS else WORLD_WAIT_MS) {
         var requests = 0; private set
         var probes = 0; private set
         var commits = 0; private set
@@ -238,7 +490,7 @@ object GamePageOut {
         var maxMs = 0L; private set
         var rc = GRes.OK; private set
 
-        fun first(): Step = Step.Send('P', 0, 0)
+        fun first(): Step = Step.Send('P', capKib, 0)
 
         /** the answer [r] to the last [Step.Send] (null = none in time) -> the next step */
         fun next(r: GRes?): Step {
@@ -253,7 +505,7 @@ object GamePageOut {
                 'P', 'p' -> {
                     probes++
                     when {
-                        r.more && probes < MAX_PROBES -> Step.Send('p', 0, STEP_GAP_MS)
+                        r.more && probes < phase.maxProbes -> Step.Send('p', 0, STEP_GAP_MS)
                         probed <= 0L -> Step.Done("nothing cold to probe")
                         else -> Step.Send('c', REQ_KIB, waitMs)
                     }
@@ -261,7 +513,7 @@ object GamePageOut {
                 'c' -> {
                     commits++
                     cold += r.cold.coerceAtLeast(0); pagedKb += r.pagedKb.coerceAtLeast(0)
-                    if (r.more && commits < MAX_COMMITS) Step.Send('c', REQ_KIB, STEP_GAP_MS) else Step.Done("done")
+                    if (r.more && commits < phase.maxCommits) Step.Send('c', REQ_KIB, STEP_GAP_MS) else Step.Done("done")
                 }
                 else -> Step.Done("done")
             }
@@ -287,6 +539,7 @@ object GamePageOut {
             append("; came back ").append(m(p.backKb)).append(" MB")
             append("; swap used ").append(m(swapBeforeKb)).append(" -> ").append(m(swapAfterKb)).append(" MB")
             append("; ").append(p.requests).append(" requests, longest ").append(p.maxMs).append(" ms")
+            append("; cap ").append(p.capKib / 1024).append(" MB")
             if (threadChanged) append("; thread re-picked")
             if (end != "done") append("; ").append(end)
         }
@@ -302,6 +555,10 @@ object GamePageOut {
     @Volatile var passes = 0; private set
     @Volatile var pagedKb = 0L; private set
     @Volatile var unsupported = false; private set
+    /** passes not run for a nearly full swap ([passCapKib]) */
+    @Volatile var skipped = 0; private set
+    private var charselectSkipNoted = false
+    private var worldSkipNotedAt = 0L
     private var runKey = 0L
     private var charselectDone = false
     /** the game did not answer (or refused) in this run: never asked again in it */
@@ -313,19 +570,43 @@ object GamePageOut {
     private var pass: Pass? = null
     private var passSeq = 0L
     private var checkBackKb = 0L
+    // fix/duo-city-memory: why no pass started (mem.log lines; at most [WAIT_LINES] character select ones a game run)
+    private val drop = Drop()
+    private var waitKey = ""
+    private var waitWords = ""
+    private var waitSince = 0L
+    private var waitLines = 0
+    private var charselectSummaryNoted = false
+    private var worldWaitNotedAt = 0L
+    /** why [clientPid] found none (its last scan), and the no-handler diagnosis made once per pid */
+    private var pidWhy = "no game client process of ours yet"
+    private var diagPid = 0
+    private var diagWords = ""
+    /** why [thread] found none */
+    private var threadWhy = ""
+    // fix/duo-kgsl-trigger: the 2 s world sample (test builds, the 8 GB class; [sampleFor])
+    private val gpuRise = GpuRise()
+    private val stall = Stall()
+    private var sampleAt = 0L
+    @Volatile private var stallAt = 0L
+    @Volatile private var someNow = -1.0
+    @Volatile private var fullNow = -1.0
+    /** a test build (the tests' seam) */
+    @Volatile internal var testBuild: () -> Boolean = { runCatching { ThirdPartyAddons.testBuild() }.getOrDefault(false) }
     /** past the login screen (the one app's NativeLogin; the tests' seam) */
     @Volatile internal var signedIn: () -> Boolean = { NativeLogin.pastLogin }
 
     private fun readLines(f: File): List<String>? = runCatching { f.readLines() }.getOrNull()
 
-    /** the game client of our uid with the preload's handler: its pid, 0 = none (a /proc scan at most every 5 s) */
-    private fun clientPid(now: Long): Int {
+    /** the game client of our uid with the preload's handler: its pid, 0 = none (a /proc scan at most every 5 s; [pidWhy] says why) */
+    private fun clientPid(now: Long, dir: File): Int {
         if (pid > 0 && File("/proc/$pid/status").isFile) return pid
         pid = 0
         if (now - pidScanAt < 5_000L && pidScanAt != 0L) return 0
         pidScanAt = now
         val me = android.os.Process.myPid(); val uid = android.os.Process.myUid()
         val games = PageOut.gameNames()
+        var noHandler = 0
         for (d in File("/proc").listFiles() ?: emptyArray()) {
             val p = d.name.toIntOrNull() ?: continue
             if (p == me) continue
@@ -333,8 +614,21 @@ object GamePageOut {
             if (PageOut.uidOf(st) != uid) continue
             val a = PageOut.args(runCatching { File(d, "cmdline").readText() }.getOrDefault(""))
             val comm = runCatching { File(d, "comm").readText() }.getOrNull()
-            if (!client(a, comm, games) || !PageOut.catches(st)) continue
+            if (!client(a, comm, games)) continue
+            if (!PageOut.catches(st)) { noHandler = p; continue }
             pid = p; return p
+        }
+        // fix/duo-city-memory: the game client there without the preload's handler - say why, once per pid (its maps, the one
+        // environment variable, the preload's own gpre line)
+        pidWhy = if (noHandler <= 0) "no game client process of ours found" else {
+            if (diagPid != noHandler) {
+                diagPid = noHandler
+                val mapped = runCatching { File("/proc/$noHandler/maps").useLines { ls -> ls.any { PageOut.LIB in it } } }.getOrNull()
+                val env = runCatching { envModeOf(File("/proc/$noHandler/environ").readText()) }.getOrNull()
+                val gpre = gpreWords(runCatching { File(dir, "gpre-$noHandler").readText() }.getOrNull())
+                diagWords = noHandlerWords(noHandler, mapped, env, gpre)
+            }
+            diagWords
         }
         return 0
     }
@@ -347,7 +641,60 @@ object GamePageOut {
             val s = runCatching { parseStat(File(d, "stat").readText()) }.getOrNull() ?: return@mapNotNull null
             Th(tid, s.first, s.second, blocks(readLines(File(d, "status")) ?: emptyList()))
         }
-        return pickThread(p, ts)
+        val t = pickThread(p, ts)
+        if (t <= 0) threadWhy = "no idle thread of the game client (${ts.size} threads, ${ts.count { it.state == 'S' }} asleep, " +
+            "${ts.count { it.blocksUrg }} blocking SIGURG)"
+        return t
+    }
+
+    /** a character select wait: one mem.log line when its kind changes (at most [WAIT_LINES] a game run) */
+    private fun noteWait(w: Wait, now: Long) {
+        if (w.key != waitKey) {
+            waitKey = w.key; waitSince = now
+            if (waitLines < WAIT_LINES) { waitLines++; MemWatch.note("pageout (game, charselect): waiting, ${w.words}") }
+        }
+        waitWords = w.words
+    }
+
+    /** a world pass due but not started: one line at most every [WORLD_WAIT_NOTE_MS] */
+    private fun noteWorldWait(why: String, block: String, now: Long) {
+        if (worldWaitNotedAt != 0L && now - worldWaitNotedAt < WORLD_WAIT_NOTE_MS) return
+        worldWaitNotedAt = now
+        val l = "pageout (game, world-critical): due ($why) but not started: $block"
+        MemWatch.note(l)
+        runCatching { DiagLog.event("memory", l.take(600)) }
+    }
+
+    /** one 2 s world sample when due: the kgsl total and the stall counters into their rings; the pressure file's text read now
+     *  (null = none read this tick), so the tick's psi full needs no second read */
+    private fun sampleWorld(now: Long): String? {
+        if (!sampleDue(now, sampleAt)) return null
+        sampleAt = now
+        // the int/1564 review: a reader that fails (MemWatch stops it for good) leaves no stale ring behind - its last rate would
+        // otherwise start a pass at every gap
+        val g = MemWatch.gpuBytesNow(now)
+        if (g != null) gpuRise.add(now, g / 1024) else gpuRise.reset()
+        val t = MemWatch.psiTextNow()
+        val st = t?.let { MemWatch.psiTotals(it) }
+        if (st != null) stall.add(now, st.first, st.second) else stall.reset()
+        someNow = stall.someMsPerS(); fullNow = stall.fullMsPerS(); stallAt = if (st != null) now else 0L
+        return t
+    }
+
+    /** the Retroid Pocket Duo by name ([GameVideoMemory.isDuo]) */
+    private val duoDevice: Boolean by lazy {
+        runCatching { GameVideoMemory.isDuo("${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}") }.getOrDefault(false)
+    }
+
+    private fun sampleReset() {
+        gpuRise.reset(); stall.reset(); sampleAt = 0L; stallAt = 0L; someNow = -1.0; fullNow = -1.0
+    }
+
+    /** MemWatch's 5 s line's part ([stallWords]) while the world sample runs ([STALL_FRESH_MS]), else "" */
+    fun stallPart(nowMs: Long): String {
+        val at = stallAt
+        if (at == 0L || nowMs - at > STALL_FRESH_MS) return ""
+        return stallWords(someNow, fullNow)
     }
 
     private fun swapUsed(): Long = PageOut.swapUsedKb(readLines(File("/proc/meminfo")) ?: emptyList())
@@ -358,34 +705,90 @@ object GamePageOut {
         val started = GameLife.startedAtMs
         if (started != runKey) {                                       // a new game run
             runKey = started; charselectDone = false; silent = false; pid = 0; pidScanAt = 0L; trend.reset(); checkBackKb = 0L
+            charselectSkipNoted = false; worldSkipNotedAt = 0L
+            drop.reset(); waitKey = ""; waitWords = ""; waitSince = 0L; waitLines = 0; charselectSummaryNoted = false; worldWaitNotedAt = 0L
+            pidWhy = "no game client process of ours yet"; diagPid = 0; diagWords = ""; threadWhy = ""
+            sampleReset()
+            worldOwnersNoted = false
         }
+        // fix/duo-kgsl-trigger: the 2 s world sample, before the pass / silence checks (the line's stall numbers keep coming during a
+        // pass); only in the world with no loading screen, in a test build on the 8 GB class - anywhere else the rings start again
+        val sampling = started != 0L && GameLife.worldNow && !GameLife.loadingNow && !GameLife.awayNow &&
+            sampleFor(DeviceTier.totalMb, runCatching { testBuild() }.getOrDefault(false), duoDevice)
+        val psiText = if (sampling) runCatching { sampleWorld(SystemClock.uptimeMillis()) }.getOrNull()
+            else { if (sampleAt != 0L) sampleReset(); null }
         if (silent || pass != null || started == 0L) return
         val gameUp = runCatching { LauncherHooks.gameUp() }.getOrDefault(false)
         if (!gameUp) return
         val now = SystemClock.uptimeMillis()
         val inWorld = GameLife.worldNow
+        if (!inWorld) drop.reset()
         if (!inWorld && !charselectDone) {
-            val p = clientPid(now)
-            if (p <= 0) return
+            val p = clientPid(now, dir)
+            if (p <= 0) { noteWait(Wait("pid", pidWhy), now); return }
             val rss = rssKb(p)
             if (rss >= 0) trend.add(now, rss)
-            val why = charselectWhy(s.availKb, s.swapFreeKb, DeviceTier.totalMb, gameUp, started, System.currentTimeMillis(), inWorld,
-                runCatching { signedIn() }.getOrDefault(false), rss, trend.steady(now), charselectDone) ?: return
+            val wall = System.currentTimeMillis()
+            val signed = runCatching { signedIn() }.getOrDefault(false)
+            val steady = trend.steady(now)
+            val why = charselectWhy(s.availKb, s.swapFreeKb, DeviceTier.totalMb, gameUp, started, wall, inWorld, signed, rss, steady, charselectDone)
+            if (why == null) {                                          // fix/duo-city-memory: say why (once per kind of wait)
+                charselectWait(s.availKb, DeviceTier.totalMb, started, wall, signed, rss, steady)?.let { noteWait(it, now) }
+                return
+            }
+            val cap = passCapKib(Phase.CHARSELECT, s.swapFreeKb)
+            if (cap == null) {                                          // the zram nearly full: said once a game run
+                if (!charselectSkipNoted) { charselectSkipNoted = true; skipped++; noteSkip(Phase.CHARSELECT, why, s.swapFreeKb) }
+                return
+            }
             val tid = thread(p)
-            if (tid <= 0) return                                        // no idle thread now: the next sample tries again
+            if (tid <= 0) { noteWait(Wait("thread", threadWhy), now); return }   // no idle thread now: the next sample tries again
             charselectDone = true
-            start(Phase.CHARSELECT, why, p, tid, h, dir)
+            start(Phase.CHARSELECT, why, cap, p, tid, h, dir)
             return
         }
         if (!inWorld) return
-        val why = criticalWhy(s.availKb, s.swapFreeKb, DeviceTier.totalMb, warnAgoMs, gameUp, inWorld, GameLife.loadingNow, GameLife.awayNow)
-            ?: return
-        if (!worldLimit.due(now)) return
-        val p = clientPid(now)
-        if (p <= 0) return
+        // fix/duo-city-memory: the world came without a character select pass - the run's one line on why (the last wait)
+        if (!charselectDone && !charselectSummaryNoted) {
+            charselectSummaryNoted = true
+            val l = "pageout (game, charselect): not run in this game run; the last wait: ${waitWords.ifEmpty { "none seen" }}" +
+                (if (waitSince > 0L) " (for ${(now - waitSince) / 1000} s)" else "")
+            MemWatch.note(l)
+            runCatching { DiagLog.event("memory", l.take(600)) }
+        }
+        // fix/duo-game-owners (test builds, the 8 GB class): the game's owners once at world entry, its loading screen down
+        if (!worldOwnersNoted && !GameLife.loadingNow && runCatching { diagNow() }.getOrDefault(false)) {
+            val p = clientPid(now, dir)
+            if (p > 0) { worldOwnersNoted = true; noteGameOwners(p, "world entry") }
+        }
+        drop.add(now, s.availKb)
+        val floor = PageOut.floorMb(DeviceTier.totalMb)
+        // the kernel's pressure only near the edge (one small read; MemWatch's own, which stops after one failure)
+        val psiFull = if (s.availKb !in 0 until floor * 2 * 1024) -1.0
+            else if (psiText != null) psiFullOf(MemWatch.psiNote(psiText))          // fix/duo-kgsl-trigger: this tick's sample read it
+            else runCatching { psiFullOf(MemWatch.psiNow()) }.getOrDefault(-1.0)
+        // fix/duo-kgsl-trigger: the graphics memory's rise and the stall time (both -1 without the test build's sample)
+        val rise = if (sampling) gpuRise.rise() else null
+        val why = criticalWhy(s.availKb, s.swapFreeKb, DeviceTier.totalMb, warnAgoMs, gameUp, inWorld, GameLife.loadingNow, GameLife.awayNow,
+            drop.fallKb(), psiFull, rise?.kb ?: -1L, rise?.ms ?: -1L, if (sampling) stall.someMsPerS() else -1.0) ?: return
+        if (!worldGo(why, worldLimit, now)) return                     // every reason waits for the same gap and back-off
+        val cap = passCapKib(Phase.WORLD, s.swapFreeKb)
+        if (cap == null) {                                              // the zram nearly full: said at most once a minute
+            if (worldSkipNotedAt == 0L || now - worldSkipNotedAt >= 60_000L) { worldSkipNotedAt = now; skipped++; noteSkip(Phase.WORLD, why, s.swapFreeKb) }
+            return
+        }
+        val p = clientPid(now, dir)
+        if (p <= 0) { noteWorldWait(why, pidWhy, now); return }
         val tid = thread(p)
-        if (tid <= 0) return
-        start(Phase.WORLD, why, p, tid, h, dir)
+        if (tid <= 0) { noteWorldWait(why, threadWhy, now); return }
+        gpuRise.restart(); stall.reset()                                // fix/duo-kgsl-trigger: this rise and this stall are answered
+        start(Phase.WORLD, why, cap, p, tid, h, dir)
+    }
+
+    private fun noteSkip(phase: Phase, why: String, swapFreeKb: Long) {
+        val l = skipLine(phase, why, swapFreeKb)
+        MemWatch.note(l)
+        runCatching { DiagLog.event("memory", l.take(600)) }
     }
 
     /** the pass may go on: the character select one only before the world and while the game's memory is not climbing (the world
@@ -408,12 +811,15 @@ object GamePageOut {
 
     private class Run(val phase: Phase, val why: String, val pid: Int, var tid: Int, val dir: File, val rssBefore: Long, val swapBefore: Long) {
         var threadChanged = false
+        /** fix/duo-game-owners: MemFree at the start ([diagNow] world passes only; -1 = not read) */
+        var freeBefore = -1L
     }
 
-    private fun start(phase: Phase, why: String, p: Int, tid: Int, h: Handler, dir: File) {
-        val ps = Pass(phase)
+    private fun start(phase: Phase, why: String, capKib: Int, p: Int, tid: Int, h: Handler, dir: File) {
+        val ps = Pass(phase, capKib)
         pass = ps
         val run = Run(phase, why, p, tid, dir, rssKb(p), swapUsed())
+        if (phase == Phase.WORLD && runCatching { diagNow() }.getOrDefault(false)) run.freeBefore = memFreeNow()
         send(ps.first(), ps, run, h)
     }
 
@@ -471,8 +877,22 @@ object GamePageOut {
         if (run.phase == Phase.WORLD) worldLimit.done(now, ps.pagedKb, ps.backKb + checkBackKb)
         checkBackKb = 0L
         val l = passLine(n, run.why, ps, run.rssBefore, rssKb(run.pid), run.swapBefore, swapUsed(), end, run.threadChanged)
-        MemWatch.note(l)
-        runCatching { DiagLog.event("memory", l.take(600)) }
+        if (run.phase == Phase.WORLD && run.freeBefore >= 0) {
+            // fix/duo-game-owners (test builds, the 8 GB class): the line [NET_AFTER_MS] later with the net free memory and the
+            // game's oom_score_adj, then the game's owners after this pass
+            h.postDelayed({
+                runCatching {
+                    val adj = adjOf(runCatching { File("/proc/${run.pid}/oom_score_adj").readText() }.getOrNull())
+                    val w = l + worldDiagTail(run.freeBefore, memFreeNow(), ps.totalKb, adj)
+                    MemWatch.note(w)
+                    runCatching { DiagLog.event("memory", w.take(600)) }
+                    if (File("/proc/${run.pid}/status").isFile) noteGameOwners(run.pid, "after world pass $n")
+                }
+            }, NET_AFTER_MS)
+        } else {
+            MemWatch.note(l)
+            runCatching { DiagLog.event("memory", l.take(600)) }
+        }
         if (unsupported) MemWatch.note("pageout: this kernel has no MADV_PAGEOUT; off for this run")
         if (ps.pagedKb <= 0L || silent) return
         // what of it came back: a check that pages nothing, unless a new pass (which measures it itself) began by then
@@ -499,7 +919,147 @@ object GamePageOut {
         }, CHECK_AFTER_MS)
     }
 
-    /** the problem report's part: "; WoW (cold only): 2 passes, 400 MB paged" (pure) */
-    fun reportPart(armed: Boolean, n: Int, kb: Long, gameOn: Boolean = on): String =
-        if (!armed) "" else if (!gameOn) "; WoW: not paged (off in this build)" else "; WoW (cold only): $n passes, ${MemWatch.mb(kb)} MB paged"
+    // ---------------------------------------------------------------- fix/duo-game-owners (test builds, the 8 GB class): diagnostics only
+
+    /**
+     * WHO HOLDS THE GAME CLIENT'S MEMORY, AND WHAT A WORLD PASS REALLY RETURNS (fix/duo-game-owners, diagnostics only; nothing here
+     * changes what a pass does). The owner, 2026-12-03, after the Retroid Pocket Duo's Ironforge low-memory kill: "we really need to
+     * build a fix for that. its a critical stopper" and "in game settings are probably not going to be a long term fix. you need to get
+     * creative and pioneer this". Test build 1562 fixed the game pageout (it had never run: Android's linker64 in front of Wine); on
+     * 1562 / 1563 the Duo now holds ~1.1 - 1.3 GB free in Ironforge, but graphics (kgsl) memory still climbs 1.37 -> ~2.0 GB and the game
+     * runs ~20 fps with many 50 ms+ hitches. The next levers have to be sized first, so in a TEST BUILD (ThirdPartyAddons.testBuild())
+     * on the 8 GB CLASS only (under [ON_BELOW_MB]; release builds and the 12 / 16 GB devices exactly as before):
+     *  - at world entry and after each completed world pass, the game client's own memory map (/proc/<pid>/smaps: the same uid, the app
+     *    already reads its maps and status) summed by kind of owner, Rss + Swap per mapping ([gameOwners], [gameOwnersLine]):
+     *    "game owners (rss+swap MB): anon 1400, scudo 300, anon r-x 120, anon r-- 40, file 380, kgsl-mapped 210, other 30; 9120 maps in
+     *    180 ms (world entry)"; bounded ([GAME_OWNERS_MAX_MAPS] maps, [GAME_OWNERS_MAX_MS] ms; "stopped at ..." says so);
+     *  - on each world pass's line ([worldDiagTail]): "; net free +240 MB (MemFree 610 -> 850), paged 47 %; adj 0": MemFree before the
+     *    pass vs [NET_AFTER_MS] after it, as a share of the MB paged (how much real RAM the zram gives back), and the game client's
+     *    oom_score_adj. That line is written [NET_AFTER_MS] later than before, the rest of the pass (its limiter, its check) unchanged.
+     * The smaps read walks the game's mappings (the kernel takes its mmap lock for reading per few mappings): a handful of reads a
+     * session, test builds only.
+     */
+    const val GAME_OWNERS_MAX_MAPS = 40_000
+    const val GAME_OWNERS_MAX_MS = 600L
+    const val NET_AFTER_MS = 3_000L
+
+    /** the diagnostics above run: a test build on the 8 GB class (pure) */
+    fun diagOn(testBuild: Boolean, totalMb: Long): Boolean = testBuild && totalMb in 1 until ON_BELOW_MB
+
+    /** the kinds of a "game owners" line, in its order */
+    val GAME_KINDS = listOf("anon", "scudo", "anon r-x", "anon r--", "file", "kgsl-mapped", "other")
+
+    /**
+     * one mapping of the game -> its kind (pure): [perms] "rw-p", [rawName] the smaps header's name (empty = unnamed).
+     * "/dev/kgsl-3d0" kgsl-mapped; "[anon:scudo:...]" scudo; unnamed or any other "[anon:...]": rw -> anon, private r-x -> anon r-x,
+     * private r-- -> anon r--; a file (a path, not a device, memfd or dmabuf) file; the rest ([heap], [stack], guard pages, ashmem,
+     * memfd, dmabuf, other devices) other
+     */
+    fun gameKind(perms: String, rawName: String): String {
+        val n = rawName.trim()
+        val anonymous = n.isEmpty() || n.startsWith("[anon:")
+        val priv = perms.getOrNull(3) == 'p'
+        return when {
+            n.startsWith("/dev/kgsl") -> "kgsl-mapped"
+            n.startsWith("[anon:scudo:") || n == "[anon:scudo]" -> "scudo"
+            anonymous && perms.startsWith("rw") -> "anon"
+            anonymous && priv && perms.startsWith("r-x") -> "anon r-x"
+            anonymous && priv && perms.startsWith("r--") -> "anon r--"
+            anonymous -> "other"
+            n.startsWith("/dev/") || n.startsWith("/memfd:") || n.startsWith("/dmabuf") || n.startsWith("dmabuf") -> "other"
+            n.startsWith("/") -> "file"
+            else -> "other"
+        }
+    }
+
+    /** the game's owners: kB per [GAME_KINDS] kind, the maps read, and why the read stopped early (null = the whole map) */
+    data class GameOwners(val kb: Map<String, Long>, val maps: Int, val stopped: String?)
+
+    private val SMAPS_HEAD = Regex("^[0-9a-f]+-[0-9a-f]+ ")
+    private val WS = Regex("\\s+")
+
+    /**
+     * /proc/<pid>/smaps' lines -> Rss + Swap per kind ([gameKind]) (pure; the header the same as MemWatch.owners reads for DS Forever's
+     * own map, Pss there, Rss + Swap here: what the game holds, shared or not). Bounded: at most [maxMaps] mappings, and [timeUp] asked
+     * every 64 mappings (true = stop). null = no mapping read
+     */
+    fun gameOwners(lines: Sequence<String>, maxMaps: Int = GAME_OWNERS_MAX_MAPS, timeUp: () -> Boolean = { false }): GameOwners? {
+        val kb = LinkedHashMap<String, Long>().apply { GAME_KINDS.forEach { put(it, 0L) } }
+        var cur: String? = null
+        var maps = 0
+        var stopped: String? = null
+        for (l in lines) {
+            if (SMAPS_HEAD.containsMatchIn(l)) {
+                if (maps >= maxMaps) { stopped = "the $maxMaps maps limit"; break }
+                if (maps > 0 && maps % 64 == 0 && timeUp()) { stopped = "the time limit"; break }
+                // "start-end perms offset dev inode   name": the name is everything after the 5th field (may hold spaces)
+                val f = l.split(WS, limit = 6)
+                cur = gameKind(f.getOrNull(1).orEmpty(), f.getOrNull(5).orEmpty()); maps++
+                continue
+            }
+            val c = cur ?: continue
+            if (l.startsWith("Rss:") || l.startsWith("Swap:")) {
+                val v = l.substringAfter(':').trim().split(WS).firstOrNull()?.toLongOrNull() ?: continue
+                kb[c] = (kb[c] ?: 0L) + v
+            }
+        }
+        if (maps == 0) return null
+        return GameOwners(kb, maps, stopped)
+    }
+
+    /**
+     * "game owners (rss+swap MB): anon 1400, scudo 300, anon r-x 120, anon r-- 40, file 380, kgsl-mapped 210, other 30; 9120 maps in
+     * 180 ms (after world pass 3)" (+ "; stopped at the time limit" before the reason when the read ended early) (pure)
+     */
+    fun gameOwnersLine(o: GameOwners, ms: Long, why: String): String = buildString {
+        append("game owners (rss+swap MB): ")
+        append(GAME_KINDS.joinToString(", ") { "$it ${MemWatch.mb(o.kb[it] ?: 0L)}" })
+        append("; ").append(o.maps).append(" maps in ").append(ms).append(" ms")
+        if (o.stopped != null) append("; stopped at ").append(o.stopped)
+        if (why.isNotEmpty()) append(" (").append(why).append(')')
+    }
+
+    /** /proc/meminfo's MemFree (kB), -1 = unreadable (pure) */
+    fun memFreeKb(meminfo: List<String>): Long =
+        meminfo.firstOrNull { it.startsWith("MemFree:") }?.substringAfter(':')?.trim()?.substringBefore(' ')?.toLongOrNull() ?: -1L
+
+    /** an oom_score_adj file's text -> its value, null = unreadable (pure) */
+    fun adjOf(text: String?): Int? = text?.trim()?.toIntOrNull()
+
+    /**
+     * the world pass line's tail (pure): "; net free +240 MB (MemFree 610 -> 850), paged 47 %; adj 0" - MemFree [freeBeforeKb] before
+     * the pass and [freeAfterKb] [NET_AFTER_MS] after it, the gain as a share of [pagedKb] (what the pass sent out); "?" for what was
+     * unreadable, "-" for the share when nothing was paged
+     */
+    fun worldDiagTail(freeBeforeKb: Long, freeAfterKb: Long, pagedKb: Long, adj: Int?): String {
+        fun m(kb: Long) = if (kb < 0) "?" else MemWatch.mb(kb).toString()
+        val known = freeBeforeKb >= 0 && freeAfterKb >= 0
+        val netMb = if (known) MemWatch.mb(freeAfterKb) - MemWatch.mb(freeBeforeKb) else 0L
+        val net = if (!known) "?" else if (netMb >= 0) "+$netMb" else "$netMb"
+        val share = if (!known || pagedKb <= 0L) "-" else Math.round(netMb * 100.0 / (pagedKb / 1024.0)).toString()
+        return "; net free $net MB (MemFree ${m(freeBeforeKb)} -> ${m(freeAfterKb)}), paged $share %; adj ${adj ?: "?"}"
+    }
+
+    /** the diagnostics now ([diagOn]: this build, this device; the tests' seam) */
+    @Volatile internal var diagNow: () -> Boolean = { diagOn(runCatching { ThirdPartyAddons.testBuild() }.getOrDefault(false), DeviceTier.totalMb) }
+    private var worldOwnersNoted = false
+
+    private fun memFreeNow(): Long = memFreeKb(readLines(File("/proc/meminfo")) ?: emptyList())
+
+    /** the game client's owners line into mem.log (this watch's thread), bounded ([GAME_OWNERS_MAX_MAPS], [GAME_OWNERS_MAX_MS]) */
+    private fun noteGameOwners(p: Int, why: String): Boolean {
+        val t0 = SystemClock.uptimeMillis()
+        val o = runCatching {
+            File("/proc/$p/smaps").useLines { gameOwners(it) { SystemClock.uptimeMillis() - t0 > GAME_OWNERS_MAX_MS } }
+        }.getOrNull() ?: return false
+        val l = gameOwnersLine(o, SystemClock.uptimeMillis() - t0, why)
+        MemWatch.note(l)
+        runCatching { DiagLog.event("memory", l.take(600)) }
+        return true
+    }
+
+    /** the problem report's part: "; WoW (cold only): 2 passes, 400 MB paged" (+ ", 1 skipped (swap nearly full)") (pure) */
+    fun reportPart(armed: Boolean, n: Int, kb: Long, gameOn: Boolean = on, skips: Int = skipped): String =
+        if (!armed) "" else if (!gameOn) "; WoW: not paged (12 / 16 GB device or off)"
+        else "; WoW (cold only): $n passes, ${MemWatch.mb(kb)} MB paged" + (if (skips > 0) ", $skips skipped (swap nearly full)" else "")
 }

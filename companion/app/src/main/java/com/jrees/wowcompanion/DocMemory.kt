@@ -23,13 +23,13 @@ object DocMemory {
         "full", "bagsctl", "pos", "qdbpins", "qdbnodes", "qdbavail", "qdbareas", "mapexpl", "maphl", "mapquests", "lbmap",
         "party", "partycfg", "taxinet", "chat", "quests", "questwin", "mapwin", "radial", "sradial", "smartor", "auras", "interact",
         "dialogs", "pvp", "hub", "lay", "character", "social", "gf", "spells", "prof", "profrec", "calendar", "macros", "talents",
-        "talentsel", "padmap", "castbar",
+        "talentsel", "padmap", "castbar", "dmeter",
     )
 
     /** answers, presses, events and current-only words: never kept (a replayed one does nothing, or acts only while current) */
     val SKIP: Set<String> = setOf(
         "aggro", "aggrocov", "aggroack", "padkeytest", "itarget", "pmenu", "petauto", "partybox", "partyack", "pnav", "pnavroute",
-        "pqol", "pstep", "pguide", "pgsteps", "pglist", "pgstep", "pgroute", "pgop", "pskip", "routewp", "bye", "notice", "chatt",
+        "pqol", "pstep", "pguide", "pgsteps", "pglist", "pgstep", "pgroute", "pgop", "pskip", "pkeep", "routewp", "bye", "notice", "chatt",
         "chatq", "chatlink", "qrtip", "guestpad", "mappad", "mapack", "radialuse", "sradialuse", "sradialcd", "itemcd", "nomana",
         "radialstick", "gamewheel", "pauseack", "gamemenu", "gmack", "radialpinack", "guestack", "questack", "auraack", "cappad",
         "barcmd", "interactack", "dialogack", "dialogpad", "padrx", "atkgo", "poi", "qg", "hello", "socialack", "socialpad",
@@ -37,7 +37,10 @@ object DocMemory {
         "talentsctl", "talentsack", "castcd", "castbarack", "facecd", "trigcd", "facewatch", "facecast", "holdmap", "holdcast", "holdcd",
         "faceswap", "smartyack", "padack", "svkeep", "dsfreset", "padclean", "padtabctl",
         "mirror",                                                     // hub81: current only (the add-on resyncs a running timer every 5 s)
+        "fsg",                                                        // hub90: current only (Smart Graphics' state; the heartbeat resends it)
+        "acost",                                                      // hub93: current only (the add-on cost readout: every 10 s)
         "castev",                                                     // ActionBar cb18: a cast event (the host flashes it only while current)
+        "gwin",                                                       // Radial r31: the pause wheel's game windows (current only; resent on change)
     )
 
     fun keeps(type: String): Boolean = type in KEEP

@@ -126,6 +126,9 @@ class MapView(context: Context) : View(context) {
                 touchQuest(bubbleQ[best], null)
                 return true
             }
+            // the custom pin (CustomPin; a tap already focuses a bubble and a drag pans): a long press on an empty spot sets it, on
+            // the pin clears it
+            override fun onLongPress(e: MotionEvent) { pinLong(e.x, e.y) }
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 // double tap: hand control back to the auto-framer, or if it already has it,
                 // toggle out to the whole zone for a look around.
@@ -1922,7 +1925,8 @@ class MapView(context: Context) : View(context) {
                             // pm3: a long press on the light blue row is its Y (the Next / Previous step choice), as in the Map room
                             if (item is MapList.Item.Polestar && e.eventTime - e.downTime >= LONG_PRESS_MS && stepChoice.can()) {
                                 cursor.touched(MapList.POLESTAR, listKeys()); openSteps(); invalidate()
-                            } else touchItem(item)
+                            } else if (item is MapList.Item.Pin && e.eventTime - e.downTime >= LONG_PRESS_MS) pinClear()   // its X
+                            else touchItem(item)
                         }
                     touchOwner = OWN_NONE
                 }
@@ -2610,6 +2614,7 @@ class MapView(context: Context) : View(context) {
         deriveCorpse(m)
         deriveQuestAreas(m)
         refreshDefault(m)
+        m?.let { pinTick(it) }
         fireFocus()
         noteIndoor(m)
         val where = m?.let { it.optString("zone", "") + "\u0000" + it.optString("subzone", "") }
@@ -2661,6 +2666,7 @@ class MapView(context: Context) : View(context) {
         recomputeSeed()
         refreshDefault(m)                           // the nearest tracked quest may have changed
         guardTick(m)                                // gp1: the guard's flag reached
+        pinTick(m)                                  // the custom pin reached (CustomPin)
         fireFocus()
         postInvalidate()
     }
@@ -2781,7 +2787,7 @@ class MapView(context: Context) : View(context) {
     // arrow and the game's pin (routePin) follow its next checkpoint; the leg is dropped the moment the player is alive again
     private val corpseRun = CorpseRoute.Run()
     private fun corpseLeg(): List<DoubleArray>? {
-        if (Settings.questTracking != "safepath" || !corpseOnMap()) { corpseRun.leg = null; return null }
+        if (!CorpsePath.safeWanted(Settings.questTracking, corpseOnMap())) { corpseRun.leg = null; return null }
         val m = map ?: return null
         if (m.optDouble("x", Double.NaN).isNaN() || m.optDouble("y", Double.NaN).isNaN()) { corpseRun.leg = null; return null }
         val route = CursorRoute.Route(CursorRoute.Kind.GOAL, corpseX, corpseY, "your corpse")
@@ -2806,6 +2812,16 @@ class MapView(context: Context) : View(context) {
         return leg
     }
     private var corpseSrc: CorpseRoute.Src? = null
+    /** r1557 (CorpsePath): Polestar's live route when it is the corpse's (Polestar tracking, its walk ending at the corpse), else null */
+    private fun polestarCorpseLegs(): List<PolestarNav.Leg>? {
+        if (Settings.questTracking != "polestar" || !corpseOnMap()) return null
+        val r = rect?.takeIf { it.valid } ?: return null
+        val legs = polestar.liveRoute(android.os.SystemClock.elapsedRealtime()) ?: return null
+        return legs.takeIf { CorpsePath.endsAtCorpse(it, r.continent, { wx, wy -> doubleArrayOf(r.nx(wy), r.ny(wx)) }, corpseX, corpseY,
+            r.width, r.height) }
+    }
+    /** the corpse path's source at the last draw (null: none shown); for the checks */
+    var lastCorpseSrc: CorpsePath.Src? = null; private set
     private fun dropCorpseLeg() {
         val q = CorpseRoute.KEY
         shipLegs.remove(q); shipAt.remove(q); shipNone.remove(q); shipSaid.remove(q); shipLive.remove(q); shipAnswered.remove(q)
@@ -2885,7 +2901,11 @@ class MapView(context: Context) : View(context) {
     var compactCover = 0f
         set(v) { if (abs(field - v) > 0.5f) { field = v; invalidate() } }
 
-    /** the small map's top rule: the host's name bar or its card, whichever reaches lower */
+    /** the small map's top rule: the host's name bar or its card, whichever reaches lower. It rules the MARKS (the rim arrow, a pinned
+     *  flag, the goal's disc, the group's chevrons), never the route's LINES: r1556 (the user, 2026-12-02: "the quest path should appear
+     *  under the minimapp stuff like the quest and map name instead of just hitting a dead end on the frame") - every route on the small
+     *  map (Polestar's, SafePath's stretches, QuestTrail's, the custom pin's, the corpse run's) is clipped to the map's own frame only and
+     *  runs on under the host's zone band and quest card (they draw over it; the card's see-through plate lets it show) */
     private fun compactTop(): Float = max(compactRimTop, compactCover)
 
     /** how far below the view's middle the player sits on the small map: half of what the card covers beyond the name bar */
@@ -2961,6 +2981,7 @@ class MapView(context: Context) : View(context) {
     private fun deriveFocusTarget(m: JSONObject?) {
         deriveQuestTarget(m)
         guardTarget(m)
+        pinTarget()
     }
 
     // ---- THE GUARD'S FLAG (gp1; the user, 2026-11-13: "when asking a guard for directions, it does not put the arrow and flag to what I
@@ -2998,20 +3019,166 @@ class MapView(context: Context) : View(context) {
         if (hypot((focusTX - px) * r.width, (focusTY - py) * r.height) <= GuardFlag.ARRIVE_YD) deriveFocusTarget(m)
     }
 
+    // ---- THE CUSTOM PIN ([CustomPin]; the user, 2026-11-30: "On both maps I want to be able to press A in an empty space to set and focus
+    // a custom pin. I want it to add it to my tracker list kind of like the polestar objective and be able to clear it if needed. It
+    // should also auto clear itself when I get close to it"). The app's own pin, in world yards (this map's rect turns them into its
+    // 0..1): A on an empty spot of the controls page (the cursor) or a long press on an empty spot of the open map sets it there and
+    // focuses it; A / a long press on the pin clears it. Its row in the list (A Focus / Unfocus, X or a long press Clear pin); while it
+    // is the focus, Home's card is its card and the rim arrow and the marching dots lead to it. Reached (GuardFlag's 10 yd): it goes.
+    // Nothing goes to the game.
+    private var pinSeen = -1                 // CustomPin.version this view last took in
+    /** the rim arrow points at the custom pin (focusTX / focusTY are its spot) */
+    private var pinArrow = false
+    private var pinPx = Float.NaN            // the pin's point on the screen this frame (NaN: not drawn)
+    private var pinPy = Float.NaN
+    private var pinWayDrawn = false
+    private var pinYdShown = Int.MIN_VALUE
+    /** the full map's projection this frame: left, top, field w, h, view centre x, y, half x, y (the long press's spot) */
+    private val proj = FloatArray(8)
+    private val CPIN_PX = 58f
+    private val CPIN_SMALL_PX = 42f
+    /** the pin's distance changed by a yard (Home's card redraws) */
+    var onPinMoved: (() -> Unit)? = null
+
+    /** the custom pin is the focus */
+    private fun pinHolds(): Boolean = CustomPin.focused
+
+    /** the pin on this map's 0..1 (outside it in another zone of the continent), or null (none, no rect, another continent) */
+    private fun pinSpot(): DoubleArray? {
+        val p = CustomPin.pin ?: return null
+        val r = rect?.takeIf { it.valid } ?: return null
+        if (r.continent != p.cont) return null
+        return doubleArrayOf(r.nx(p.wy), r.ny(p.wx))
+    }
+
+    /** this map can turn a spot into world yards */
+    private fun pinCan(): Boolean = map != null && rect?.valid == true
+
+    /** the pin's point or its head within a finger of ([x], [y]) on the screen */
+    private fun pinUnder(x: Float, y: Float): Boolean {
+        if (pinPx.isNaN()) return false
+        val h = if (compact) CPIN_SMALL_PX else CPIN_PX
+        val reach = BUBBLE_HIT * 0.5f
+        return hypot(pinPx - x, pinPy - y) <= reach || hypot(pinPx - x, pinPy - h * 0.68f - y) <= reach
+    }
+
+    /** a travel point (a flight master, a boat) within a finger of ([x], [y]): A and a long press leave it alone */
+    private fun travelUnder(x: Float, y: Float): Boolean = travelHits.any { (_, xy) -> hypot(xy[0] - x, xy[1] - y) <= BUBBLE_HIT }
+
+    /** A / a long press at ([x], [y]) on the screen, ([u], [v]) on this map; [thing] = something else is there. True = it acted */
+    private fun pinPress(x: Float, y: Float, u: Float, v: Float, thing: Boolean): Boolean =
+        when (CustomPin.press(thing, pinUnder(x, y), pinCan())) {
+            CustomPin.Press.SET -> pinAt(u, v)
+            CustomPin.Press.CLEAR -> { pinClear(); true }
+            CustomPin.Press.PASS -> { if (!thing && !pinCan()) note(CustomPin.CANT_LINE); false }
+        }
+
+    /** the pin at ([u], [v]) of this map, focused (a new one replaces the old) */
+    private fun pinAt(u: Float, v: Float): Boolean {
+        val m = map ?: return false
+        val r = rect?.takeIf { it.valid } ?: return false
+        val inZone = u in 0f..1f && v in 0f..1f
+        CustomPin.set(CustomPin.Pin(r.continent, r.top - v * r.height, r.left - u * r.width, m.optInt("mapID", 0), u.toDouble(), v.toDouble(),
+            if (inZone) m.optString("zone", "") else "", System.currentTimeMillis()))
+        android.util.Log.i("WCMAP", "custom pin: set at %.4f,%.4f of map %d".format(u, v, m.optInt("mapID", 0)))
+        note(CustomPin.SET_LINE)
+        pinChanged()
+        return true
+    }
+
+    private fun pinClear() {
+        if (CustomPin.pin == null) return
+        CustomPin.clear()
+        android.util.Log.i("WCMAP", "custom pin: cleared")
+        pinChanged()
+    }
+
+    /** A / a touch on the pin's row: it takes the focus, or lets it go */
+    private fun pinToggle() {
+        if (CustomPin.pin == null) return
+        CustomPin.focus(!CustomPin.focused)
+        pinChanged()
+    }
+
+    /** an explicit focus pick elsewhere (a quest, the light blue row): the pin lets the focus go (the pin stays) */
+    fun pinRelease() { if (CustomPin.focused) { CustomPin.focus(false); pinChanged() } }
+
+    /** A / a touch on the light blue row: while the pin holds the focus the row takes it, else the row's own toggle */
+    private fun psPick() { if (pinHolds()) { pinRelease(); psSetPicked(true) } else psToggle() }
+
+    /** a long press on the open map: an empty spot sets the pin, the pin clears it (a quest's disc or a flight point: nothing) */
+    fun pinLong(x: Float, y: Float) {
+        if (compact || morphOn || filterOpen || panelId != 0 || pmenu.open || stepChoice.open || proj[2] <= 0f || proj[3] <= 0f) return
+        var disc = false
+        for (i in 0 until bubbleN) if (hypot(bubbleXY[2 * i] - x, bubbleXY[2 * i + 1] - y) <= BUBBLE_HIT) { disc = true; break }
+        val u = proj[4] - proj[6] + (x - proj[0]) / proj[2] * 2f * proj[6]
+        val v = proj[5] - proj[7] + (y - proj[1]) / proj[3] * 2f * proj[7]
+        if (pinPress(x, y, u, v, thing = disc || travelUnder(x, y))) performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        invalidate()
+    }
+
+    /** the pin was set, cleared or (un)focused, here or in the Map room: the list, the arrow's target and Home's card follow */
+    private fun pinChanged() {
+        pinSeen = CustomPin.version
+        rebuildItems()
+        if (cursor.shown && cursor.sel == MapList.PIN && CustomPin.pin == null) cursor.keepValid(listKeys())
+        deriveFocusTarget(map)
+        pinYdShown = Int.MIN_VALUE
+        onShownFocusChanged?.let { cb -> post { cb() } }
+        postInvalidate()
+    }
+
+    /** the rim arrow's target while the pin is the focus (after the quest's and the guard's flag's: the player's own pick wins) */
+    private fun pinTarget() {
+        pinArrow = false
+        if (!pinHolds()) return
+        val p = pinSpot() ?: return
+        focusTX = p[0]; focusTY = p[1]; flyStep = false; guardArrow = false; pinArrow = true
+    }
+
+    /** a map / position document: the player's place for the pin's distance, and its arrival ("Pin reached", then it goes) */
+    private fun pinTick(m: JSONObject) {
+        val r = rect?.takeIf { it.valid }
+        val reached = CustomPin.onPlayer(r?.continent, m.optDouble("wx", Double.NaN), m.optDouble("wy", Double.NaN))
+        if (CustomPin.version != pinSeen) pinChanged()
+        if (reached) { android.util.Log.i("WCMAP", "custom pin: reached"); note(CustomPin.REACHED_LINE, small = true); return }
+        if (CustomPin.pin == null) return
+        val yd = CustomPin.distance()?.roundToInt() ?: -1
+        if (yd != pinYdShown) { pinYdShown = yd; onPinMoved?.invoke(); postInvalidate() }
+    }
+
+    /** the pin's card: "Custom pin" in gold, its zone, its distance ("Other zone" on another continent); its gold pin in the disc's place */
+    private fun pinCard(): UiKit.QuestCard? {
+        val p = CustomPin.pin ?: return null
+        val lines = ArrayList<Pair<String, Boolean>>(2)
+        if (p.zone.isNotEmpty()) lines.add(p.zone to false)
+        lines.add(CustomPin.distanceLine(CustomPin.distance()) to false)
+        return UiKit.QuestCard(CustomPin.WORD, 0, CustomPin.GOLD, lines, focused = pinHolds(), pin = true)
+    }
+
+    /** the tests: the pin's point drawn this frame (NaN: none), the way drawn, the rim arrow on the pin, the card */
+    fun pinDrawn(): FloatArray = floatArrayOf(pinPx, pinPy)
+    fun pinWayShown(): Boolean = pinWayDrawn
+    fun pinArrowOn(): Boolean = pinArrow
+    fun pinCardNow(): UiKit.QuestCard? = pinCard()
+    /** the tests: A's pin word on the controls page now ("Set pin" / "Clear pin"), null = none */
+    fun pinHint(): String? = if (!controls || cursorX.isNaN()) null else CustomPin.pressWord(travelUnder(cursorX, cursorY), pinUnder(cursorX, cursorY), pinCan())
+
     private fun deriveQuestTarget(m: JSONObject?) {
         focusTX = Double.NaN; focusTY = Double.NaN; flyStep = false
         if (m == null) return
         val st = m.optInt("superTracked", 0)
         if (m.has("superTracked")) {
             val was = focusQid
-            focusQid = MapCursor.focusFromMap(true, st, focusQid)          // 0 = none (Map.lua mp1 sends it)
+            rawFocus = MapCursor.focusFromMap(true, st, rawFocus)          // 0 = none (Map.lua mp1 sends it)
+            focusQid = focusNow()
             if (askedQid != 0 && askedQid == focusQid) askedQid = 0
-            if (was != st) cards.clear()                 // the focused card's gold moves with the focus
-            if (was != st && !orderingDoc) orderTracked(trackedIds())
+            if (was != focusQid) cards.clear()           // the focused card's gold moves with the focus
+            if (was != focusQid && !orderingDoc) orderTracked(trackedIds())
         }
         // QuestTrail's step (b-qtrail-focus; it always wins, a step not in the log has no arrow here), else the game's focus, else the default
         // (ps3: the Polestar row's quest while it holds; an accept / go-to step has none here, Polestar draws its own arrow)
-        val tq = if (psHolds()) psFocus() else if (qtHolds()) qtFocus() else if (st > 0) st else if (focusQid == 0) defaultQid else 0
+        val tq = if (psHolds()) psFocus() else if (qtHolds()) qtFocus() else if (st > 0 && focusQid == st) st else if (focusQid == 0) defaultQid else 0
         focusTq = if (tq > 0 && shownQuest(tq)) tq else 0
         if (tq <= 0 || !shownQuest(tq)) return            // an untracked focus has no arrow (not on the map at all)
         val qs = m.optJSONArray("quests")
@@ -3890,6 +4057,14 @@ class MapView(context: Context) : View(context) {
     // one focus path (Home's checks, QuestPad's cells, TapBridge); this view never taps the pad itself.
     private val trackedNo = HashMap<Int, Int>()          // questID -> its number in the left list
     private var focusQid = 0                             // the game's focused quest (map.superTracked, else the doc's flag)
+    // fix/untrack-unfocus (the user, 2026-11-30: "When untracking a quest it shiuld not remain focused."): [rawFocus] is the game's word
+    // as it came; [focusQid] drops it while its quest just left the tracker ([UntrackFocus]; the add-on clears the game's too, Quests.lua
+    // q72), so Home's card, the list's gold, the route and the arrows let go at the X press, not a document later
+    private var rawFocus = 0
+    private val untrackFocus = UntrackFocus()
+    private fun focusNow(): Int = untrackFocus.focus(rawFocus, trackedNo.keys)
+    /** the player picked quest [id] as the focus outside this list (More > Focus): shown even while the game's focus did not move */
+    fun focusPicked(id: Int) { untrackFocus.picked(id); focusQid = focusNow() }
     // THE DEFAULT FOCUS (the user, 2026-10-06: "I want the focused quest to default to the closest tracked quest if there is
     // "No focused quest""): with no game focus, the nearest TRACKED quest on this map is SHOWN as the focus -- Home's card
     // (focusedCard), the list's top spot, the gold look, the area's fill and the rim arrow. Since 2026-10-19 the game is made to follow
@@ -3980,8 +4155,9 @@ class MapView(context: Context) : View(context) {
      *  tracker - the setting, the light blue row picked, and a Polestar step seen within the last minute (through a step's none-gaps:
      *  no flapping word; no guide at all: no word, no taps) - said to the add-on (PolestarNav.tick's ps), so its compass leads to
      *  Polestar's waypoint whether or not a quest is focused or in the log */
-    fun polestarHolds(): Boolean = Settings.questTracking == "polestar" && psPicked && psStepAt != 0L &&
-        System.currentTimeMillis() - psStepAt < 60_000L
+    // r1557 (CorpsePath.holds): held back while the corpse path shows, so the add-on reads only our GO's route (the corpse's)
+    fun polestarHolds(): Boolean = CorpsePath.holds(Settings.questTracking == "polestar" && psPicked && psStepAt != 0L &&
+        System.currentTimeMillis() - psStepAt < 60_000L, corpseOnMap())
     private fun psFocus(): Int { val q = psStep?.quest ?: 0; return if (psHolds() && q > 0 && questById.containsKey(q)) q else 0 }
     /** {"type":"pstep"}: Polestar's live objective, or none */
     fun onPolestarStep(d: JSONObject) {
@@ -4006,15 +4182,33 @@ class MapView(context: Context) : View(context) {
      *  the user's word, 2026-11-11; the game's focus is left on the step's quest, which the default push then never takes back) */
     private fun psToggle() {
         if (!psShown()) return
+        // ps8 (the user's pick, 2026-12-01: "Keep the row, read-only: Home keeps showing the live step with a 'looking back' mark"): while
+        // Polestar looks at a done step, the held row's A is Polestar's own Back (the away banner's), never an unfocus
+        if (psPicked && psStep?.looking == true && psMenu?.back() == true) return
+        // issue 650: the row still picked but its sync stopped by the player's own track / focus: A picks it again (the sync resumes)
+        if (psPicked && psSync.paused) { psResume(); return }
         if (psPicked) psStep?.quest?.let { focusPush.cleared(it) }
         psSetPicked(!psPicked)
+    }
+    /** issue 650: the player picked the Polestar row again: its focus sync resumes */
+    private fun psResume() {
+        psSync.picked(); Settings.polestarSyncPaused = false
+        android.util.Log.i("WCMAP", "polestar focus sync: on again (the row picked)")
+        psChanged()
+    }
+    /** issue 650 ("Manual track wins"): the PLAYER tracked or focused quest [id] through the app (the Map room, the Quests room,
+     *  Home): Polestar's focus sync stops re-pushing its step until the row is picked again */
+    fun playerTracked(id: Int) {
+        if (psSync.paused) return
+        psSync.playerPick(); Settings.polestarSyncPaused = true
+        android.util.Log.i("WCMAP", "polestar focus sync: paused (the player's own pick of $id)")
     }
     /** every change of the pick: this login's off choice stored (until the next login: the user, 2026-11-11) */
     private fun psSetPicked(on: Boolean) {
         if (psPicked == on) return
         psPicked = on
         Settings.polestarOffBoot = if (on) 0L else psBoot
-        if (on) psSync.picked()                          // an explicit re-pick lifts the re-send cap
+        if (on) { psSync.picked(); Settings.polestarSyncPaused = false }   // an explicit re-pick lifts the re-send cap (issue 650: and the pause)
         psChanged()
     }
     // ---- SKIP POLESTAR'S STEP / UNDO THE LAST SKIP (pk1; the user, 2026-11-12: "we need to make a way to skip a polestar objective,
@@ -4027,9 +4221,9 @@ class MapView(context: Context) : View(context) {
     /** Previous can be pressed now (a skip is left to undo) */
     fun polestarCanPrev(): Boolean = PolestarSkip.canPrev(psShown(), psStep)
     /** Polestar's step as shown on the light blue row (its title, else its goal's words), or null when there is none */
-    fun polestarTitle(): String? = if (psShown()) psStep?.let { it.title ?: it.words } else if (psChoose()) Tr.t(PolestarTab.CHOOSE_PATH) else null
-    /** the goal's words under it (null when the same as the title, or none) */
-    fun polestarWords(): String? = if (psShown()) psStep?.let { st -> st.words?.takeIf { it != st.title } } else if (psChoose()) psGuide?.title else null
+    fun polestarTitle(): String? = if (psShown()) psStep?.cardTitle else if (psChoose()) Tr.t(PolestarTab.CHOOSE_PATH) else null
+    /** the goal's words under it (null when the same as the title, or none); ps7: the step's terse line of what to do */
+    fun polestarWords(): String? = if (psShown()) psStep?.cardLine else if (psChoose()) psGuide?.title else null
     /** one press: Skip, or Previous ([prev]); nothing when it cannot be pressed now. True = the tap went */
     fun polestarSkip(prev: Boolean): Boolean {
         if (if (prev) !polestarCanPrev() else !polestarCanSkip()) return false
@@ -4058,7 +4252,7 @@ class MapView(context: Context) : View(context) {
         PolestarSkip.refusedLine(d.optString("why", ""))?.let { note(it) }
     }
     /** ps3: an explicit focus pick outside the Map list (Home, the World map, the Quests room): the light blue row lets go */
-    fun psRelease() { if (Settings.questTracking == "polestar") psSetPicked(false) }   // (another mode: the login's default kept)
+    fun psRelease() { if (Settings.questTracking == "polestar") { psSetPicked(false); playerTracked(0) } }   // issue 650: a pick pauses the sync   // (another mode: the login's default kept)
     /** ps3: the player cleared quest [id]'s focus in another room (Remove Focus): the default push never takes it back */
     fun focusCleared(id: Int) = focusPush.cleared(id)
     private fun psChanged() {
@@ -4099,17 +4293,22 @@ class MapView(context: Context) : View(context) {
         val st = psStep ?: return null
         val q = psMerged()
         val base = if (q > 0) (tracked.firstOrNull { it.optInt("id", 0) == q } ?: questById[q])?.let { cardFor(it) } else null
-        val ct = PolestarMerge.content(if (base != null) q else 0, st.title, st.words, base?.title, base?.objectives ?: emptyList())
+        // ps7 (the user, 2026-12-01: "minimized with no objective during something thats like "Accept this quest""): an unmerged step
+        // reads its quest (an accept / turn-in) over its one terse line ("Accept from <NPC>"), never the step's words alone
+        val ct = PolestarMerge.content(if (base != null) q else 0, st.cardTitle, st.cardLine, base?.title, base?.objectives ?: emptyList())
             ?: return null
         // ps4 (the user, 2026-11-11: "My current polestar objective does not give any direction on where to go"): an item-started
         // quest with the item in the bags reads "Use <item>" with its icon, and Y's glyph once PadMap has armed it on Y (m132)
+        // ps8 (the user's pick, 2026-12-01: "Home keeps showing the live step with a 'looking back' mark"): Polestar looks at a done
+        // step - the live step's card, "Looking back" at its title row's end
+        val tag = if (st.looking) PolestarStep.LOOKING_BACK else null
         val card = if (ct.merged && base != null)
             UiKit.QuestCard(ct.title, base.level, psBlue, ct.lines, turnIn = base.turnIn, number = base.number, focused = true,
-                item = base.item)
+                item = base.item, tag = tag)
         else if (st.useItem)
-            UiKit.QuestCard(st.title ?: st.useLine(), 0, psBlue, listOf(st.useLine() to false), focused = psHolds(),
-                useIcon = st.itemIcon, useGlyph = if (psHolds() && qitemArmed == st.itemId) glyph("y") else null)
-        else UiKit.QuestCard(ct.title, 0, psBlue, ct.lines, focused = psHolds())
+            UiKit.QuestCard(st.questTitle ?: st.title ?: st.useLine(), 0, psBlue, listOf(st.useLine() to false), focused = psHolds(),
+                useIcon = st.itemIcon, useGlyph = if (psHolds() && qitemArmed == st.itemId) glyph("y") else null, tag = tag)
+        else UiKit.QuestCard(ct.title, 0, psBlue, ct.lines, focused = psHolds(), tag = tag)
         cards[MapList.POLESTAR] = card
         return card
     }
@@ -4198,7 +4397,8 @@ class MapView(context: Context) : View(context) {
         // quest"): no default push while the Polestar row is picked - before its first step, and through its none-gaps
         if (qtHolds() || Settings.questTracking == "vanilla" || psWaits(now)) return
         val cb = onPushFocus ?: return
-        val q = focusPush.tick(defaultQid, focusQid, now)
+        // (the game's own word: no push while the game still names the quest just untracked - the add-on clears it, then the push goes)
+        val q = focusPush.tick(defaultQid, rawFocus, now)
         if (q > 0) post { cb(q) }
     }
     private fun psWaits(now: Long): Boolean = PolestarFocusSync.waits(Settings.questTracking == "polestar", psPicked, psStep != null,
@@ -4207,7 +4407,7 @@ class MapView(context: Context) : View(context) {
     // ---- THE GAME'S FOCUS FOLLOWS THE POLESTAR ROW (ps3; the user, 2026-11-11). Through the host's one focus path only (Home's checks,
     // QuestPad's cells): focus for a tracked step quest, unfocus for a step with no quest in the log (the user's ruling), nothing for a
     // logged but untracked one. [PolestarFocusSync] waits out the game's own auto-track and caps the re-sends.
-    private val psSync = PolestarFocusSync()
+    private val psSync by lazy { PolestarFocusSync(Settings.polestarSyncPaused) }   // issue 650: the player's pause outlives an app start
     /** the host's way to clear the game's focus (quest [questId] has it): true = the taps went out */
     var onPushUnfocus: ((questId: Int) -> Boolean)? = null
     /** the host's way to stop a focus check still retrying quest [questId] (the step moved on) */
@@ -4220,7 +4420,11 @@ class MapView(context: Context) : View(context) {
     private fun psSyncTick() {
         if (!GameInput.live() || !trackedKnown) return                   // (a current quests list: Home's checks need one)
         val now = System.currentTimeMillis()
-        val a = psSync.tick(psHolds(), psStepQ(), focusQid, now)
+        val a = psSync.tick(psHolds(), psStepQ(), rawFocus, now)
+        if (psSync.paused && !Settings.polestarSyncPaused) {               // issue 650: a game choice that stood: kept across app starts
+            Settings.polestarSyncPaused = true
+            android.util.Log.i("WCMAP", "polestar focus sync: paused (the player's own pick in the game)")
+        }
         psSync.takeCancel().takeIf { it > 0 }?.let { q -> onCancelFocus?.let { cb -> post { cb(q) } } }
         when (a) {
             is PolestarFocusSync.Act.Focus -> {
@@ -4238,7 +4442,7 @@ class MapView(context: Context) : View(context) {
         }
     }
     /** where the Map list's cursor counts the focus: the light blue row while it holds */
-    private fun cursorFocus(): Int = if (psHolds()) MapList.POLESTAR else shownFocus()
+    private fun cursorFocus(): Int = if (pinHolds()) MapList.PIN else if (psHolds()) MapList.POLESTAR else shownFocus()
     private var firedFocus = Int.MIN_VALUE
     private fun fireFocus() {
         val f = shownFocus()
@@ -4303,19 +4507,23 @@ class MapView(context: Context) : View(context) {
     var onFocusQuest: ((questId: Int) -> Unit)? = null
 
     private var noteText: String? = null
+    private var noteSmall = false              // the note shows on Home's small map too (the custom pin's)
     private var noteAt = 0L
     private val NOTE_MS = 3500L
     /** A short line at the top of the Map room (why a focus tap was refused). */
-    fun note(text: String) {
-        noteText = text; noteAt = android.os.SystemClock.elapsedRealtime()
+    fun note(text: String, small: Boolean = false) {
+        noteText = text; noteAt = android.os.SystemClock.elapsedRealtime(); noteSmall = small
         postInvalidate(); postInvalidateDelayed(NOTE_MS + 50)
     }
 
     private fun askFocus(qid: Int) {
         if (qid == 0) return
         psRelease()                                                // ps1: another quest picked: the normal focus again
+        pinRelease()                                               // ... and the custom pin's focus goes (the pin stays)
         val cb = onFocusQuest ?: return
-        if (qid == focusQid) return                      // already the focused quest: nothing to send
+        // already the focused quest: nothing to send - unless a newer pick still waits (fix/untrack-unfocus: picking the game's focus
+        // back before the newer pick landed was swallowed here, and the game ended on the newer one)
+        if (qid == focusQid && (askedQid == 0 || askedQid == qid)) return
         askedQid = qid; askedAt = android.os.SystemClock.elapsedRealtime()
         cb(qid)
         postInvalidate()
@@ -4374,9 +4582,10 @@ class MapView(context: Context) : View(context) {
         val merged = psMerged()
         // pk2 (the user, 2026-11-12: "Open stays reachable on the quest's own row"): the merged quest's own row stays (PolestarMerge.listMerged)
         items = MapList.items(portrait != null && trackedKnown, trackedIds(), groups, polestar = psRow(),
-            merged = PolestarMerge.listMerged(merged), psHead = psHeadOnly()) { z -> openTabs[z] == true }
+            merged = PolestarMerge.listMerged(merged), psHead = psHeadOnly(), pin = CustomPin.pin != null) { z -> openTabs[z] == true }
         // the user, 2026-11-11 ("consolidate that into one"): a selection on the quest the light blue row now stands for moves onto it
         if (merged > 0) cursor.moved(merged, MapList.POLESTAR, listKeys())
+        burn.onList(items.map { it.key to questById[it.key] }, fxClock())      // the abandoned quest's row burns ([QuestBurn])
     }
 
     private fun toggleTab(key: Int) {
@@ -4455,7 +4664,8 @@ class MapView(context: Context) : View(context) {
             }
             is MapList.Item.Group -> { cursor.touched(it.key, listKeys()); toggleTab(it.key) }
             is MapList.Item.Untracked -> { cursor.touched(it.id, listKeys()); listShow(it.id) }
-            is MapList.Item.Polestar -> { cursor.touched(MapList.POLESTAR, listKeys()); if (psChoose()) onPolestarChoose?.invoke() else psToggle() }
+            is MapList.Item.Polestar -> { cursor.touched(MapList.POLESTAR, listKeys()); if (psChoose()) onPolestarChoose?.invoke() else psPick() }
+            is MapList.Item.Pin -> { cursor.touched(MapList.PIN, listKeys()); pinToggle() }
             is MapList.Item.Section, is MapList.Item.PsHead -> {}
         }
         invalidate()
@@ -4565,6 +4775,16 @@ class MapView(context: Context) : View(context) {
     var onShareQuest: ((questId: Int) -> Unit)? = null
     var onAbandonArm: ((questId: Int) -> Unit)? = null
     var onAbandonConfirm: ((questId: Int) -> Unit)? = null
+    // THE BURN (the user, 2026-11-30: "When abandoning a quest do a little animation of the spot burning up and disappearing";
+    // [QuestBurn]): the panel's confirm names the quest; the first list without it burns its row where it stood (the rows under it
+    // held), then the gap closes. A refusal (the add-on's abandon answer, ok false) forgets it. Only drawing: nothing waits on it
+    private val burn = QuestBurn.Watch<Pair<Int, JSONObject?>> { it.first }
+    /** the burn's clock (System.currentTimeMillis on the device; the off-device renders set it) */
+    var fxClock: () -> Long = { System.currentTimeMillis() }
+    /** the panel's Abandon confirm went out for quest [id]: its row burns once the game's list drops it */
+    fun abandonSent(id: Int) { burn.expect(id, fxClock()) }
+    /** the confirm for quest [id] never went (refused before its taps, a failed send): nothing burns */
+    fun abandonRefused(id: Int) { burn.refused(id) }
     // ---- THE QUEST PANEL: the shared QuestPanel (also the Map room's: b-maproom-quests); these delegate to it
     private val qp = QuestPanel(object : QuestPanel.Host {
         override fun quest(id: Int): JSONObject? = questById[id]
@@ -4574,7 +4794,7 @@ class MapView(context: Context) : View(context) {
         override fun note(text: String) = this@MapView.note(text)
         override fun share(id: Int) { onShareQuest?.invoke(id) ?: this@MapView.note("Share is not on the tap pad yet") }
         override fun abandonArm(id: Int) { onAbandonArm?.invoke(id) ?: this@MapView.note("Abandon is not on the tap pad yet") }
-        override fun abandonConfirm(id: Int) { onAbandonConfirm?.invoke(id) }
+        override fun abandonConfirm(id: Int) { onAbandonConfirm?.let { abandonSent(id); it(id) } }
         override fun changed() { syncB(); invalidate() }
         override fun redrawIn(ms: Long) { postInvalidateDelayed(ms) }
         override fun track(id: Int, on: Boolean) = panelTrack(id, on)
@@ -4592,6 +4812,7 @@ class MapView(context: Context) : View(context) {
     private fun panelTrack(id: Int, on: Boolean) {
         val send = if (on) onTrackQuest else onUntrackQuest
         if (send == null) { note(if (on) "Track is not on the tap pad yet" else "Untrack is not on the tap pad yet"); return }
+        if (on) playerTracked(id)                       // issue 650: the player's own track: Polestar's sync stops re-pushing
         val onIt = cursor.shown && PolestarMerge.key(cursor.sel, psMerged()) == id
         val before = listKeys()
         val beforeAt = items.indexOfFirst { it.key == id && it !is MapList.Item.Section }
@@ -4626,7 +4847,10 @@ class MapView(context: Context) : View(context) {
     private fun panelAct(act: String) = qp.act(act)
     private fun armedNow(): Boolean = qp.armedNow()
     /** {"type":"questack"}: Abandon's arm opens the question; a share / abandon answer is said */
-    fun onQuestAck(msg: JSONObject) = qp.onAck(msg)
+    fun onQuestAck(msg: JSONObject) {
+        if (msg.optString("op") == "abandon" && !msg.optBoolean("ok")) burn.refused()    // the game kept it: nothing burns
+        qp.onAck(msg)
+    }
     private fun drawPanel(c: Canvas, x: Float, y0: Float, yMax: Float, maxW: Float) = qp.draw(c, x, y0, yMax, maxW)
 
     // ---- THE CURSOR'S DOTTED LINE (the user, 2026-10-16: first "Opening the map module ... highlights a dotted line slowly moving
@@ -4854,6 +5078,9 @@ class MapView(context: Context) : View(context) {
     /** Polestar's goal: the focused quest's nearest still-needed goal here, else its nearest zone spot - (uiMapID, x, y), or null */
     fun polestarGoal(): DoubleArray? {
         if (Settings.questTracking != "polestar") return null
+        // r1557 (the user, 2026-12-02: "I want the path back to my body to show with the polestar pathing"): while a ghost with the
+        // corpse on this map, the corpse is Polestar's goal - the body first, ahead of any quest or Polestar step (CorpsePath.goal)
+        map?.let { m -> CorpsePath.goal(Settings.questTracking, corpseOnMap(), m.optInt("mapID", 0), corpseX, corpseY)?.let { return it } }
         // ps3: a held step with no spot of its own sends no goal (no GO, no route): Polestar guides it itself, the quest's goals are not it
         // ps4 (the user, 2026-11-11: "My current polestar objective does not give any direction on where to go"; the approved fallback):
         // ... unless its quest is in the log - then that quest's objective areas, exactly as a focused quest's; Polestar's point wins
@@ -5509,7 +5736,9 @@ class MapView(context: Context) : View(context) {
     private val arrowPath = Path()
 
     /** [path]'s dots and arrows at [a] of their strength (0..1), the pattern where it stands at [tMs] */
-    private fun drawRouteDots(c: Canvas, path: Path, a: Float, tMs: Long) {
+    private fun drawRouteDots(c: Canvas, path: Path, a: Float, tMs: Long) = drawRouteDots(c, path, a, tMs, psBlue)
+    /** r1557: [arrow] the chevrons' colour (Polestar's light blue, or the corpse path's red: CorpsePath.arrowColor) */
+    private fun drawRouteDots(c: Canvas, path: Path, a: Float, tMs: Long, arrow: Int) {
         pPath.pathEffect = DashPathEffect(RouteArrows.DASH, RouteArrows.phase(tMs))
         pPath.strokeWidth = 9f; pPath.color = Color.argb((160 * a).toInt(), 0, 0, 0); c.drawPath(path, pPath)
         pPath.strokeWidth = 6f; pPath.color = Color.argb((255 * a).toInt(), Color.red(cGold), Color.green(cGold), Color.blue(cGold))
@@ -5533,7 +5762,7 @@ class MapView(context: Context) : View(context) {
                 arrowPath.lineTo(x - fx * RouteArrows.BEHIND - nx * RouteArrows.HALF_W, y - fy * RouteArrows.BEHIND - ny * RouteArrows.HALF_W)
                 pArrow.strokeWidth = RouteArrows.RIM; pArrow.color = Color.argb((217 * a).toInt(), 0, 0, 0); c.drawPath(arrowPath, pArrow)
                 pArrow.strokeWidth = RouteArrows.W
-                pArrow.color = Color.argb((255 * a).toInt(), Color.red(psBlue), Color.green(psBlue), Color.blue(psBlue))
+                pArrow.color = Color.argb((255 * a).toInt(), Color.red(arrow), Color.green(arrow), Color.blue(arrow))
                 c.drawPath(arrowPath, pArrow)
             }
         } while (arrowMeasure.nextContour())
@@ -5610,8 +5839,9 @@ class MapView(context: Context) : View(context) {
         return MarkerArt.nearAlpha(hypot((cp[0] - px) * r.width, (cp[1] - py) * r.height))
     }
 
-    /** Polestar's live route on this continent, drawn as the line's dots (true = drawn) */
-    private fun drawPolestarRoute(c: Canvas, x0: Float, y0: Float, sx: (Double) -> Float, sy: (Double) -> Float): Boolean {
+    /** Polestar's live route on this continent, drawn as the line's dots (true = drawn); [arrow] the chevrons' colour (r1557: the
+     *  corpse path's red, CorpsePath.ARROW_RED) */
+    private fun drawPolestarRoute(c: Canvas, x0: Float, y0: Float, sx: (Double) -> Float, sy: (Double) -> Float, arrow: Int = psBlue): Boolean {
         val r = rect ?: return false
         // ps2: the walk being walked starts at the player (PolestarNav.liveRouteFrom), never back at where Polestar planned it
         val legs = polestar.liveRouteFrom(android.os.SystemClock.elapsedRealtime(), map?.optDouble("wx", Double.NaN) ?: Double.NaN,
@@ -5629,7 +5859,7 @@ class MapView(context: Context) : View(context) {
             }
         }
         if (!any) return false
-        drawRouteDots(c, pathTmp, 1f, android.os.SystemClock.elapsedRealtime())
+        drawRouteDots(c, pathTmp, 1f, android.os.SystemClock.elapsedRealtime(), arrow)
         // ps2 (the user, 2026-11-11: "I dont like the red dots"): no red danger dots and no "crosses hostile ground" note on Polestar's
         // path any more; the Map room's opt-in "Danger areas" filter still shows hostile ground
         postInvalidateOnAnimation()
@@ -5990,8 +6220,13 @@ class MapView(context: Context) : View(context) {
                 zoom = (if (k == "PADRSHOULDER") zoom * 1.6f else zoom / 1.6f).coerceIn(zoomFloor, ZOOM_MAX); autoZoomCur = zoom
                 keepCursorInView()
             }
-            // A: the quest's bubble under the cursor, as its touch (select + focus); nothing else under it does anything
-            "PAD1" -> bubbleUnderCursor().takeIf { it >= 0 }?.let { touchQuest(bubbleQ[it], null) }
+            // A: the quest's bubble under the cursor, as its touch (select + focus); on an empty spot the custom pin (CustomPin), on the
+            // pin itself its clearing; a flight point under it: nothing, as before
+            "PAD1" -> {
+                val b = bubbleUnderCursor()
+                if (b >= 0) touchQuest(bubbleQ[b], null)
+                else if (controls && !cursorX.isNaN()) pinPress(cursorX, cursorY, curU, curV, thing = travelUnder(cursorX, cursorY))
+            }
         }
         invalidate()
     }
@@ -6319,7 +6554,8 @@ class MapView(context: Context) : View(context) {
         if (controls) {
             hintsDrawn = "controls"
             val under = bubbleUnderCursor()
-            val act = if (under < 0) null else if (trackedKnown && !trackedNo.containsKey(bubbleQ[under])) "Open" else HomeMapPages.FOCUS_WORD
+            val act = if (under < 0) (if (cursorX.isNaN()) null else CustomPin.pressWord(travelUnder(cursorX, cursorY), pinUnder(cursorX, cursorY), pinCan()))
+                else if (trackedKnown && !trackedNo.containsKey(bubbleQ[under])) "Open" else HomeMapPages.FOCUS_WORD
             val hp = HomeMapPages.hints(controlsBuffs, act).map { (b, w) ->
                 (when (b) { "lstick" -> "gen_lstick"; "rstick" -> MapRoomKeys.ZOOM_GLYPH; else -> glyph(b) }) to w }
             UiKit.hints(c, band.right - 24f, cy, *hp.toTypedArray()); return
@@ -6339,8 +6575,11 @@ class MapView(context: Context) : View(context) {
             at == MapList.POLESTAR -> {
                 // pm3 (the user's pick, 2026-11-16: "Yes, match the Map room"): A Choose (pg1 / D4) or Focus / Unfocus, X Polestar
                 // (the menu), Y Skip (the Next / Previous step choice), each only while it opens; merged or not
-                for ((b, w) in PolestarSkip.rowHints(psHolds(), psChoose(), psMenuCan(), stepChoice.can())) pairs.add(glyph(b) to w)
+                for ((b, w) in PolestarSkip.rowHints(psHolds() && !pinHolds(), psChoose(), psMenuCan(), stepChoice.can(),
+                        back = psHolds() && psStep?.looking == true && psMenu?.canStep() == true)) pairs.add(glyph(b) to w)
             }
+            // the custom pin's row: A Focus / Unfocus, X Clear pin (X removes a row, as Untrack on a quest)
+            at == MapList.PIN -> { pairs.add(glyph("a") to (if (pinHolds()) "Unfocus" else "Focus")); pairs.add(glyph("x") to CustomPin.CLEAR_WORD) }
             MapList.isGroup(at) -> pairs.add(glyph("a") to (if (openTabs[groupZone(at)] == true) "Close" else "Open"))
             at > 0 && at in MapList.untracked(items) -> {
                 if (onTrackFocusQuest != null) pairs.add(glyph("a") to "Track & focus")
@@ -6349,7 +6588,7 @@ class MapView(context: Context) : View(context) {
             }
         }
         if (sel != 0) {
-            if (sel != (if (psHolds()) MapList.POLESTAR else focusQid)) pairs.add(glyph("a") to "Focus")
+            if (sel != (if (pinHolds()) MapList.PIN else if (psHolds()) MapList.POLESTAR else focusQid)) pairs.add(glyph("a") to "Focus")
             else if (onUnfocusQuest != null) pairs.add(glyph("a") to "Unfocus")
             if (onUntrackQuest != null) pairs.add(glyph("x") to "Untrack")
             pairs.add(glyph("y") to "Open")                       // the quest's panel, as on an untracked quest
@@ -6530,13 +6769,15 @@ class MapView(context: Context) : View(context) {
         // ps3: while the light blue row holds it is the focused row (A on the game's old quest focuses it, A on the row lets go)
         // pm3 (the user's pick, 2026-11-16: "Yes, match the Map room"): the row's X opens the Polestar menu, its Y the Next / Previous
         // step choice - merged with a quest too (that quest's Track / Open of the 2026-11-11 merge leave X and Y)
-        val d = cursor.key(k, listKeys(), if (psHolds()) MapList.POLESTAR else focusQid, filterOpen, MapList.untracked(items),
+        val d = cursor.key(k, listKeys(), if (pinHolds()) MapList.PIN else if (psHolds()) MapList.POLESTAR else focusQid, filterOpen, MapList.untracked(items),
             psMenu = psMenuCan(), psSteps = stepChoice.can())
         when (d) {
             MapCursor.Do.Show -> { listShow(cursor.sel); landOn(cursor.sel) }
             is MapCursor.Do.Select -> cameOnto(d.id)
             MapCursor.Do.PlayerMenu -> openPlayerMenu()
-            MapCursor.Do.Polestar -> if (psChoose()) onPolestarChoose?.invoke() else psToggle()
+            MapCursor.Do.Polestar -> if (psChoose()) onPolestarChoose?.invoke() else psPick()
+            MapCursor.Do.PinFocus -> pinToggle()
+            MapCursor.Do.PinClear -> pinClear()
             MapCursor.Do.PsMenu -> openPsMenu()
             MapCursor.Do.PsSteps -> openSteps()
             is MapCursor.Do.Toggle -> toggleTab(d.key)
@@ -6597,6 +6838,7 @@ class MapView(context: Context) : View(context) {
         val before = listKeys()
         val beforeAt = items.indexOfFirst { it.key == id && it !is MapList.Item.Section }
         val onIt = cursor.shown && cursor.sel == id
+        if (on) playerTracked(id)                       // issue 650: the player's own track: Polestar's sync stops re-pushing
         send(id)
         trackNow(id, on, onIt, before, beforeAt)
     }
@@ -6628,7 +6870,24 @@ class MapView(context: Context) : View(context) {
         }
     }
 
+    // issue 650: the add-on's count of the player's own picks in the game (Quests.lua q76 `pk`); -1 = none seen yet (the first one
+    // seen, a replayed document at an app start included, is only remembered)
+    private var pkSeen = -1
+    /** issue 650: Quests.lua q76's `pk` {q, n}: the player's own track / focus in the game - a NEW one goes to the Polestar sync */
+    private fun notePlayerPick(q: JSONObject) {
+        val pk = q.optJSONObject("pk")
+        val n = pk?.optInt("n", 0) ?: 0
+        val first = pkSeen < 0
+        if (n == pkSeen) return
+        pkSeen = n
+        val id = pk?.optInt("q", 0) ?: 0
+        if (first || id <= 0 || psSync.paused) return
+        psSync.gameChoice(id, System.currentTimeMillis())
+        android.util.Log.i("WCMAP", "polestar focus sync: the player's own pick of $id in the game (a pause once it stands)")
+    }
+
     private fun applyQuests(q: JSONObject) {
+        notePlayerPick(q)
         questsPlv = if (q.has("plv")) q.optInt("plv") else null
         questsParty = q.optBoolean("party")
         questsTriv = if (q.has("trivRange")) q.optInt("trivRange") else 5
@@ -6663,7 +6922,8 @@ class MapView(context: Context) : View(context) {
         }
         noteLog()
         // "none" too when the map document does not say (an older add-on left superTracked out for none: test24's stuck Unfocus)
-        focusQid = MapCursor.focusFromQuests(docFocus, map?.has("superTracked") == true, focusQid)
+        rawFocus = MapCursor.focusFromQuests(docFocus, map?.has("superTracked") == true, rawFocus)
+        focusQid = focusNow()                   // fix/untrack-unfocus: the X press shows the quest untracked here at once
         qtPick(force = true)                    // the log changed: QuestTrail's step by its title again (b-qtrail-focus)
         trackedKnown = true
         orderingDoc = true
@@ -6754,6 +7014,7 @@ class MapView(context: Context) : View(context) {
      * Null when no TRACKED quest is focused (the list holds tracked quests only).
      */
     fun focusedCard(): UiKit.QuestCard? {
+        if (pinHolds()) return pinCard()               // the custom pin, while it is the focus
         if (psHolds()) return psCard()                 // ps1: Polestar's objective, in its light blue
         val f = shownFocus()                     // the default focus stands in for "No focused quest" (2026-10-06)
         if (f == 0) return qtCard()
@@ -6826,6 +7087,7 @@ class MapView(context: Context) : View(context) {
     private fun itemH(it: MapList.Item): Float = when (it) {
         is MapList.Item.Me -> ME_H
         is MapList.Item.Polestar -> psCard()?.let { cardH(it) + PS_RIBBON_H } ?: 0f     // its ribbon over the card
+        is MapList.Item.Pin -> pinCard()?.let { cardH(it) } ?: 0f
         is MapList.Item.Tracked -> tracked.firstOrNull { e -> e.optInt("id", 0) == it.id }?.let { e -> rowContentH(e) } ?: 0f
         is MapList.Item.Section -> SECTION_H
         is MapList.Item.PsHead -> PS_RIBBON_H + PS_RIBBON_OVER + 4f              // pg1: the header alone
@@ -6949,7 +7211,20 @@ class MapView(context: Context) : View(context) {
         val n = list.size
         val at = FloatArray(n)
         var acc = 0f
-        for (i in 0 until n) { at[i] = acc; acc += need(list[i]) }
+        // a burning row keeps its place (its old index in the list) while it burns, then its height closes ([QuestBurn])
+        val bNow = fxClock()
+        val burning = burn.live(bNow)
+        val burnAt = HashMap<Int, Float>()
+        fun burnSpace(i: Int, last: Boolean) {
+            for (g in burning) {
+                if (g.index != i && !(last && g.index > i)) continue
+                val e = g.row.second ?: continue
+                burnAt[g.id] = acc
+                acc += (rowContentH(e) + gapC) * QuestBurn.heightFactor(bNow - g.at)
+            }
+        }
+        for (i in 0 until n) { burnSpace(i, false); at[i] = acc; acc += need(list[i]) }
+        burnSpace(n, true)
         // the furthest it may scroll: until its LAST row is in view (a list that fits never scrolls)
         var tail = 0f
         var maxFirst = n - 1
@@ -7071,6 +7346,7 @@ class MapView(context: Context) : View(context) {
             when (it) {
                 is MapList.Item.Me -> drawMe(c, row)
                 is MapList.Item.Polestar -> psCard()?.let { if (listKNow > 0f) compactCard(c, psCardBox(row), it) else UiKit.questCard(c, psCardBox(row), it) }
+                is MapList.Item.Pin -> pinCard()?.let { if (listKNow > 0f) compactCard(c, row, it) else UiKit.questCard(c, row, it) }
                 is MapList.Item.Tracked -> tracked.firstOrNull { e -> e.optInt("id", 0) == it.id }?.let { e -> drawRow(c, e, row) }
                 is MapList.Item.Section -> UiKit.trackerHeader(c, row.left, row.top, row.right, "Untracked", "${it.count}")
                 is MapList.Item.PsHead -> drawPsRibbon(c, row)                     // pg1: "Polestar · No guide" (never a stop)
@@ -7088,6 +7364,14 @@ class MapView(context: Context) : View(context) {
             // the light blue row's ribbon last: over its card's edge, and over the selection's gold bar when it is selected
             if (it is MapList.Item.Polestar && psCard() != null) drawPsRibbon(c, row)
         }
+        // the burning rows, where they stood (never a touch)
+        for (g in burning) {
+            val e = g.row.second ?: continue
+            val top = winTop + (burnAt[g.id] ?: continue) - listScroll
+            val box = RectF(x, top, x + w, top + rowContentH(e))
+            if (box.bottom > winTop && box.top < winBot) QuestBurn.paint(c, box, bNow - g.at, g.id) { cc -> drawRow(cc, e, box) }
+        }
+        if (burning.isNotEmpty()) postInvalidateOnAnimation()
         c.restore()
         if (more > 0) c.drawText(Tr.t("$more more below"), x + ROW_PAD_X, y0 + gh - 10f, dp)
         if (moving) postInvalidateOnAnimation()
@@ -7100,7 +7384,7 @@ class MapView(context: Context) : View(context) {
      */
     private fun drawFlight(c: Canvas) {
         val card = morphCard ?: return
-        if (flyLand.isEmpty) return
+        if (flyLand.isEmpty || pinHolds()) return            // the custom pin's card does not fly (its row is not the top spot)
         // merged (the user, 2026-11-11: "consolidate that into one"): the light blue card flies, Home's card and the list's one row
         val ps = if (psMerged() > 0) psCard() else null
         val e = if (ps == null) tracked.firstOrNull() ?: return else null
@@ -7427,6 +7711,7 @@ class MapView(context: Context) : View(context) {
     }
 
     override fun onDraw(c: Canvas) {
+        if (CustomPin.version != pinSeen) pinChanged()  // the pin set / cleared elsewhere (the Map room)
         MarkerArt.pin(context)                 // cp27: the route's pin and the objective's disc read once (UiKit draws the disc)
         fonts()
         val w = width.toFloat(); val h = height.toFloat()
@@ -7668,6 +7953,9 @@ class MapView(context: Context) : View(context) {
         }
         fun sx(v: Double) = (left + ((v.toFloat() - (cxView - halfX)) / (halfX * 2f)) * fw)
         fun sy(v: Double) = (top + ((v.toFloat() - (cyView - halfY)) / (halfY * 2f)) * fh)
+        // the custom pin's long press turns a spot back into the map's 0..1 (the full map's projection, this frame)
+        if (!compact && !morphOn) { proj[0] = left; proj[1] = top; proj[2] = fw; proj[3] = fh; proj[4] = cxView; proj[5] = cyView; proj[6] = halfX; proj[7] = halfY }
+        pinWayDrawn = false
         // what this frame drew, for the next glide's start (Home's px)
         drawnS = if (halfX > 0f) fw / (2f * halfX) else 0f
         drawnMx = px; drawnMy = py
@@ -8077,10 +8365,9 @@ class MapView(context: Context) : View(context) {
         // and Home's small map; our line, dots and rim arrow give way to it
         goldenShown = false
         if (!morphOn && !corpseKnown() && !px.isNaN() && !py.isNaN() && Settings.questTracking == "questtrail") {
-            val nb = top + (if (compact) compactTop() else 0f)
             val fb = top + fh - (if (hintsOn() && !compact) HINT_BAND else 0f)
             val save = c.save()
-            c.clipRect(left, nb, left + fw, fb)
+            c.clipRect(left, top, left + fw, fb)                 // r1556: on under the host's zone band and card ([compactTop]'s note)
             val target = questTrailRoute(qtOrGameFocus())
             goldenShown = drawGolden(c, target, compact, ::sx, ::sy)
             // the user's rule (test58): in QuestTrail mode ONLY QuestTrail's look - no trail to read, its target line alone (no dots)
@@ -8101,7 +8388,7 @@ class MapView(context: Context) : View(context) {
                 val np = UiKit.bodyPaint(18f, Color.rgb(230, 210, 160)).apply { setShadowLayer(3f, 0f, 0f, Color.BLACK) }
                 c.drawText(Tr.t("QuestTrail's arrow is not showing"), left + 16f, top + 30f, np)
             }
-        } else if (poleOn && !compact && !morphOn && !px.isNaN() && !py.isNaN() && (route == null || psHolds() || selQuest() == qtOrGameFocus()) && run {
+        } else if (poleOn && !compact && !morphOn && !corpseKnown() && !px.isNaN() && !py.isNaN() && (route == null || psHolds() || selQuest() == qtOrGameFocus()) && run {
                 // the user, 2026-11-11 ("the polestar option ... should also show the path on the bottom map"): Polestar's own path
                 // stands alone - it was drawn only while DS Forever's own route existed too, so with none of ours it never showed
                 val fb = top + fh - (if (hintsOn()) HINT_BAND else 0f)
@@ -8179,7 +8466,7 @@ class MapView(context: Context) : View(context) {
                 if (leg != null || r0.kind != CursorRoute.Kind.GOAL) {
                     val nb = top + compactTop()
                     val save = c.save()
-                    c.clipRect(left, nb, left + fw, top + fh)
+                    c.clipRect(left, top, left + fw, top + fh)       // r1556: the stretches on under the band and card; flags below nb
                     var fx = sx(px); var fy = sy(py)
                     val unc = if (leg != null) uncheckedOf(focusQid) else (false to false)
                     for ((i, cp) in cps.withIndex()) {
@@ -8206,31 +8493,61 @@ class MapView(context: Context) : View(context) {
         // ---- HOME'S SMALL MAP, POLESTAR (the user, 2026-11-11: "the polestar option in quest tracking in home should also show the path
         // on the bottom map sort of like safe path does"): Polestar's own walking path, its gold dots, in the small field as SafePath's
         // checkpoints are above
-        if (compact && !morphOn && !corpseKnown() && !px.isNaN() && !py.isNaN() && Settings.questTracking == "polestar") {
-            val nb = top + compactTop()
+        if (compact && !morphOn && !corpseKnown() && !px.isNaN() && !py.isNaN() && Settings.questTracking == "polestar" && !pinHolds()) {
             val save = c.save()
-            c.clipRect(left, nb, left + fw, top + fh)
+            c.clipRect(left, top, left + fw, top + fh)               // r1556: on under the host's zone band and card ([compactTop]'s note)
             drawPolestarRoute(c, sx(px), sy(py), ::sx, ::sy)
             c.restoreToCount(save)
         }
-        // ---- THE CORPSE RUN's way (CorpseRoute): while a ghost, the leg's checkpoint flags, the stretch to the next one and faint dots
-        // past it (the quest line's look), on the full map and Home's small one; the red rim arrow leads to its next checkpoint
-        if (!morphOn && !px.isNaN() && !py.isNaN()) corpseLeg()?.takeIf { corpseRun.bent }?.let { leg ->
-            val nb = top + (if (compact) compactTop() else 0f)
+        // ---- THE CUSTOM PIN'S WAY (CustomPin): while it is the focus, the route's marching dots and blue arrows (RouteArrows) straight
+        // from the player to it, on Home's small map and the full one (the app's own way: no route through the game)
+        if (!morphOn && !corpseKnown() && !px.isNaN() && !py.isNaN() && pinHolds()) pinSpot()?.let { p ->
             val fb = top + fh - (if (hintsOn() && !compact) HINT_BAND else 0f)
             val save = c.save()
-            c.clipRect(left, nb, left + fw, fb)
-            var fx = sx(px); var fy = sy(py)
-            for (i in 1 until leg.size) {
-                val dim = CHECKPOINT_DIM.getOrElse(i - 1) { 0f }
-                if (dim <= 0f) break
-                val tx = sx(leg[i][0]); val ty = sy(leg[i][1])
-                drawStretch(c, fx, fy, tx, ty, dim)
-                fx = tx; fy = ty
-            }
-            for (i in (1 until leg.size - 1).reversed()) drawFlag(c, sx(leg[i][0]), sy(leg[i][1]), rank = i - 1,
-                alpha = if (i == 1) nearFade(leg[1], px, py) else 1f)
+            c.clipRect(left, top, left + fw, fb)                 // r1556: on under the host's zone band and card ([compactTop]'s note)
+            pathTmp.reset(); pathTmp.moveTo(sx(px), sy(py)); pathTmp.lineTo(sx(p[0]), sy(p[1]))
+            drawRouteDots(c, pathTmp, 1f, android.os.SystemClock.elapsedRealtime())
             c.restoreToCount(save)
+            pinWayDrawn = true
+            postInvalidateOnAnimation()
+        }
+        // ---- THE WAY BACK TO THE BODY (r1557, CorpsePath; the user, 2026-12-02: "I want the path back to my body to show with the
+        // polestar pathing except with red arrows instead of blue"): while a ghost with the corpse on this map, Polestar's look - the
+        // marching gold dots, every 5th a chevron, all of it at full strength from the player to the corpse - with RED chevrons, on the
+        // full map and Home's small one, the line on under the host's band and card (r1556). Its route: Polestar's walk to the corpse
+        // (its GO is the corpse: polestarGoal), else the SafePath corpse leg (its own mode only; its checkpoint flags kept), else
+        // straight to the corpse meanwhile. The gravestone and the red rim arrow stay as they were (drawn with the markers below).
+        // Before r1557: only the SafePath leg's checkpoint stretches (gold dots, blue chevrons, fading past the first), and only in
+        // SafePath tracking - no longer a choice, so the run showed no line at all (the red rim arrow alone).
+        lastCorpseSrc = null
+        if (!morphOn && !px.isNaN() && !py.isNaN() && corpseOnMap()) {
+            val psLegs = polestarCorpseLegs()
+            val leg = if (psLegs == null) corpseLeg() else null
+            val src = CorpsePath.source(Settings.questTracking, corpseOnMap(), psLegs != null, leg != null)
+            lastCorpseSrc = src
+            val fb = top + fh - (if (hintsOn() && !compact) HINT_BAND else 0f)
+            val save = c.save()
+            c.clipRect(left, top, left + fw, fb)                 // r1556: on under the host's zone band and card ([compactTop]'s note)
+            val now = android.os.SystemClock.elapsedRealtime()
+            when (src) {
+                CorpsePath.Src.POLESTAR -> drawPolestarRoute(c, sx(px), sy(py), ::sx, ::sy, CorpsePath.ARROW_RED)
+                CorpsePath.Src.SAFEPATH -> if (leg != null) {
+                    pathTmp.reset(); pathTmp.moveTo(sx(px), sy(py))
+                    for (i in 1 until leg.size) pathTmp.lineTo(sx(leg[i][0]), sy(leg[i][1]))
+                    drawRouteDots(c, pathTmp, 1f, now, CorpsePath.ARROW_RED)
+                    // (the flags stay below the host's band and card on the small map, as they always stood: r1556 freed the line only)
+                    val nb = top + (if (compact) compactTop() else 0f)
+                    for (i in (1 until leg.size - 1).reversed()) if (sy(leg[i][1]) >= nb) drawFlag(c, sx(leg[i][0]), sy(leg[i][1]), rank = i - 1,
+                        alpha = if (i == 1) nearFade(leg[1], px, py) else 1f)
+                }
+                CorpsePath.Src.STRAIGHT -> {
+                    pathTmp.reset(); pathTmp.moveTo(sx(px), sy(py)); pathTmp.lineTo(sx(corpseX), sy(corpseY))
+                    drawRouteDots(c, pathTmp, 1f, now, CorpsePath.ARROW_RED)
+                }
+                null -> {}
+            }
+            c.restoreToCount(save)
+            postInvalidateOnAnimation()
         }
         // the shipped network's file is for another game build (ShippedNets: still used): said, in the note's place
         if (dangerNote == null && !compact && Settings.questTracking == "safepath" && shipShown && shipStale != null)
@@ -8429,6 +8746,18 @@ class MapView(context: Context) : View(context) {
             if (onField(gx, gy)) drawGuardFlag(c, f, gx, gy)
         }
 
+        // ---- THE CUSTOM PIN (CustomPin): the gold map pin, its point on the spot, on the small map and the full one (another continent:
+        // not here); focused, a soft gold light under it
+        pinPx = Float.NaN; pinPy = Float.NaN
+        if (!morphOn) pinSpot()?.let { p ->
+            val gx = sx(p[0]); val gy = sy(p[1])
+            val nb = top + (if (compact) compactTop() else 0f)
+            if (onField(gx, gy) && gy >= nb) {
+                CustomPinArt.draw(c, gx, gy, if (compact) CPIN_SMALL_PX else CPIN_PX, glow = pinHolds())
+                pinPx = gx; pinPy = gy
+            }
+        }
+
         // ---- the object beside the player: the game's cursor icon for it (see absorbSoft).
         // Kept SOFT_MIN_PX off the player's arrow so the arrow never hides it.
         soft?.let { so ->
@@ -8479,7 +8808,7 @@ class MapView(context: Context) : View(context) {
         // QuestTrail mode: no rim arrow of ours at all (the user, test58); the corpse's stays
         // test60: inside the focused quest's area the arrow goes (arrived); the corpse's stays
         // gp1: the guard's flag's arrow has its own arrival (guardTarget) and shows in QuestTrail mode too (it is no quest's)
-        val toGuard = !toCorpse && guardArrow
+        val toGuard = !toCorpse && (guardArrow || pinArrow)     // the custom pin's arrow too: no quest's area, any tracking mode
         if (!rimTX.isNaN() && !px.isNaN() && !py.isNaN() && !(Settings.questTracking == "questtrail" && !toCorpse && !toGuard) &&
             (toCorpse || toGuard || !arrivedInFocusArea())) {
             val tx = sx(bend?.get(0) ?: rimTX); val ty = sy(bend?.get(1) ?: rimTY)
@@ -8610,6 +8939,15 @@ class MapView(context: Context) : View(context) {
         // ---- the note (a refused focus tap): a short line at the top centre of the field, for NOTE_MS
         noteText?.let { t ->
             if (android.os.SystemClock.elapsedRealtime() - noteAt > NOTE_MS) noteText = null
+            else if (compact && noteSmall) {
+                // the custom pin's "Pin reached" on Home's small map too (the line the player walks with)
+                val np = UiKit.bodyPaint(22f, Color.parseColor("#FFD27A"))
+                val tw = np.measureText(Tr.t(t))
+                val nx = left + fw / 2f - tw / 2f; val ny = top + compactTop() + 12f
+                pFill.color = Color.argb(210, 8, 6, 4)
+                c.drawRoundRect(nx - 12f, ny, nx + tw + 12f, ny + 34f, 9f, 9f, pFill)
+                c.drawText(Tr.t(t), nx, ny + 25f, np)
+            }
             else if (!compact) {
                 val np = UiKit.bodyPaint(26f, Color.parseColor("#FFD27A"))
                 val tw = np.measureText(t)

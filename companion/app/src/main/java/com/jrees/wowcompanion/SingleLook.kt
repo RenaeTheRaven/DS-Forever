@@ -62,12 +62,16 @@ object SingleLook {
         val menuHome: Boolean = false,
         /** the row is dropping after its last B (its frames, then PLAY) */
         val menuDrop: Boolean = false,
+        /** round 2 (single screen mode's vision): a sheet over the game - "chat" (D-pad Left) or "map" (D-pad Right), null = none */
+        val sheet: String? = null,
     )
 
     /** what the top window does: [strip] = null, "tool", "rolls", "lb" (NPC: SingleNpc's strip window) or "start" (the waiting page) */
     data class Look(val frame: Frame, val dim: Float, val touchable: Boolean, val root: Root, val docks: Boolean, val strip: String? = null,
                     /** the DS menu's frame shows (SingleMenu): its row, and the room / Home's stage over it */
-                    val menu: Boolean = false) {
+                    val menu: Boolean = false,
+                    /** round 2: the sheet showing ("chat" / "map"; the docks lay it), null = none */
+                    val sheet: String? = null) {
         /** the PLAY state: nothing of ours over the game */
         val play: Boolean get() = frame == Frame.HIDDEN && strip == null && root == Root.GONE && docks
     }
@@ -84,6 +88,22 @@ object SingleLook {
     /** the int/1533 review: a text field of the top window can type under [l] only while its window shows (FULL); HIDDEN draws none of
      *  its content (the strips are windows of their own), so a field typing then gives the keys back (TopWindow.look) */
     fun canType(l: Look): Boolean = l.frame == Frame.FULL
+
+    /** [i]'s look; [vision] (SingleVision.on, single screen mode): the DS menu's row dims 0.30, a room / Home's stage 0.40 */
+    fun of(i: In, vision: Boolean = false): Look = sheetOf(i, vision) ?: of(i).let { l ->
+        if (!vision || l.frame != Frame.FULL || !l.menu || l.dim != DIM_PANEL) l
+        else l.copy(dim = if (l.root == Root.GONE) SingleVision.DIM_MENU else SingleVision.DIM_ROOM)
+    }
+
+    /** round 2's SHEET (D-pad Left / Right in single screen mode's vision): Home is the room, nothing else of ours over the game (no
+     *  start page, NPC window, dialog, pause wheel, room, the DS menu's row or a wheel) - the game dimmed 0.30, our window shows no page
+     *  and takes no touch (the game keeps its touches), the docks lay the sheet; null = no sheet look */
+    fun sheetOf(i: In, vision: Boolean): Look? {
+        val s = i.sheet ?: return null
+        if (!vision || i.room != HOME || i.launchCover || i.startPages || i.report || i.npc || i.dialog || i.spells || i.waiting || i.pause ||
+            i.menuRow || i.menuDrop || i.glanceHub || i.quick || i.classWheel || i.tool >= 0 || i.layoutEdit) return null
+        return Look(Frame.FULL, SingleVision.DIM_MENU, false, Root.GONE, docks = true, sheet = s)
+    }
 
     fun of(i: In): Look {
         val inRoom = i.room != HOME

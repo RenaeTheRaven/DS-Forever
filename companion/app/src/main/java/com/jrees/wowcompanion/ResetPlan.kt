@@ -18,7 +18,8 @@ package com.jrees.wowcompanion
  *                                 ctop (movable Home phase 3, PadMap m179: the top-screen combat bar's flag; a reset = off, the band grows)
  *                                 ctcb (PadMap m187: "Cast bar in fights: Top screen"; a reset = Bottom screen)
  *                                 ctsw (PadMap m190: the swing with our top cast bar; a reset = on)
- *                        NEVER   formSlotsBy, smartModel, cdLearn, petSpellBy, petDeadBy (learned / remembered game facts); dpadZL,
+ *                        NEVER   formSlotsBy, smartModel, cdLearn, petSpellBy, petDeadBy, petSeenBy, petNoneBy (PadMap m210 / m211)
+ *                                 (learned / remembered game facts); dpadZL,
  *                                 srGone, srBy, srMacros, genUse, fix181, keyProbe, aclOurs, aclReset1, holdGuide, holdN (one-time clean-ups / probes / the app's copies: a
  *                                 reset would run them again); faceSwap, faceCd, combatFace (crash recovery / learned, never synced);
  *                                 macroRoom (the Macros room's last tab); attack (legacy shared record); padLayout, startOver, castBarTab,
@@ -29,8 +30,10 @@ package com.jrees.wowcompanion
  *                                 editor's pieces incl. the party block, the switch taps, the layout mask + cast bar hide, the meters, the HUD)
  *                        SKILLS  (per char) bagBinds (items on controller chords)
  *                        SETTINGS (account) compass, hideTips, aggroRings, lootTop (Top screen switches kept by the add-on)
- *                        NEVER   pqol, pskip (Polestar); npEnemies, npFriends, npFriendsOff, npFriendsSet (the player's OWN nameplate
- *                                 values the add-on put aside: it gives them back itself when its plate switches go off); routeWp, chatTop,
+ *                        NEVER   pqol, pskip, psOwnHide (Polestar; psOwnHide = Hub hub92: the add-on hands back the hide it made
+ *                                 itself, at Off / logout / its reset hook, so the record must outlive a store reset);
+ *                                 npEnemies, npFriends, npFriendsOff, npFriendsSet (the player's OWN nameplate values the add-on put
+ *                                 aside: it gives them back itself when its plate switches go off); routeWp, chatTop,
  *                                 compassCal, compassCam (an experiment), layV, prdYv, prdCurve, camProbe, calProbe, qtDefaults,
  *                                 chatStyleSet2, cursorSoftSet (one-time moves, probes, calibrations: a reset would run them again)
  *
@@ -45,9 +48,9 @@ package com.jrees.wowcompanion
  *  gameui       SETTINGS mode.<element>, sw.pmode, castbar.hide   LAYOUTS (per char) sw.<part>.<who>, hud.<who>, prdy./prdw./prds.<who>,
  *                        mt.<part>.<who>
  *  cast         SETTINGS buttonLayout, abxyLocation
- *  home         SETTINGS pauseOverGame, rankBadges   LAYOUTS (app-wide: Home has no per-character store) rest, questMin, questOverMap, combatGrow,
+ *  home         SETTINGS pauseOverGame, rankBadges   LAYOUTS (app-wide: Home has no per-character store) rest, questMin, questSize, questOverMap, combatGrow,
  *                        swingTimer, castBarSide, castStrip, castBarCombat, castBarPartyShow (Bar in Party mode), clockHearth,
- *                        clockTeleport, clockGold, clockBags, clockAmmo, clockPet,
+ *                        clockTeleport, clockGold, clockBags, clockAmmo, clockPet, meterMin (the damage meter's fold; its presence is the record's: HomeLayout.mods),
  *                        and the wheels' open / pick: radialTap, radialPickA, spellTap, spellPickA, classTapL, classPickAL, classTapR,
  *                        classPickAR, pauseTap, pausePickA; movable Home (SPEC section 9): per char homeLayout.<who> (a reset = Classic
  *                        WRITTEN under that key: the default stays), and ONLY with "All characters" (fix round 3: they belong to no one
@@ -112,14 +115,17 @@ object ResetPlan {
 
     /** the keys a reset never touches (the inventory's NEVER rows) */
     val SV_NEVER: Map<String, Set<String>> = mapOf(
-        SPELLS to setOf("formSlotsBy", "smartModel", "cdLearn", "petSpellBy", "petDeadBy", "dpadZL", "srGone", "srBy", "srMacros", "genUse",
+        SPELLS to setOf("formSlotsBy", "smartModel", "cdLearn", "petSpellBy", "petDeadBy", "petSeenBy", "petNoneBy", "dpadZL", "srGone", "srBy", "srMacros", "genUse",
             "fix181", "keyProbe", "aclOurs", "aclReset1", "faceSwap", "faceCd", "combatFace", "macroRoom", "attack", "padLayout", "startOver",
             "castBarTab", "castBarShow", "castBarPShow", "holdGuide",       // m190: hold to cast's probe answer (m194: dropped at load)
             "holdN"),                                                       // m194: the add-on's copy of Settings' Hold time (the app re-sends it)
-        DB to setOf("pqol", "pskip", "npEnemies", "npFriends", "npFriendsOff", "npFriendsSet", "routeWp", "chatTop", "compassCal",
+        DB to setOf("pqol", "pskip", "pkeep", "npEnemies", "npFriends", "npFriendsOff", "npFriendsSet", "routeWp", "chatTop", "compassCal",
             "compassCam", "layV", "prdYv", "prdCurve", "camProbe", "calProbe", "qtDefaults", "chatStyleSet2", "cursorSoftSet",
-            "realmOf", "realmFixBak", "who"),     // Safety k6: the realms each name was seen with, and the orphan keys' fold backups;
+            "realmOf", "realmFixBak", "who",      // Safety k6: the realms each name was seen with, and the orphan keys' fold backups;
                                                   // k10: each character's GUID record (which key its settings live under)
+            "fsgCity",                            // Hub hub90: test builds' saved Smart Graphics city profiles (collected for a pack)
+            "fsgMeasure",                         // Hub hub91: a measurement's before-state, put back after a reload (never reset mid-way)
+            "psOwnHide"),                         // Hub hub92: Polestar's own hide WE made (true) / the player's "no"; the add-on hands it back itself
     )
 
     /** a character key as the add-on writes it ("Name-Realm"; [CharKey]: never a partial "Name-?" / "Name-_" one) */
@@ -171,6 +177,8 @@ object ResetPlan {
             "voiceTyping", "voiceLanguage", "minimapYd", "minimapIndoorYd", "worldMapFog", "avoidDanger", "chatDefaultInput", "theme",
             // 2026-11-23: an opt-in test graphics driver goes back to Recommended with the other settings
             GraphicsDriver.KEY,
+            // 1561: and the Duo default's record, so a reset tries DD-Turnip again
+            GraphicsDriver.KEY_DEFAULT_STATE,
             // 2026-11-27: the render size goes back to its default (720p) with the other settings
             RenderSize.KEY),
         exact("settings", null, "browserLogin", "windowsId", "windowsIdRan", "windowsIdRanAt", "windowsIdRanOk", GraphicsDriver.KEY_RAN,
@@ -183,11 +191,12 @@ object ResetPlan {
         char("gameui", Kind.SETTINGS, "mode."),
         char("gameui", Kind.LAYOUTS, "sw.*.", "hud.", "prdy.", "prdw.", "prds.", "mt.*."),
         exact("cast", Kind.SETTINGS, "buttonLayout", "abxyLocation", "holdTime"),     // m190: hold to cast's hold time
-        exact("home", Kind.SETTINGS, "pauseOverGame", "rankBadges"),
-        exact("home", Kind.LAYOUTS, "rest", "questMin", "questOverMap", "combatGrow", "swingTimer", "castBarSide", "castStrip", "castBarCombat",
+        exact("home", Kind.SETTINGS, "pauseOverGame", "rankBadges", "petBuffs"),
+        exact("home", Kind.LAYOUTS, "rest", HomeSettings.KEY_QUEST_MIN, HomeSettings.KEY_QUEST_SIZE, "questOverMap", "combatGrow", "swingTimer", "castBarSide", "castStrip", "castBarCombat",
             "castBarPartyShow",
             "clockHearth", "clockTeleport", "clockGold", "clockBags", "clockAmmo", "clockPet", "radialTap", "radialPickA", "spellTap", "spellPickA",
-            "classTapL", "classPickAL", "classTapR", "classPickAR", "pauseTap", "pausePickA"),
+            "classTapL", "classPickAL", "classTapR", "classPickAR", "pauseTap", "pausePickA",
+            HomeSettings.KEY_METER_MIN),                                         // the damage meter's fold (a player, 2026-11-08): Home's, as the swing timer
         // fix round 3: the first-login seed and 1517's unread "Mine" slots are the device's, never one character's ("This character" keeps them)
         device("home", Kind.LAYOUTS, HomeLayoutStore.KEY_DEFAULT, HomeLayoutStore.KEY_SLOTS_LEGACY, HomeLayoutStore.KEY_HELD),
         char("home", Kind.LAYOUTS, HomeLayoutStore.KEY_PREFIX),

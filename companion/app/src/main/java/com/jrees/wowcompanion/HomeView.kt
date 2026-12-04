@@ -78,7 +78,7 @@ class HomeView(
     /** the controller layout has come at least once: until then the Cast view says "Waiting" where the clock would stand */
     private var barsSeen = false
 
-    private enum class Part { BARS, QUESTS, CHAT, PARTY, MAP, AURAS, STRIP, CHAT_FULL, CAST2, FIGHT_CAST }
+    private enum class Part { BARS, QUESTS, CHAT, PARTY, MAP, AURAS, STRIP, CHAT_FULL, CAST2, FIGHT_CAST, METER, BUFFS }
 
     private val questPane = QuestPane(context)
     private val chatPane = ChatPane(context)
@@ -93,6 +93,13 @@ class HomeView(
     val partyMenu = PartyMenuView(context)
     /** the target radial's More: the target's whole menu as a list, in the party menu's place (TargetRadialView drives it) */
     val targetMenu = PartyMenuView(context, emptySet())
+    /** HOME'S DAMAGE METER (a player, 2026-11-08): the Character add-on's `dmeter` document, a widget at the foot of the chat's or the
+     *  map's column (HomeLayout.meter; Settings > Bottom screen > Home's "Damage meter" switches it, off by default) */
+    private val meter = DamageMeterLive()
+    private val meterView = DamageMeterView(context, meter)
+    /** HOME MODULES (the owner, test build 1550): the Buffs module of its own, or its line across the chat's top (in the party list it is
+     *  the list's own line: PartyModuleView.buffLine) */
+    private val buffsView = BuffsModuleView(context)
     /**
      * THE CHAT'S GLIDE (b-chat-slide; the user's pick: chat going full screen should move like the map's morph). The full chat is laid
      * out ONCE at its full size and its box glides between the chat pane's place and the frame, as the map's does: a rounded window
@@ -115,7 +122,9 @@ class HomeView(
     /** hub81 THE BREATH BAR (the user on test 1545: "It should show below the cast and swing bar"): the game's mirror timers right under
      *  the cast and swing line ([breathAnchor]: the fight strip while it carries the line, else the band's foot), one full-page layer
      *  over the parts; off in single screen mode (the host's top-screen window has it: [breathOn]) */
-    private val breathBar = BreathBarView(context, castView).also { it.anchor = { out -> breathAnchor(out) }; it.host = this }
+    private val breathBar = BreathBarView(context, castView).also { it.anchor = { out -> breathAnchor(out) }; it.inLine = { breathInLine }; it.host = this }
+    /** fix/breath-bar: the last [breathAnchor] gave the bar's own box in the band's cast line (at rest), not a line to hang under */
+    private var breathInLine = false
     /** false = the breath bar is not drawn on Home (single screen mode: under our top cast bar on the top screen instead) */
     var breathOn: Boolean
         get() = breathBar.enabledHere
@@ -123,7 +132,7 @@ class HomeView(
     // CLOSE is added last, so it is drawn above the module it closes
     private val views: Map<Part, View> = linkedMapOf(
         Part.BARS to barsSlot, Part.QUESTS to questPane, Part.CHAT to chatPane, Part.PARTY to partyView, Part.MAP to mapSlot,
-        Part.AURAS to auraPane, Part.STRIP to castStrip, Part.CAST2 to castStrip2, Part.CHAT_FULL to chatSlot,
+        Part.AURAS to auraPane, Part.METER to meterView, Part.BUFFS to buffsView, Part.STRIP to castStrip, Part.CAST2 to castStrip2, Part.CHAT_FULL to chatSlot,
         Part.FIGHT_CAST to fightStrip,
     )
 
@@ -162,8 +171,21 @@ class HomeView(
         else if (lent(castView) && castView.swingOn != HomeSettings.swingTimer)
             castView.swingOn = HomeSettings.swingTimer                                     // p-swing-timer: switched in a fight
         else if (laidGrow != HomeSettings.combatGrow) { laidGrow = HomeSettings.combatGrow; shown?.let { if (it.takeover) apply(it, animate = isShown) } }
+        // the damage meter switched on / off or folded (Settings, its menu in Edit Home, a tap on it): its column shared out again (on
+        // its own, after the chain above: a lay there already took the meter's height)
+        if (meterWanted() != laidMeterH) shown?.let { if (it.full == null || it.takeover) apply(it, animate = isShown) }
+        meterView.invalidate()
         invalidate()                                                     // r20: a clock extra switched on / off
+        partyView.invalidate(); auraPane.invalidate(); buffsView.invalidate()
     }
+
+    /**
+     * HOME MODULES (the owner's picks 2026-12-01): the Buffs module is on Home's page NOW - its own box laid (a column's foot or the
+     * chat's top line), or its line in the party list (the list laid, not single mode's dock). Then the small map draws no buff or
+     * debuff row (the module has them both); the module elsewhere or off Home: the map's rows as before.
+     */
+    fun buffsElsewhere(): Boolean = now.containsKey(Part.BUFFS) ||
+        (partyView.buffLine > 0f && !partyView.dockGround && partyView.visibility == View.VISIBLE && now.containsKey(Part.PARTY))
 
     /** the rest of the constructor's init (after the static listeners), in the same order as before */
     private fun homeInitRest() {
@@ -177,9 +199,17 @@ class HomeView(
         partyView.onCellTap = { i -> onPartyCell?.invoke(i) }
         partyView.onCellLong = { i -> onPartyLong?.invoke(i) }
         partyView.onTag = { on -> onPartyTag?.invoke(on) }
+        // HOME MODULES: the Buffs module's line in the party list and its own view - a tap opens the map's list on that aura
+        partyView.auras = auras
+        partyView.onBuffTap = { debuff, k -> auraPane.show(debuff, k) }
+        buffsView.auras = auras
+        buffsView.onTap = { debuff, k -> auraPane.show(debuff, k) }
+        meterView.onTap = { meterTap() }
+        meterView.folded = { HomeSettings.meterMin }
         // the card's CONTENT is the map's (its focus, its default focus): a change there re-lays Home when the card comes or goes
         // (p-card-invisible: it only redrew, and a pane laid without a card stayed GONE until a later quests document)
         mapView.onShownFocusChanged = { questPane.invalidate(); cardCheck("focus") }
+        mapView.onPinMoved = { questPane.postInvalidate() }           // the custom pin's card: its distance
         chatSlot.outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(v: View, o: android.graphics.Outline) {
                 val b = chatGlideBox
@@ -529,8 +559,12 @@ class HomeView(
             val r = now[p] ?: continue
             if (halfOf(p, r, w) == half) col += v to r
         }
-        val parts = col.filter { it.first.visibility == View.VISIBLE }.map { (_, r) -> ClassSlot.Area(r.left, r.top, r.right, r.bottom) }
+        val parts0 = col.filter { it.first.visibility == View.VISIBLE }.map { (_, r) -> ClassSlot.Area(r.left, r.top, r.right, r.bottom) }
         val bb = barsBottom()                                                   // (feat/fight-castbar: under a Top-screen fight's strip)
+        // fix/cast-glow: Across at the top goes up behind the band (barLift): the column's area starts under the band, as with no bar
+        val lifts = views.mapNotNull { (p, v) -> barLift(p, now[p]).takeIf { it < 0f && v.visibility == View.VISIBLE }?.let { v to it } }
+        val parts = if (lifts.isEmpty() || parts0.isEmpty()) parts0
+            else parts0 + ClassSlot.Area(parts0.minOf { it.left }, bb + g, parts0.maxOf { it.right }, bb + g + 1f)
         // feat/radial-castbar: Across's bar (no column's) drops below the page when the wheel is smaller with it there - the wheel then
         // takes its column's own square, down to where the column ended (as with no bar); a wheel that fits above it leaves it be
         val across = acrossBox(now)
@@ -585,9 +619,9 @@ class HomeView(
         // drop (wheelPart) is left as it is
         val riding = col.map { it.first }
         // (fix/party-drop-wheels: the foot list over Across's bar with it, the same motion and distance)
-        val drops = if (!open || !classDrop) emptyList()
+        val drops = (if (!open || !classDrop) emptyList()
             else views.mapNotNull { (p, v) -> barDrop(p, now[p]).takeIf { it > 0f && v.visibility == View.VISIBLE && v !in riding }?.let { v to it } } +
-                listOfNotNull(pd.takeIf { it > 0f }?.let { partyView as View to it })
+                listOfNotNull(pd.takeIf { it > 0f }?.let { partyView as View to it })) + (if (open) lifts.filter { it.first !in riding } else emptyList())
         if (!open && barsBack) partyRiding = false
         val back = if (!barsBack) emptyList()
             else strips.filter { it !in riding && (it.translationY != 0f || it.translationX != 0f) }.map { it as View to 0f } +
@@ -651,7 +685,13 @@ class HomeView(
      *  it, a top bar (Above the chat / the map) UP behind the grown band, which a drop swept down across the page over the radial */
     private fun barDrop(p: Part, r: RectF?): Float =
         if (r == null || laidHidden || (p != Part.STRIP && p != Part.CAST2)) 0f
-        else HomeSlide.barDrop(true, halfOf(p, r, width.toFloat()), r.top, frameH)
+        else HomeSlide.barDrop(true, halfOf(p, r, width.toFloat()), r.top, frameH, laidAcrossTop)
+    /** fix/cast-glow: how far UP part [p] laid at [r] goes for an open radial (Across at the top: HomeSlide.barLift), 0 = none */
+    private fun barLift(p: Part, r: RectF?): Float =
+        if (r == null || laidHidden || (p != Part.STRIP && p != Part.CAST2)) 0f
+        else HomeSlide.barLift(true, halfOf(p, r, width.toFloat()), r.top, r.bottom, UiKit.MODULE_GAP, laidAcrossTop)
+    /** fix/cast-glow: the bar laid is Across at the top (one bar of no column, under the band) */
+    private val laidAcrossTop: Boolean get() = laidTop && laidSide == CastStripModel.Side.BOTH && !laidSplit
     /** feat/radial-castbar: the box of the bar of no column (Across) laid on the page as [places] has it - the one a radial may ask to
      *  drop ([barDrop]); null = none there (Off, a column's bar, Split's halves - but those under Party mode's full-width foot list,
      *  [laidSplitUnderList] - slid away for a fight) */
@@ -681,7 +721,8 @@ class HomeView(
     private fun barAwaySync(places: Map<Part, RectF> = now) {
         // (the pause wheel's / the target radial's full slide: Across's bar always drops, pauseSlide)
         val drop = wheelOpen && wheelDrop || classOpen && classDrop || pauseT > 0f && (pauseSide > 0f && lbDrop || pauseSide <= 0f)
-        for ((p, v) in views) if (v is CastStripView) v.away = drop && barDrop(p, places[p]) > 0f
+        val anyOpen = wheelOpen || classOpen || pauseT > 0f
+        for ((p, v) in views) if (v is CastStripView) v.away = drop && barDrop(p, places[p]) > 0f || anyOpen && barLift(p, places[p]) < 0f
     }
     /**
      * the middle wheel's square for the page laid as [places]: as tall as the space under the bars allows (the user on test18: "I want
@@ -799,7 +840,8 @@ class HomeView(
                 .setInterpolator(Motion.curve()).withLayer()
             // feat/radial-castbar: Across's bar (no column's) slides down out of the way on the same motion, back up on the close
             if (p == Part.STRIP || p == Part.CAST2) {
-                val dy = if (open && wheelDrop) barDrop(p, r) else 0f
+                val lf = barLift(p, r)                                      // fix/cast-glow: Across at the top: up behind the band
+                val dy = if (open && lf < 0f) lf else if (open && wheelDrop) barDrop(p, r) else 0f
                 val below = (now[p]?.top ?: v.top.toFloat()) + v.translationY >= frameH - 0.5f
                 // a bar coming back up from below the page (a fight's end: wheelRefit) under the open wheel stays below it
                 if (dy > 0f && below) v.translationY = dy
@@ -912,7 +954,8 @@ class HomeView(
             val v = views[p] ?: continue
             val r = now[p] ?: continue
             val below = r.top + v.translationY >= frameH - 0.5f
-            val y = if (drop) slideDrop(p, r) * ee else if (!settled && below) v.translationY.also { if (it > 0f) down = true } else 0f
+            val lf = barLift(p, r)                                          // fix/cast-glow: Across at the top: up behind the band
+            val y = if (lf < 0f) lf * ee else if (drop) slideDrop(p, r) * ee else if (!settled && below) v.translationY.also { if (it > 0f) down = true } else 0f
             val half = halfOf(p, r, w)
             val x = if (half == HomeSlide.Half.NONE) v.translationX else HomeSlide.dx(half, lbPushL, lbPushR)
             if (v.translationX != x || v.translationY != y) { v.animate().cancel(); v.translationX = x; v.translationY = y }
@@ -1011,6 +1054,10 @@ class HomeView(
         if (mailOpen) { mailCard(false); return }
         // B closes the buff / debuff list first; while the list holds the controller its B comes through the guest (deselect first)
         if (auraPane.open != null) { if (!auraPane.padHeld) { auraPane.close(); onBHome?.invoke() }; return }
+        // feat/wheel-game-windows (the owner, 2026-12-02: "B closes back to Home as other rooms"): a game window the pause wheel opened
+        // (Collections, the Clock) and the game still shows: B closes it (the host taps the cell that clicks its own close button) and
+        // does nothing else of Home's
+        if (onBGameWindow?.invoke() == true) return
         if (flow.takeover) {
             val now = System.currentTimeMillis()
             // THE B RULE (the user, 2026-11-23: "our combat ruls where we press B and it grows back downwards"): In fights = Top screen
@@ -1041,6 +1088,8 @@ class HomeView(
 
     /** B took a full module or the buff list back to Home's rest while the disc showed B: the disc's press (MainActivity: strip.homePressed) */
     var onBHome: (() -> Unit)? = null
+    /** feat/wheel-game-windows: the host closes a game window the pause wheel opened (true = B was that, nothing else of Home's) */
+    var onBGameWindow: (() -> Boolean)? = null
     /**
      * THE CALENDAR BUTTON (the user, 2026-11-13: "The calender can be moved up to a button on the right side of the map name make it
      * small"; HomeCalendarButton): its touch (at rest and in a fight, the first touch) and the open map module cursor's A open the
@@ -1107,6 +1156,7 @@ class HomeView(
         applyDpad()                                                      // Track C: the D-pad's In-combat spells, in fights only
         topFightSync(fightWas, map.fight, map.combat)                    // the 11-23 B rule: the band follows the add-on's give-back / re-arm
         castView.commands = HomeFightFace.commandIcons(map)             // Track C: the companion's commands (overlays: the game's slot is empty)
+        castView.commandSpells = HomeFightFace.commandSpells(map)       // q9: a spell radial's command wears its picked spell (state, cooldown, rank)
         castView.overMacro = PadMapModel.overMacroKeys(map)            // PadMap m188: our overlay over the player's own macro (a corner mark)
         holdApply()                                                     // m190: the hold spells' badges (the state's tab)
     }
@@ -1468,8 +1518,12 @@ class HomeView(
         if (n == dockCastN) return
         dockCastN = n
         dockCastHeld = true
-        if (msg.optString("k") == "PAD2") onDockCastClose?.invoke()
+        val k = msg.optString("k")
+        if (onDockKey?.invoke(k) == true) return                          // round 2: the chat sheet's L / R (the host's)
+        if (k == "PAD2") onDockCastClose?.invoke()
     }
+    /** round 2: a press of the guest "home" while the corner's hold is the chat sheet's (L / R step its chips); true = taken */
+    var onDockKey: ((String) -> Boolean)? = null
 
     private fun dockCastAck(msg: JSONObject) {
         when (msg.optString("op")) {
@@ -1960,7 +2014,45 @@ class HomeView(
 
     /** character's `auras` document (a1): the player's buffs, debuffs and weapon enchants */
     fun onAuras(msg: JSONObject, current: Boolean) {
-        if (auras.update(msg, current, System.currentTimeMillis())) auraPane.invalidate()
+        if (auras.update(msg, current, System.currentTimeMillis())) { auraPane.invalidate(); partyView.invalidate(); buffsView.invalidate() }
+    }
+
+    // ---------------------------------------------------------------- THE DAMAGE METER (a player, 2026-11-08)
+
+    /** the meter's wanted height now ([DamageMeter.wanted]: 0 = no module - switched off, or nothing in the game's meter yet; Edit Home
+     *  lays its one line at the least) */
+    private fun meterWanted(): Float {
+        // HOME MODULES: on Home while the page has it ("+" adds it, the trash takes it); its size caps its rows (S: its one line)
+        val m = layoutNow().mod(HomeLayout.ModId.METER) ?: return 0f
+        return DamageMeter.wanted(true, meter.doc, meter.page, HomeSettings.meterMin || m.size == HomeLayout.ModSize.S, editLive(),
+            HomeModules.meterRows(m.size))
+    }
+    /** the height the last placing was made for (a document that keeps it only redraws the module) */
+    private var laidMeterH = 0f
+
+    /** the Character add-on's `dmeter` document (the block at the end of its Auras.lua): re-placed when the module's size changed,
+     *  else redrawn. A replayed fight line is not taken ([DamageMeterLive]), a replayed result is */
+    fun onDamageMeter(msg: JSONObject, current: Boolean) {
+        val was = meter.doc?.state
+        if (!meter.note(msg, current)) return
+        // each change of state once in the log (never a name): the device check reads "fight", "done", "off (api)" here
+        meter.doc?.let { d -> if (d.state != was) Log.i(TAG, "damage meter: ${d.state.name.lowercase()}${d.why?.let { " ($it)" } ?: ""}" +
+            " ${d.v}${if (d.hidden > 0) ", ${d.hidden} hidden" else ""}") }
+        meterChanged()
+    }
+
+    private fun meterChanged() {
+        // only where the module is placed (not under a module full screen: its close places it)
+        if (shown != null && meterWanted() != laidMeterH && (flow.full == null || flow.takeover)) changed()
+        meterView.invalidate()
+    }
+
+    /** a tap on the meter: Damage -> Healing (when someone healed) -> folded -> Damage ([DamageMeter.next]); the app's view only */
+    private fun meterTap() {
+        val (page, folded) = DamageMeter.next(meter.doc, meter.page, HomeSettings.meterMin)
+        meter.page = page
+        HomeSettings.meterMin = folded                 // kept across restarts, as the quest card's fold (its listener re-lays Home)
+        meterChanged()
     }
 
     /** character's `auraack`: the pick's ok fires the cancel tap; a refusal says why */
@@ -2039,7 +2131,7 @@ class HomeView(
     }
 
     // ps3 (the user, 2026-11-11): a quest picked on Home is the player's choice: the Polestar row lets go until the next login
-    private fun focus(id: Int) { mapView.psRelease(); focusQuest(id) { questPane.note(it) } }
+    private fun focus(id: Int) { mapView.psRelease(); mapView.pinRelease(); focusQuest(id) { questPane.note(it) } }
 
     /**
      * ONE FOCUS PATH for every room (Home's quest list; the Map room's numbered bubbles and its left list, LATER item 10): make quest
@@ -2296,6 +2388,7 @@ class HomeView(
         if (shown != null && (combat || placed && (n != laidPartyN || on != laidPartyOn || (p?.viewPet == true) != laidPartyPet || partyModeNow(flow.screen) != laidPartyMode
                 || PARTY_MODULE != laidPartyModule))) changed()
         partyView.invalidate()
+        auraPane.invalidate()                                             // HUNTER PET BUFFS: a pet out / gone moves the buffs
         shown?.let { partyStripSync(it) }
         castStripFight()                                                  // cb15: Party mode on / off: the bar's Party layer and its fight rule
         holdApply()                                                       // the 1530 audit: Party mode on / off: the hold badges go / come back
@@ -2353,8 +2446,16 @@ class HomeView(
     private fun places(s: HomeScreen, w: Float, h: Float): Map<Part, RectF> {
         val l = layoutNow(s)
         placedRec = l                                                        // feat/top-castbar: the record [apply]'s line rule reads
+        // HOME MODULES: the Buffs module's look for this page (the party list's line, its own module's lines, the chat's top line)
+        val bm = HomeLayoutSolver.chatless(l).mod(HomeLayout.ModId.BUFFS)
+        partyView.buffLine = if (bm?.dock == HomeLayout.ModDock.IN_PARTY) PartyLayout.LINE else 0f
+        buffsView.lines = bm?.let { if (it.dock == HomeLayout.ModDock.IN_CHAT) 1 else HomeModules.buffsLines(it.size) } ?: 2
+        buffsView.inChat = bm?.dock == HomeLayout.ModDock.IN_CHAT
+        buffsView.editing = edit != null
         val full = s.full != null && !s.takeover
         var partyIn: HomeLayoutSolver.Party? = null
+        // the damage meter's wanted height (none under a module full screen: its close lays it again)
+        val meterH = if (full) 0f else meterWanted().also { laidMeterH = it }
         if (!full) {
             laidCardH = cardHeight()
             laidOverMap = cardOverMap()
@@ -2373,8 +2474,12 @@ class HomeView(
         // page as its fight does, the party list filling the strip (the 1519 integration)
         val r = HomeLayoutSolver.places(l, HomeLayoutSolver.State(w, h, UiKit.MODULE_GAP, full = s.full, takeover = s.takeover || previewTakeover(),
             card = homeCard() != null, cardH = laidCardH.coerceAtLeast(0f), auraOpen = auraPane.open != null, party = partyIn,
-            partyOn = partyLaidOn(), castHidden = !full && castHiddenNow(), partyFight = partyFightNow() || previewPartyFight()))
+            partyOn = partyLaidOn(), castHidden = !full && castHiddenNow(), partyFight = partyFightNow() || previewPartyFight(),
+            keepBand = editKeepBand(), meter = meterH))
+        // HOME MODULES: the party list's buff line as the solver laid it (none where the page had no room for it)
+        if (!full) partyView.buffLine = r.partyLine
         placedAway = !full && r.away
+        placedEmptyBand = if (full) null else r.emptyBand
         laidPartyPen = editPartyLook()
         if (!full) laidPartyWide = r.partyWide
         // party sizing: the rows' height the picks laid when it is not the mode's own (a Top fight's fill: the view fills its box)
@@ -2416,6 +2521,13 @@ class HomeView(
      *  [placedAway] the last [places]' answer (chatPaneBox asks places too: only apply moves [laidAway]) */
     private var laidAway = false
     private var placedAway = false
+    /** EDIT HOME'S EMPTY BOX (the user, 2026-11-30): the band's rest room the page keeps empty while Edit Home lays a Top-screen page
+     *  (HomeLayoutSolver.Result.emptyBand) - [placedEmptyBand] the last [places]' answer, [laidEmptyBand] the page [apply] laid; null =
+     *  none (play, Edit Home parked or closed, the band on the page) */
+    private var placedEmptyBand: HomeLayoutSolver.Box? = null
+    private var laidEmptyBand: HomeLayoutSolver.Box? = null
+    /** Edit Home is open and live (not parked by a fight or another room): an away page keeps the band's room ([HomeLayoutSolver.State.keepBand]) */
+    private fun editKeepBand(): Boolean = edit?.let { !it.parked } == true
     /** feat/top-castbar: the record the last [places] laid (TopCombatBar.lineAt: where the band's cast line is) */
     private var placedRec: HomeLayout? = null
     /** the overall fraction (0..1) a Top-screen slide had reached when the next apply cancelled it, and its way; -1 = none */
@@ -2543,7 +2655,11 @@ class HomeView(
     }
 
     /** the bar's touch gate for Home's fight now (no re-lay: [apply] calls this before it lays the page) */
-    private fun castStripGate() { val h = castHiddenNow(); for (st in strips) st.fight(castCombatNow(), fightShown(), castPartyKeep(), h) }
+    private fun castStripGate() {
+        // the vision's corner clusters (lent): the player's In combat setting itself (the user's pick: "Follow the setting")
+        if (SingleVision.on && docked(castStrip)) { val h = dockCastHidden(); for (st in strips) st.fight(HomeSettings.castBarCombat, fightShown(), castPartyKeep(), h); return }
+        val h = castHiddenNow(); for (st in strips) st.fight(castCombatNow(), fightShown(), castPartyKeep(), h)
+    }
     /** cb15 (Option C, Bar in Party mode): Party mode on and its bar setting on: the bar stays in fights and its Party layer shows */
     private fun castPartyKeep(): Boolean = renderLook?.castSide == null && party.party?.onLive == true && HomeSettings.castBarPartyShow
 
@@ -2680,6 +2796,7 @@ class HomeView(
         val to = places(s, w, h)
         val laidRec = placedRec ?: layoutNow(s)
         laidAway = placedAway
+        laidEmptyBand = placedEmptyBand
         val away = laidAway
         // the fight strip (HomeLayoutSolver.hasFightStrip): this record has one; it carries the band's line while the page is away and
         // all through a slide (up from the band's foot into its place, back down with it), the band's own line left out meanwhile
@@ -3011,9 +3128,9 @@ class HomeView(
     /** the quest module's height: the card's at Home's scale */
     private fun cardHeight(): Float = when {
         homeCard() == null -> 0f                                                          // b125: no focused quest, no card
-        HomeSettings.questMin ->                                                             // b125: minimized (the kit's height)
-            UiKit.questCardHeight(homeCard(), UiKit.CARD_HOME_SCALE, collapsed = true)
-        else -> UiKit.questCardHeight(homeCard(), UiKit.CARD_HOME_SCALE)
+        // b125: minimized (the kit's height); ps7: + its one line; r1556: the name only (QuestCardSize)
+        else -> HomeSettings.questSize.let { z ->
+            UiKit.questCardHeight(homeCard(), UiKit.CARD_HOME_SCALE, collapsed = z.collapsed, keepLine = z.keepLine) }
     }
     private var laidCardH = -1f
     /** where the last layout put the card (a Settings change re-lays only when it moved) */
@@ -3227,7 +3344,8 @@ class HomeView(
     private fun barsFoot(places: Map<Part, RectF>): Float {
         val b = (places[Part.BARS]?.bottom ?: 0f).coerceAtLeast(0f)
         val s = places[Part.FIGHT_CAST]?.takeIf { fightStrip.on && it.top >= -0.5f }?.bottom ?: 0f
-        return maxOf(b, s)
+        // (Edit Home's empty box: the band's room kept at the top of the page)
+        return maxOf(b, s, laidEmptyBand?.b ?: 0f)
     }
     /**
      * hub81: the cast and swing line's box as laid NOW (the breath bar hangs a gap under it): the fight strip while it carries the line
@@ -3235,6 +3353,7 @@ class HomeView(
      * top while the band is away with no strip; false = no band laid (a module full screen) - no breath bar on Home then
      */
     private fun breathAnchor(out: RectF): Boolean {
+        breathInLine = false
         val strip = now[Part.FIGHT_CAST]?.takeIf { fightStrip.on && it.top >= -0.5f }
         if (strip != null) { out.set(strip); return true }
         val b = now[Part.BARS] ?: return false
@@ -3243,8 +3362,32 @@ class HomeView(
         // the band away with no strip (Cast bar in fights = Top screen: the line is on the top screen): the bar across Home's top
         if (b.bottom <= 0f) { out.set(b.left + 8f * s, 0f, b.right - 8f * s, 0f); return true }
         out.set(b.left + 8f * s, b.bottom - CastBarPlace.REST_STRIP * s, b.right - 8f * s, b.bottom)
+        // fix/breath-bar (the user, 2026-12-01: "the breath bar clips out of combat instead of going where the cast bar should go"): at
+        // rest the cast bar is the band's own line under the buttons; hung a gap under the band's foot the bar lay over the chat's and the
+        // map's tops. With no cast on that line it takes the line's place instead - the cast bar's left, right and foot, as tall as the
+        // band's room under its lowest button allows (never less than the line, never more than the bar's own height). A cast showing
+        // there keeps the line: the bar hangs under it as before until the cast is done
+        if (!castView.castShowing()) {
+            val foot = b.bottom - CastBarPlace.GAP * s
+            val room = foot - (breathButtonsFoot(b) + BREATH_BTN_GAP * s)
+            val h = room.coerceIn(CastBarPlace.BAR * s, BreathBarView.BAR_H * s)
+            out.set(b.left + 8f * s, foot - h, b.right - 8f * s, foot)
+            breathInLine = true
+        }
         return true
     }
+    /** fix/breath-bar: the lowest of the band's 8 buttons' feet (Home's px; the band's top when none is laid) */
+    private fun breathButtonsFoot(b: RectF): Float {
+        if (!lent(castView) || castView.parent !== barsSlot || castView.layout == CastView.Layout.FULL || castView.width <= 0) return b.top
+        var foot = b.top
+        for (pos in 0 until 8) {
+            castView.slotRect(pos, bandSlotBox)
+            foot = maxOf(foot, b.top + bandSlotBox.bottom)
+        }
+        return foot
+    }
+    /** fix/breath-bar: the least room (frame px) kept between the band's lowest button and the breath bar laid in the cast line */
+    private val BREATH_BTN_GAP = 2f
     /** the band and the fight strip (its line): never a column's part - they stay put when the columns part or slide */
     private fun bandPart(p: Part): Boolean = p == Part.BARS || p == Part.FIGHT_CAST
     private var pauseMap = floatArrayOf(0f, 0f, 1f)
@@ -3366,7 +3509,9 @@ class HomeView(
                 // (a bar still on its way back from a wheel just closed - its animator - is stopped: this slide places it now)
                 if (t > 0f) v.animate().cancel()
                 val dy = slideDrop(p, r)
-                if (dy > 0f || r != null && laidSide == CastStripModel.Side.BOTH && !laidSplit) {
+                val lf = barLift(p, r)                                      // fix/cast-glow: Across at the top: up behind the band
+                if (lf < 0f) { v.translationX = 0f; v.translationY = if (t <= 0f) 0f else lf * pauseDropK }
+                else if (dy > 0f || r != null && laidSide == CastStripModel.Side.BOTH && !laidSplit) {
                     val to = dy * pauseDropK
                     val at = y0.coerceAtLeast(0f)
                     v.translationX = 0f
@@ -3399,7 +3544,7 @@ class HomeView(
                 // way on the sides' curve when the picture needs the room (lbFit), so it keeps its full size
                 // (a bar still on its way back from a wheel just closed - its animator - is stopped: this slide places it now)
                 if (bar && t > 0f) v.animate().cancel()
-                v.translationY = if (lbDrop) slideDrop(p, r) * ee else 0f
+                v.translationY = if (bar && barLift(p, r) < 0f) barLift(p, r) * ee else if (lbDrop) slideDrop(p, r) * ee else 0f
                 // fix/party-drop-wheels: the foot list over Across's bar ([pauseParty]) never sideways here: it stays with the bar when the
                 // picture fits over both, else goes straight down below the page with it on the sides' curve ([lbFit])
                 if (p == Part.PARTY && pauseParty) {
@@ -3617,6 +3762,7 @@ class HomeView(
         }
         override fun poke() = editKick()
         override fun solve(l: HomeLayout): Map<HomePart, HomeLayoutSolver.Box> = solveFor(l)
+        override fun buffsLine(): RectF? = if (now.containsKey(Part.BUFFS)) null else buffsBox()
         override val geo: HomeEditModel.Geo get() = editGeo
         override fun run(fx: List<HomeEditModel.Fx>) = editRun(fx)
         override fun menuRows(s: EditStop): List<MenuRow> = editMenuRows(s)
@@ -3689,7 +3835,8 @@ class HomeView(
             chip?.let { HomeLayoutSolver.Box(it.left, it.top, it.right, it.bottom) }, diamonds, grown, m.fightPreview,
             away = b.bottom <= 0f,                                        // Top screen's preview: the band above the page
             // (ruling D 2026-11-25: the strip pencil full size everywhere - the party list's pencil is at the list's right end)
-            strip = now[Part.FIGHT_CAST]?.takeIf { fightStrip.on && it.top >= -0.5f }?.let { HomeLayoutSolver.Box(it.left, it.top, it.right, it.bottom) })
+            strip = now[Part.FIGHT_CAST]?.takeIf { fightStrip.on && it.top >= -0.5f }?.let { HomeLayoutSolver.Box(it.left, it.top, it.right, it.bottom) },
+            empty = laidEmptyBand)
         fun rf(x: HomeLayoutSolver.Box) = RectF(x.l, x.t, x.r, x.b)
         // fix/fight-pencil-strip (the user's pick 2026-11-23, "Hold still until closed"): with the fight pencil's bubble open the pencil
         // stays where it was at the open (HomeEditModel.fightPenHold) - the strip laid or taken away by the bubble's Cast bar / Swing timer
@@ -3707,7 +3854,7 @@ class HomeView(
             }
         }
         return HomeEditView.BandGeo(RectF(b), pad, face, rf(pieces.padPen), rf(pieces.facePen), pieces.look?.let { rf(it) },
-            fightPen?.let { rf(it) }, extras, plus, diamonds, chip, keys)
+            fightPen?.let { rf(it) }, extras, plus, diamonds, chip, keys, empty = laidEmptyBand?.let { rf(it) })
     }
 
     /** P2: the extras now for edit mode's model (Settings' clock rows: on, hidden) - fed before every input reaches it */
@@ -3742,6 +3889,9 @@ class HomeView(
             editBand()
             return m.extraRow.mapNotNull { bandCells[it]?.centerX() }
         }
+        // HOME MODULES: the trash's drop zone (the band's right corner) and a laid part's box (the Buffs module's drag)
+        override fun trash(): HomeLayoutSolver.Box? = editView.trashBox()?.let { HomeLayoutSolver.Box(it.left, it.top, it.right, it.bottom) }
+        override fun part(p: HomePart): HomeLayoutSolver.Box? = PART_OF[p]?.let { now[it] }?.let { HomeLayoutSolver.Box(it.left, it.top, it.right, it.bottom) }
     }
 
     /** the page's state now, as [places] hands it to the solver (for a drop well and a drop's check) */
@@ -3751,7 +3901,8 @@ class HomeView(
         // (edit tabs: the tab's own state - In combat's takeover, Party mode's fight preview - since its widgets are moved there too)
         return HomeLayoutSolver.State(width.toFloat(), frameH, UiKit.MODULE_GAP, takeover = flow.takeover || previewTakeover(),
             card = homeCard() != null, cardH = laidCardH.coerceAtLeast(0f), auraOpen = auraPane.open != null, party = partyIn,
-            partyOn = partyLaidOn(), castHidden = castHiddenNow(), partyFight = partyFightNow() || previewPartyFight())
+            partyOn = partyLaidOn(), castHidden = castHiddenNow(), partyFight = partyFightNow() || previewPartyFight(),
+            keepBand = editKeepBand(), meter = meterWanted())
     }
     private fun solveFor(l: HomeLayout): Map<HomePart, HomeLayoutSolver.Box> =
         HomeLayoutSolver.places(HomeLayoutRules.shown(l.copy(rest = flow.rest)), solveState(l)).boxes
@@ -3768,10 +3919,11 @@ class HomeView(
             quickInput = Settings.chatDefaultInput == "quick",
             talk = if (who != null && d?.want == true && d.colOn != null) HomeSettings.holdTalk(who) else null,
             talkSendNow = who != null && HomeSettings.talkSendNow(who),
-            folded = HomeSettings.questMin, zoomOut = Settings.minimapYd, zoomIn = Settings.minimapIndoorYd,
+            cardSize = HomeSettings.questSize, zoomOut = Settings.minimapYd, zoomIn = Settings.minimapIndoorYd,
             castShowInFight = CastStripModel.showOf(HomeSettings.castBarCombat), castParty = HomeSettings.castBarPartyShow,
             toolbarOn = d?.want == true, toolbarAvail = d?.colOn != null, rest = HomeSettings.rest, rankBadges = HomeSettings.rankBadges,
             fightBand = HomeSettings.fightBand, swing = HomeSettings.swingTimer, ct = d?.ct, fightCast = HomeSettings.fightCast, cc = d?.cc,
+            meter = true, meterFolded = HomeSettings.meterMin,
             fightPreview = edit?.fightPreview == true)
     }
     private fun editMenuRows(s: EditStop): List<MenuRow> {
@@ -3806,6 +3958,8 @@ class HomeView(
         Log.i(TAG, "home edit: open on ${start.name.lowercase()}${if (lift) " (lifted)" else ""}, ${HomeLayoutJson.json(saved)}")
         editMotionStart(start)
         editRun(m.startOn(start, lift))
+        // the damage meter's stand-in (DamageMeter.wanted: one line at the least while editing) comes with edit mode
+        if (laidMeterH != meterWanted()) editRelay(Motion.MODULE_OPEN)
         liveDraft = m.draft
         onEditChanged?.invoke(true)
         onEditLive?.invoke(true)
@@ -4151,6 +4305,8 @@ class HomeView(
                 editRoomBarSync()                                           // (the D-pad's pictures: that tab's sides - HomeTab.dpadPreview)
                 editRelay(Motion.MODULE_OPEN, force = true)
             }
+            // HOME MODULES: the lifted widget over the trash or back off it (the bin's lid; the chrome redraws)
+            is HomeEditModel.Fx.Trash -> Log.i(TAG, "home edit: over the trash ${f.on}")
         }
         m?.let { m2 -> if (m2.drag != null) { editUi.removeCallbacks(dragTick); editUi.postDelayed(dragTick, HomeEditModel.HOVER_MS + 4L) } }
         m?.let { editPersist(it) }                                        // 1518: a settled change is saved as it is made
@@ -4183,7 +4339,7 @@ class HomeView(
         val c = stopBox(s) ?: return null
         val cx = c.centerX(); val cy = c.centerY()
         val pts = ArrayList<Triple<Int, Float, Float>>()
-        for (k in listOf(EditStop.CHAT, EditStop.MAP, EditStop.QUEST, EditStop.CAST, EditStop.PARTY))
+        for (k in listOf(EditStop.CHAT, EditStop.MAP, EditStop.QUEST, EditStop.CAST, EditStop.PARTY, EditStop.METER, EditStop.BUFFS))
             stopBox(k)?.let { pts += Triple(k.key, it.centerX(), it.centerY()) }
         val bar = roomBar
         val xs = bar?.slotCentres().orEmpty()
@@ -4200,14 +4356,25 @@ class HomeView(
         EditStop.CHAT -> now[Part.CHAT]; EditStop.MAP -> now[Part.MAP]; EditStop.QUEST -> now[Part.QUESTS]
         EditStop.CAST -> now[Part.STRIP] ?: now[Part.CAST2]
         EditStop.PARTY -> now[Part.PARTY]
+        EditStop.METER -> now[Part.METER]
+        EditStop.BUFFS -> buffsBox()
         EditStop.DIVIDER -> editView.dividerBox()
         else -> null
     }
     /** the part whose pose [s]'s chrome is drawn through (HomeEditView.poseOf's) */
     private fun stopPart(s: EditStop): Part? = when (s) {
         EditStop.CHAT -> Part.CHAT; EditStop.MAP -> Part.MAP; EditStop.QUEST -> Part.QUESTS
-        EditStop.CAST -> Part.STRIP; EditStop.PARTY -> Part.PARTY
+        EditStop.CAST -> Part.STRIP; EditStop.PARTY -> Part.PARTY; EditStop.METER -> Part.METER
+        EditStop.BUFFS -> if (now.containsKey(Part.BUFFS)) Part.BUFFS else Part.PARTY
         else -> null
+    }
+    /** HOME MODULES: the Buffs module's box now - its own view's, or its line in the party list (Home's px) */
+    private fun buffsBox(): RectF? {
+        now[Part.BUFFS]?.let { return it }
+        val pb = now[Part.PARTY] ?: return null
+        if (partyView.buffLine <= 0f) return null
+        val z = partyView.module().buffs ?: return null
+        return RectF(pb.left + z.l, pb.top + PartyModuleView.RISE + z.t, pb.left + z.r, pb.top + PartyModuleView.RISE + z.b)
     }
     /** [s]'s whole pose now (HomeEditView draws its chrome through it: the scale, the turn, the move, the finger's carry) into [out];
      *  its scale is the return (1 = none) */
@@ -4332,6 +4499,8 @@ class HomeView(
         Part.PARTY -> HomeEditMotion.PARTY
         Part.CHAT_FULL -> -1
         Part.FIGHT_CAST -> -1                                             // the fight strip: no widget (the band's line, laid by the fight)
+        Part.METER -> HomeEditMotion.METER
+        Part.BUFFS -> HomeEditMotion.BUFFS
     }
     /** the box [p]'s pose turns about (its key's widget: the map for its riders, both halves for a Split bar) into [out] */
     private fun ownerBox(p: Part, out: RectF): Boolean {
@@ -4444,7 +4613,10 @@ class HomeView(
      */
     private fun editPress(key: String, k: Int) {
         when (key) {
-            HomeEditModel.K_FOLD -> { HomeSettings.questMin = if (k < 0) !HomeSettings.questMin else k == 0; changed() }
+            // r1556: the card's three sizes (-1 = the tap's step, else the size's index: QuestCardSize.WORDS)
+            HomeEditModel.K_FOLD -> { HomeSettings.questSize = HomeEditModel.foldPress(HomeSettings.questSize, k); changed() }
+            // the damage meter's fold (its listener lays Home again: homeSettingsChanged)
+            HomeEditModel.K_METER_FOLD -> HomeSettings.meterMin = k == 0
             HomeEditModel.K_CAST_FIGHT -> HomeSettings.castBarCombat = if (k == 0) CastStripModel.Combat.STAY else CastStripModel.Combat.HIDE
             HomeEditModel.K_CAST_PARTY -> HomeSettings.castBarPartyShow = k == 0
             else -> onEditPress?.invoke(key, k) ?: BottomTiles.press("", key, k, BottomTiles.Env(padMap?.dpad, GameUi.character)) { }
@@ -4476,7 +4648,7 @@ class HomeView(
     }
     /** what [places] laid besides the record: the card's height, the bar's side (a settle lays these again) */
     private fun laidChanged(): Boolean = laidSide != castSideNow() || (layoutNow().cast == HomeLayout.CastDock.SPLIT) != laidSplit ||
-        layoutNow().cast.top != laidTop
+        layoutNow().cast.top != laidTop || laidMeterH != meterWanted()
 
     /** refused (a fight, a dimmed choice): the widget's edge red for FLASH_MS, nothing else */
     private fun editRefuse(s: EditStop?) {
@@ -4599,7 +4771,8 @@ class HomeView(
     }
     private fun baseOf(s: EditStop): RectF? = when (s) {
         EditStop.CHAT -> now[Part.CHAT]; EditStop.MAP -> now[Part.MAP]; EditStop.QUEST -> now[Part.QUESTS]
-        EditStop.CAST -> now[Part.STRIP]; EditStop.PARTY -> now[Part.PARTY]; else -> null
+        EditStop.CAST -> now[Part.STRIP]; EditStop.PARTY -> now[Part.PARTY]; EditStop.METER -> now[Part.METER]
+        EditStop.BUFFS -> now[Part.BUFFS]; else -> null
     }
     /** the parts a widget moves with it (the map takes its buffs and the card over it) */
     private fun partOf(s: EditStop, p: Part): Boolean = when (s) {
@@ -4608,6 +4781,8 @@ class HomeView(
         EditStop.QUEST -> p == Part.QUESTS
         EditStop.CAST -> p == Part.STRIP || p == Part.CAST2
         EditStop.PARTY -> p == Part.PARTY
+        EditStop.METER -> p == Part.METER
+        EditStop.BUFFS -> p == Part.BUFFS
         else -> false
     }
 
@@ -5244,7 +5419,7 @@ class HomeView(
             set(v) { if (field != v) { field = v; invalidate() } }
         /** test 1536 (the user: "Make the font on the active quest smaller so that the quest tab is the same size as the map"): the
          *  card's type in the quest dock at UiKit.CARD_DOCK_SCALE, the dock the map's own size (SinglePlayLayout), never folded there */
-        private val cardScale: Float get() = if (docked) UiKit.CARD_DOCK_SCALE else UiKit.CARD_HOME_SCALE
+        private val cardScale: Float get() = if (docked) dockCardScale() else UiKit.CARD_HOME_SCALE
 
         private fun state(q: HomeQuest) = if (q.ready) UiKit.Quest.TURN_IN else UiKit.Quest.PROGRESS
 
@@ -5273,16 +5448,18 @@ class HomeView(
             // ONE card the Map room's list draws too (Map's focusedCard(): the same object, number and colour), at CARD_HOME_SCALE; the
             // empty card ("No focused quest") when there is none. The pane IS the card's box (places() sizes it by questCardHeight).
             // b125: minimized = the title row only once the shrink has landed; while the box eases the kit fades the objective lines
-            // with the room they have (UI Art), so no half line peeks
+            // with the room they have (UI Art), so no half line peeks. r1556: three sizes (QuestCardSize.look: the size's own look at
+            // rest, the bigger one while the box is still shrinking to it); the quest dock (single screen mode) is never folded
             val q = homeCard()
-            val folded = HomeSettings.questMin && !docked &&
-                h <= UiKit.questCardHeight(q, UiKit.CARD_HOME_SCALE, collapsed = true) + 0.5f
+            val look = if (docked) QuestCardSize.FULL else HomeSettings.questSize.look(h,
+                UiKit.questCardHeight(q, UiKit.CARD_HOME_SCALE, collapsed = true, keepLine = true),
+                UiKit.questCardHeight(q, UiKit.CARD_HOME_SCALE, collapsed = true, keepLine = false))
             // q64 (the user, 2026-11-17: "I didnt want the rewards on the quests in the home page ... showing the Icon for if there is a
             // usable quest Item"): no reward line; the quest's item at the card's right edge, redrawn while its cooldown runs
             if (!cardHidden) UiKit.questCard(c, RectF(0f, 0f, w, h), q, scale = cardScale,
                 bgAlpha = if (docked) SinglePlayLayout.CARD_ALPHA
                     else if (cardOverMap()) lerp(UiKit.CARD_OVER_MAP_ALPHA.toFloat(), 255f, plate).toInt() else 255,
-                collapsed = folded, itemButton = true)
+                collapsed = look.collapsed, itemButton = true, keepLine = look.keepLine, glassPlate = docked && SingleVision.on)
             if (!cardHidden && q?.item?.let { QuestItem.Cd.left(it.id) > 0.0 } == true) postInvalidateDelayed(250L)
             val n = noteText
             if (n != null && System.currentTimeMillis() < noteUntil) {
@@ -5348,7 +5525,8 @@ class HomeView(
             // more of the minimap. tapping it again should restore its full size"): over the map a tap folds the card to its title line
             // and back (the pane's box shrinks; the card's own clip hides the objectives). The old layout still opens the Quests room
             // both places fold (the user 2026-10-09: the Chat placement keeps "its minimize-on-tap")
-            HomeSettings.questMin = !HomeSettings.questMin; changed()
+            // r1556 (the user's pick "Tap cycles all 3"): full -> the name and its one line -> the name only -> full
+            HomeSettings.questSize = HomeSettings.questSize.next(); changed()
         }
     }
 
@@ -5378,7 +5556,8 @@ class HomeView(
             // the game's world notice (the shard transfer's countdown) pinned at the top of the well; the log starts under it
             // chat40: the Battle.net friend notices under it ([drawNotices])
             val top = pad + drawNotices(c, RectF(pad, pad, w - pad, h - pad), bang, false, this)
-            tp.textSize = if (dockGround) SingleType.BODY else 27f      // the tidy pass: the docks' one body size (SingleType)
+            // the tidy pass: the docks' one body size (SingleType), x the single layout editor's chat text (SingleLayout)
+            tp.textSize = if (dockGround) SingleLayout.textPx(SingleLayout.Part.CHAT) else 27f
             val width = (w - 2f * pad).toInt().coerceAtLeast(10)
             var y = h - pad
             c.save(); c.clipRect(pad, top, w - pad, h - pad)
@@ -5386,6 +5565,7 @@ class HomeView(
                 // the Chat room's checklist (the user, 2026-11-16: "check ... all of the message types that I care about seeing"): the
                 // pane shows the same types the room does
                 if (!ChatFilter.shows(l.ch, l.chan)) continue
+                if (dockGround && sheetChip != 0 && !SingleRound2.chipShows(sheetChip, l.ch, l.chan)) continue      // round 2's chips
                 var lay = layoutOf(l, width)
                 if (y - lay.height < top) {
                     // a message too long for what is left is NEVER dropped (tracking 17:21: the player could miss a whisper):
@@ -5627,8 +5807,10 @@ class HomeView(
             cells.clear()
             // b128 (UI Art's check of the open list): the other kind's row lies under the open list's see-through plate, so it is
             // not drawn meanwhile (a dark square showed through the list's corner)
-            if (nb > 0 && open != true) auraRow(c, auras.shownBuffs, false, buffTop(), w - 12f, buffBox, now)
-            if (nd > 0 && open != false) auraRow(c, auras.shownDebuffs, true, h - 4f, (if (zoomOut.isEmpty) w - 4f else zoomOut.left) - 12f, debuffBox, now)
+            // HOME MODULES: the Buffs module on the page has them both (buffsElsewhere): the map draws neither row
+            val away = buffsElsewhere()
+            if (nb > 0 && open != true && !away) auraRow(c, auras.shownBuffs, false, buffTop(), w - 12f, buffBox, now)
+            if (nd > 0 && open != false && !away) auraRow(c, auras.shownDebuffs, true, h - 4f, (if (zoomOut.isEmpty) w - 4f else zoomOut.left) - 12f, debuffBox, now)
             if (open == null) warning(c, if (buffBox.isEmpty) buffTop() else buffBox.bottom, if (debuffBox.isEmpty) h - 4f else debuffBox.top)
             val which = open ?: return
             list(c, which, w, h, now)
@@ -5645,6 +5827,14 @@ class HomeView(
         private val buffRects = ArrayList<RectF>(); private val debuffRects = ArrayList<RectF>()
 
         /** the open map closed: the cursor leaves the auras */
+        /** round 2's map sheet: its side column's data - the auras' icons, the cursor (an aura's index, buffs first; -1 none), the
+         *  mail and the Calendar stops (shown, lit) */
+        fun sheetSide(): SheetSide {
+            val b = auras.shownBuffs.map { it.icon }; val d = auras.shownDebuffs.map { it.icon }
+            val cur = fullCur?.let { (deb, i) -> if (deb) b.size + i else i } ?: -1
+            return SheetSide(zoneText, b, d, cur, mailShows(), calShows(), mailCur, calCur)
+        }
+
         fun leaveFull() { fullCur = null; calCur = false; mailCur = false; mailCard(false); close(); if (lent(mapView)) mapView.hostZoomHidden = false }
 
         /** the open map's buffs page has somewhere to land: an aura, the mail envelope or the Calendar button */
@@ -5923,7 +6113,8 @@ class HomeView(
                 val under = maxOf(buffBox.bottom, debuffBox.bottom, FULL_TOP) + 10f
                 panel.set(w - FULL_LIST_W, under, w - 16f, h - 16f)
             } else
-            panel.set(4f, if (debuff) BTN_TOP else buffBox.bottom + 6f, w - 4f, if (debuff) debuffBox.top - 6f else h - 4f)
+            panel.set(4f, if (debuff) BTN_TOP else if (buffBox.isEmpty) buffTop() else buffBox.bottom + 6f, w - 4f,
+                if (debuff && !debuffBox.isEmpty) debuffBox.top - 6f else h - 4f)     // (HOME MODULES: no debuff row on the map - the list to the foot)
             if (panel.height() < MIN_PANEL) { if (debuff) panel.top = panel.bottom - MIN_PANEL else panel.bottom = panel.top + MIN_PANEL }
             val inner = UiKit.menu(c, panel, solid = fullMap())        // b129 (UI Art): nothing of the map shows through in the open module
             val shown = if (debuff) auras.shownDebuffs else auras.shownBuffs
@@ -6272,14 +6463,41 @@ class HomeView(
     /** the tap-to-cast bar's own lay while it stands in the corner's window (Home's side and half, given back with it) */
     private var castLoanSide: CastStripModel.Side? = null
     private var castLoanHalf = 0
+    private var castLoan2Side: CastStripModel.Side? = null
+
+    /** round 2 (proposed): the cluster's page now - 1 = slots 1-4, 2 = slots 5-8 (the page tab / a swipe swaps it) */
+    var dockCastPage = 1
+        private set
+    fun dockCastPage(page: Int) {
+        dockCastPage = if (page == 2) 2 else 1
+        if (docked(castStrip) && SingleVision.round2) {
+            castStrip.splitHalf = dockCastPage
+            castStrip.side = if (dockCastPage == 2) CastStripModel.Side.RIGHT else CastStripModel.Side.LEFT
+        }
+    }
+
+    /** round 2's map sheet: what its side column shows (Home's open map's own auras, mail and Calendar stops, and its cursor) */
+    data class SheetSide(val zone: String, val buffs: List<Int?>, val debuffs: List<Int?>, val cursor: Int, val mail: Boolean, val cal: Boolean,
+                         val mailLit: Boolean, val calLit: Boolean)
+    fun sheetSide(): SheetSide = auraPane.sheetSide()
+    /** round 2's chat sheet: the docked chat's chip (SingleRound2.CHIPS; 0 = All) */
+    var sheetChip = 0
+        set(v) { if (field != v) { field = v; chatPane.invalidate() } }
+
+    /** the vision's clusters are gone in a fight now: Settings > Tap-to-cast bar > In combat (Hide / Stay; the user's pick 2026-12-01:
+     *  "Follow the setting"), Bar in Party mode keeping them with Party mode on, as the bar's own rule (CastStripModel.hiddenIn) */
+    fun dockCastHidden(): Boolean = CastStripModel.hiddenIn(HomeSettings.castBarCombat, fightShown(), castPartyKeep(), true)
 
     /** the 1535 polish (the user: "instead it should show our focused quest box like it does on the bottom screen"): the focused quest's
      *  card's height for the quest dock - its title row only when [fold] (a fight) or minimized as on Home; null = no focused quest */
     fun dockQuestH(fold: Boolean): Int? {
         val q = homeCard() ?: return null
         questPane.dockFold = fold
-        return kotlin.math.ceil(UiKit.questCardHeight(q, UiKit.CARD_DOCK_SCALE)).toInt()
+        return kotlin.math.ceil(UiKit.questCardHeight(q, dockCardScale())).toInt()
     }
+
+    /** the quest card's scale in its dock: UiKit.CARD_DOCK_SCALE x the single layout editor's quest text (SingleLayout) */
+    fun dockCardScale(): Float = UiKit.CARD_DOCK_SCALE * SingleLayout.text(SingleLayout.Part.QUEST)
 
     /** Party mode's list as drawn: its height (the well and the Select tab) at the list's own row size; null in a Party-mode Top fight
      *  (its rows fill whatever box they get) */
@@ -6290,16 +6508,36 @@ class HomeView(
     }
 
     /** Home's chat pane, party list and map into the docks' slots [chat], [party], [map] (each the slot's only child) */
-    fun lendToDocks(chat: ViewGroup, party: ViewGroup, map: ViewGroup, quest: ViewGroup? = null, cast: ViewGroup? = null) {
+    fun lendToDocks(chat: ViewGroup, party: ViewGroup, map: ViewGroup, quest: ViewGroup? = null, cast: ViewGroup? = null,
+                    castR: ViewGroup? = null) {
         dockLend(chatPane, chat)
         dockLend(partyView, party)
         if (quest != null) { dockLend(questPane, quest); questPane.translationZ = 0f }
         // the 1535 polish: the tap-to-cast bar (Home's own, its slots, scroll, cooldowns and fight rule) into the corner's window, as
         // one scrolling bar (LEFT: four in view) whatever Home's split; its touches its own (TapBridge on the add-on's castbar row)
-        if (cast != null && !docked(castStrip)) {
+        if (cast != null && SingleVision.on && SingleVision.round2) {
+            // ROUND 2, PROPOSED (the user on 1552: "move the touch cast to the bottom right for all 8, except show 4 a bit bigger as
+            // squares and then make it swapable to get to the other 4"): ONE cluster, one page of 4 square slots ([dockCastPage])
+            if (!docked(castStrip)) { castLoanSide = castStrip.side; castLoanHalf = castStrip.splitHalf }
+            dockLend(castStrip, cast)
+            castStrip.splitHalf = dockCastPage; castStrip.side = if (dockCastPage == 2) CastStripModel.Side.RIGHT else CastStripModel.Side.LEFT
+            castStrip.grid = true; castStrip.glass = true; castStrip.roundSlots = false; castStrip.visibility = View.VISIBLE
+            castStrip.pageTab = SingleVision.R2_TAB.toFloat()
+            castStrip.onPage = { p -> dockCastPage(p) }
+        } else if (cast != null && castR != null && SingleVision.on) {
+            // THE VISION'S CORNER CLUSTERS (the user's pick 2026-12-01: "two 2x2 tap to cast cluster grids that is just the tap to cast bar
+            // but instead its 2x2 buttons in the corners"): Home's two split halves (slots 1-4, 5-8), each a 2 x 2 grid on the glass -
+            // the same cells, layers, cooldowns, shades and cast outline as the bar
+            if (!docked(castStrip)) { castLoanSide = castStrip.side; castLoanHalf = castStrip.splitHalf; castLoan2Side = castStrip2.side }
+            dockLend(castStrip, cast); dockLend(castStrip2, castR)
+            castStrip.splitHalf = 1; castStrip.side = CastStripModel.Side.LEFT
+            castStrip2.splitHalf = 2; castStrip2.side = CastStripModel.Side.RIGHT
+            for (st in strips) { st.grid = true; st.glass = true; st.visibility = View.VISIBLE }
+        } else if (cast != null && !docked(castStrip)) {
             castLoanSide = castStrip.side; castLoanHalf = castStrip.splitHalf
             dockLend(castStrip, cast)
             castStrip.splitHalf = 0; castStrip.side = CastStripModel.Side.LEFT
+            castStrip.glass = SingleVision.on
             castStrip.visibility = View.VISIBLE
         }
         // the 1535 polish (the user: "The party mode box and text box bot have solid backgrounds and it needs to be way more see through")
@@ -6323,11 +6561,21 @@ class HomeView(
     }
 
     /** every lent view back where it came from (last lent first), as it was; Home lays its page again */
-    fun reclaimFromDocks() {
+    fun reclaimFromDocks(keepCast: Boolean = false) {
+        if (keepCast) { reclaimExcept(setOf(castStrip, castStrip2)); return }
         chatPane.dockGround = false; partyView.dockGround = false; questPane.docked = false; questPane.dockFold = false
         castLoanSide?.let { castStrip.side = it; castStrip.splitHalf = castLoanHalf; castLoanSide = null }
+        castLoan2Side?.let { castStrip2.splitHalf = 2; castStrip2.side = it; castLoan2Side = null }
+        castStrip.pageTab = 0f; castStrip.onPage = null
+        for (st in strips) { st.grid = false; st.roundSlots = true; st.alpha = 1f; st.scaleX = 1f; st.scaleY = 1f }
+        castStrip.glass = false; castStrip2.glass = false
         questPane.translationZ = restZ(Part.QUESTS)
         if (dockLoans.isEmpty()) return
+        reclaimLoans()
+        requestLayout(); invalidate()
+    }
+
+    private fun reclaimLoans() {
         while (dockLoans.isNotEmpty()) {
             val l = dockLoans.removeAt(dockLoans.size - 1)
             val v = l.view
@@ -6339,6 +6587,18 @@ class HomeView(
             if (v.visibility != l.vis) v.visibility = l.vis
             if (v === mapView) { mapView.compactCover = l.cover; mapView.rimKeepOut = l.keepOut }
         }
+    }
+
+    /** the vision: every lent view back but [keep] (the clusters stay in their corners, stepped back behind a menu) */
+    private fun reclaimExcept(keep: Set<View>) {
+        chatPane.dockGround = false; partyView.dockGround = false; questPane.docked = false; questPane.dockFold = false
+        questPane.translationZ = restZ(Part.QUESTS)
+        val kept = dockLoans.filter { it.view in keep }
+        val back = dockLoans.filter { it.view !in keep }
+        if (back.isEmpty()) return
+        dockLoans.clear(); dockLoans.addAll(back)
+        reclaimLoans()
+        dockLoans.addAll(kept)
         requestLayout(); invalidate()
     }
 
@@ -6655,7 +6915,13 @@ internal object HomeSlide {
      * (0 here: its side slide), one already below the page (hidden for a fight) stays. The radial then takes its size with no bar there
      * (the middle wheel, the LB picture: down to the page's foot; a class wheel: its column's own square). 0 for any other part.
      */
-    fun barDrop(strip: Boolean, half: Half, top: Float, h: Float): Float = if (strip && half == Half.NONE && top < h) h - top else 0f
+    fun barDrop(strip: Boolean, half: Half, top: Float, h: Float, atTop: Boolean = false): Float =
+        if (strip && !atTop && half == Half.NONE && top < h) h - top else 0f
+    /** fix/cast-glow (Across at the top, HomeLayout.CastDock.ACROSS_TOP: [atTop]): that bar of no column, laid [top] .. [bottom] right
+     *  under the band, goes UP behind the band for every radial (where Hide in combat lays it: CastStripModel.hiddenAbove, [gap] over the
+     *  columns' top) - the radials, which stand under the band, keep their full size; negative (up), 0 = not such a bar */
+    fun barLift(strip: Boolean, half: Half, top: Float, bottom: Float, gap: Float, atTop: Boolean): Float =
+        if (strip && atTop && half == Half.NONE && bottom > 0f) -(bottom - top + gap) else 0f
     /** the foot a radial may reach with Across's bar staying at [barTop] (a gap over it); none ([barTop] null) = the page's foot */
     fun stayFoot(barTop: Float?, h: Float, gap: Float): Float = if (barTop == null) h - gap else minOf(h - gap, barTop - gap)
     /**

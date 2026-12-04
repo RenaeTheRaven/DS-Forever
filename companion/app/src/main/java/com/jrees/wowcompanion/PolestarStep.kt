@@ -20,7 +20,22 @@ class PolestarStep(val title: String?, val words: String?, val kind: String?, va
                    val itemId: Int = 0, val itemHeld: Boolean = false, val itemIcon: Int = 0, val itemName: String? = null,
                    /** pk1 (the user, 2026-11-12: "we need to make a way to skip a polestar objective"): the add-on can skip Polestar's
                     *  step (Map.lua's sk), and how many skips Previous can still undo (its u) */
-                   val skip: Boolean = false, val undo: Int = 0) {
+                   val skip: Boolean = false, val undo: Int = 0,
+                   /** ps7 (the user, 2026-12-01, test 1550: "I REALLY had when we have it like sort of minimized with no objective
+                    *  during something thats like "Accept this quest""): Map.lua's a = the step's ONE terse line of what to do
+                    *  ("Accept from <NPC>", "Turn in to <NPC>", "Kill Cave Yeti 3/10", Polestar's own words for the rest), qt = an
+                    *  accept / turn-in's quest title; null from an older add-on */
+                   val action: String? = null, val questTitle: String? = null,
+                   /** ps8 (the user's pick, 2026-12-01: "Keep the row, read-only: Home keeps showing the live step with a 'looking
+                    *  back' mark"): Map.lua's lb - Polestar is LOOKING at that done step (its Prev / Goto); this doc is the live step's.
+                    *  0 = not looking back (or an older add-on) */
+                   val lookBack: Int = 0) {
+    /** ps8: Polestar looks at a done step; the row shows the live one, marked, and its A is Polestar's own Back */
+    val looking: Boolean get() = lookBack > 0
+    /** ps7: the card's title - an accept / turn-in's quest, else the step's title, else the goal's words */
+    val cardTitle: String? get() = questTitle ?: title ?: words ?: action
+    /** ps7: the card's one line - the terse action, else the goal's words (once: never the title again) */
+    val cardLine: String? get() = (action ?: words)?.takeIf { it != cardTitle }
     /** the step has a spot of its own (Polestar's waypoint): map, x, y */
     val hasLoc: Boolean get() = map != 0 && !x.isNaN() && !y.isNaN()
     /** ps4: its world spot is known */
@@ -31,9 +46,9 @@ class PolestarStep(val title: String?, val words: String?, val kind: String?, va
     fun useLine(): String = "Use " + (itemName ?: "the item")
     /** pk3: the same step with [n] skips left to undo (a pskip answer's count, before the next step doc) */
     fun withUndo(n: Int): PolestarStep = PolestarStep(title, words, kind, quest, map, x, y, wx, wy, cont, itemId, itemHeld, itemIcon,
-        itemName, skip, n.coerceAtLeast(0))
+        itemName, skip, n.coerceAtLeast(0), action, questTitle, lookBack)
     /** what the row's change check compares (words and the item's state) */
-    fun sig(): String = "$title|$words|$itemId|$itemHeld"
+    fun sig(): String = "$title|$words|$itemId|$itemHeld|$action|$questTitle|$lookBack"
 
     /** ps4: where the guidance goes for a held step ([guide]) */
     sealed class Guide {
@@ -45,13 +60,31 @@ class PolestarStep(val title: String?, val words: String?, val kind: String?, va
     }
 
     companion object {
+        /** ps8: the row's mark while Polestar looks back (terse), and its A's word */
+        const val LOOKING_BACK = "Looking back"
+        const val BACK_WORD = "Back"
         /** the doc's step, or null for {none = true}; a step with no location (nl, or no "m") keeps map 0 and NaN x / y */
+        /**
+         * ps9 (the user, 2026-12-01, test 1552: "take a look at my screen, my polestar still shows blank"): one log line's words for a
+         * step doc - built (its kind, a point or none, looking back, a quest) or none and Map.lua's why (api, steperr, nostep, viewerr,
+         * noview, gate, done, nowords, lbdone, err; "-" from an older add-on). Never a name or a title: kinds, flags and the doc tag only
+         */
+        fun diag(d: JSONObject): String {
+            val v = d.optString("v", "?").take(8)
+            if (d.optBoolean("none")) return "none (${d.optString("why", "").ifEmpty { "-" }.take(12)}) $v"
+            val k = d.optString("k", "").ifEmpty { "-" }.take(12)
+            val loc = !d.optBoolean("nl") && d.has("m")
+            return "step $k ${if (loc) "point" else "no spot"}${if (d.optInt("lb", 0) > 0) " looking back" else ""}" +
+                "${if (d.optInt("q", 0) > 0) " quest" else ""}${if (d.has("a")) " line" else ""} $v"
+        }
+
         fun parse(d: JSONObject): PolestarStep? {
             if (d.optBoolean("none")) return null
             val title = d.optString("t", "").ifEmpty { null }
             val words = d.optString("g", "").ifEmpty { null }
             val loc = !d.optBoolean("nl") && d.has("m")
-            if (!loc && title == null && words == null) return null       // (nothing to show: an older add-on's doc with no step)
+            // (nothing to show: an older add-on's doc with no step; ps9: a step with only its terse line / quest title still shows)
+            if (!loc && title == null && words == null && d.optString("a", "").isEmpty() && d.optString("qt", "").isEmpty()) return null
             return PolestarStep(title, words, d.optString("k", "").ifEmpty { null }, d.optInt("q", 0),
                 if (loc) d.optInt("m", 0) else 0,
                 if (loc) d.optDouble("x", Double.NaN) else Double.NaN,
@@ -61,7 +94,9 @@ class PolestarStep(val title: String?, val words: String?, val kind: String?, va
                 if (loc && d.has("c")) d.optInt("c") else null,
                 itemId = d.optInt("it", 0).coerceAtLeast(0), itemHeld = d.optBoolean("ih", false),
                 itemIcon = d.optInt("ic", 0).coerceAtLeast(0), itemName = d.optString("itn", "").ifEmpty { null },
-                skip = d.optBoolean("sk", false), undo = d.optInt("u", 0).coerceAtLeast(0))
+                skip = d.optBoolean("sk", false), undo = d.optInt("u", 0).coerceAtLeast(0),
+                action = d.optString("a", "").ifEmpty { null }, questTitle = d.optString("qt", "").ifEmpty { null },
+                lookBack = d.optInt("lb", 0).coerceAtLeast(0))
         }
 
         /**

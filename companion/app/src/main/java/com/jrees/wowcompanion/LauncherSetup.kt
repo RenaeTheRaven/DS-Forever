@@ -232,7 +232,9 @@ object LauncherSetup {
             ctx.assets.open("companion/addons/$rel").use { it.readBytes() }
         }
         last = o
-        val line = o.line + "; " + config(File(root, "WTF/Config.wtf"))
+        // Forever Smart Graphics with smart mode on (the user, 2026-12-03: "only the frame limit when smart mode is on"): the game's FPS
+        // cap is its own to set (SmartGraphics.limitAside); smart mode off: added as without it
+        val line = o.line + "; " + config(File(root, "WTF/Config.wtf"), fpsAside = runCatching { SmartGraphics.limitLaunched ?: SmartGraphics.limitAsideIn(root) }.getOrDefault(false))
         if (o.ok) Log.i(TAG, line) else Log.w(TAG, line)
         return line
     }
@@ -460,8 +462,10 @@ object LauncherSetup {
         }
     }
 
-    /** the required keys set to 1 and the defaults where missing; the file's own line ending kept (the game writes CRLF) */
-    private fun config(f: File): String {
+    /** the required keys set to 1 and the defaults where missing; the file's own line ending kept (the game writes CRLF). [fpsAside]:
+     *  Forever Smart Graphics is in charge with smart mode on ([SmartGraphics.limitAside]): the FPS cap pair is not added (it manages
+     *  maxFPS / useMaxFPS itself) */
+    internal fun config(f: File, fpsAside: Boolean = false): String {
         if (!f.isFile) return "no Config.wtf yet"
         val raw = f.readText()
         val nl = if (raw.contains("\r\n")) "\r\n" else "\n"
@@ -470,7 +474,7 @@ object LauncherSetup {
         var n = 0
         for (k in REQ) if (value(k) != "1") { lines.removeAll { it.startsWith("SET $k ") }; lines += "SET $k \"1\""; n++ }
         for ((k, v) in DEFAULTS) if (value(k) == null) { lines += "SET $k \"$v\""; n++ }
-        if (FPS_PAIR.none { (k, _) -> lines.any { it.startsWith("SET $k ", ignoreCase = true) } })
+        if (!fpsAside && FPS_PAIR.none { (k, _) -> lines.any { it.startsWith("SET $k ", ignoreCase = true) } })
             for ((k, v) in FPS_PAIR) { lines += "SET $k \"$v\""; n++ }
         if (n > 0) f.writeText(lines.joinToString(nl) + nl)
         return "Config.wtf: $n set"

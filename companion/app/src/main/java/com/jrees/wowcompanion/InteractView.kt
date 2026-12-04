@@ -213,6 +213,7 @@ class InteractView(context: Context) : View(context) {
         takeNav(msg.optJSONObject("nav"), k)
         takeProof(msg)
         takeKbd(msg)
+        if (current) takeSent(msg)
         if (selected != null && entries().none { it.cmd == selected }) selected = null
         refresh()
     }
@@ -318,7 +319,7 @@ class InteractView(context: Context) : View(context) {
     private val fieldStream = ChatStream({ cells, gap ->
         TapBridge.tapsSpaced(context, doc?.optJSONObject("pad") ?: padSource(), cells, gap) { why -> post { note(why, false) } }
     }, field = true).apply {
-        onEvent = { e -> post { if (e is ChatStream.Event.Refused) note(e.why, false); invalidate() } }
+        onEvent = { e -> post { if (e is ChatStream.Event.Refused) { note(e.why, false); mailHandOverRefused() }; invalidate() } }
     }
     private val fieldTick = object : Runnable {
         override fun run() { fieldStream.tick(); if (fieldStream.sending) postDelayed(this, 500L) }
@@ -339,6 +340,8 @@ class InteractView(context: Context) : View(context) {
                     val col = msg.optJSONObject("auction")?.optJSONObject("act")?.let { slotOf(it, "search") } ?: -1
                     if (col >= 0) send("ahsearch", col)
                 }
+                // i177: a mail box handed over before another box, Send or a tab: now that
+                mailAfterField?.let { h -> mailAfterField = null; mailAfter(h, msg) }
             }
             return
         }
@@ -352,12 +355,18 @@ class InteractView(context: Context) : View(context) {
         kbField = name
         kbMax = k.optInt("max", ChatStream.MAX).coerceIn(1, ChatStream.MAX)
         kbText = fieldStream.clean(k.optString("text", ""), kbMax)
+        kbOpened = kbText
+        mailAfterField = null
         fieldStream.startField(kbText)
         kb.sendWord = if (name == "ahtext") "Search" else "Done"
         kb.text = { kbText }
         kb.onText = { t -> kbText = fieldStream.clean(t, kbMax); fieldStream.setBody(kbText); invalidate() }
         kb.onSend = { if (fieldStream.send()) { removeCallbacks(fieldTick); postDelayed(fieldTick, 500L) } }
-        kb.onClose = { closeField() }
+        kb.onClose = {
+            // i177: B on a mail box with changed words hands them over (the add-on takes the box down); otherwise "kbd off" as before
+            if (InteractFieldKbd.mailCloseCommits(kbField, kbText, kbOpened, kb.closingFromVoice)) mailHandOver(MAIL_CLOSE)
+            else closeField()
+        }
         // VOICE (the user's pick 2026-11-16; Interact i161): on the words fields only (Subject, the letter, the search); the letter adds
         // to its words, the others are replaced; the words copy into the add-on's field at Chat's pace (the finish button's gold fill)
         kb.voiceBox = name in VOICE_FIELDS
@@ -380,11 +389,158 @@ class InteractView(context: Context) : View(context) {
     private var kbClosedAt = 0L
     private var searchAfterField = false
 
+    /**
+     * Interact i177 (issue 606: "when I type in a characters name, it disappears when I move to the subject line"): what waits for a
+     * mail box's hand-over ([InteractFieldKbd.mailCommits]): the hit itself (another box, Send, a tab, a microphone), or [MAIL_CLOSE]
+     * (B). It runs when the add-on's document no longer names the box ([mailAfter]); a refused hand-over keeps the box open
+     * ([mailHandOverRefused]).
+     */
+    private var mailAfterField: String? = null
+    /** the open box's words when it opened (B keeps only a change) */
+    private var kbOpened = ""
+
+    private fun mailHandOver(after: String) {
+        mailAfterField = after
+        if (fieldStream.send()) { removeCallbacks(fieldTick); postDelayed(fieldTick, 500L) }
+    }
+
+    /** the hand-over was refused (a money box's "numbers only", no answer): the box stays open with its words, B closes it as before */
+    private fun mailHandOverRefused() {
+        val a = mailAfterField ?: return
+        mailAfterField = null
+        if (a == MAIL_CLOSE && kbField != null) closeField()
+    }
+
+    /** the box handed over (the add-on's document [msg] without it): the hit waiting for it, on that document's cells */
+    private fun mailAfter(h: String, msg: JSONObject) {
+        val ml = msg.optJSONObject("mail") ?: return
+        val act = ml.optJSONObject("act")
+        when {
+            h == MAIL_CLOSE -> {}
+            h.startsWith("act:mailsend|") -> {
+                // the Send the player pressed: only if the letter can go now (the name handed over), else the game's reason
+                val sd = ml.optJSONObject("send")
+                val why = if (sd?.has("why") == true) sd.optString("why") else null
+                val col = act?.let { slotOf(it, "send") } ?: -1
+                if (why != null) note(why, false) else if (col >= 0) send("mailsend", col)
+            }
+            h.startsWith("act:") -> {
+                val parts = h.substring(4).split('|')
+                send(parts[0], parts.getOrNull(1)?.toIntOrNull() ?: -1)
+            }
+            h.startsWith("voice:") -> {
+                val parts = h.substring(6).split('|')
+                voiceWanted = parts[0]; voiceWantedAt = System.currentTimeMillis()
+                send(parts[1], parts.getOrNull(2)?.toIntOrNull() ?: -1)
+            }
+        }
+    }
+
+    // ---- SEND MAIL'S TO SUGGESTIONS (issue 606's feature, the owner's pick 2026-12-01: "To suggestions: friends, guild and recent mail
+    // names as tappable chips"). While the To box is typed, a row of chips under it: the names a letter went to (kept per character,
+    // here, on the device: [MailNames]), the add-on's recent mail names, friends and guild (doc.mail.send.names), filtered by what is
+    // typed. A finger on a chip (or X on the controller's chosen one; LB / RB choose) spells that name into the box and hands it over (the
+    // keyboard's own Done). The names are never logged.
+
+    /** the chips as last drawn */
+    private var nameChips: List<MailNames.Name> = emptyList()
+    /** the controller's chosen chip */
+    private var nameAt = 0
+    private var nameLastTyped: String? = null
+    /** the last letter recorded among the recent names (its add-on count and character), once */
+    private var sentSeen: String? = null
+
+    /** the chips for the To box now (none unless it is typed) */
+    private fun namesNow(): List<MailNames.Name> {
+        if (kbField != "mailto" || keyboard?.voiceShown == true) return emptyList()
+        val sd = doc?.optJSONObject("mail")?.optJSONObject("send") ?: return emptyList()
+        val stored = MailNames.prefKey(sd.optString("ck").ifEmpty { null } ?: lastCk)?.let { MailNames.decode(prefs.getString(it, null)) } ?: emptyList()
+        return MailNames.filter(MailNames.merge(stored, MailNames.parse(sd.optJSONArray("names"))), kbText)
+    }
+    /** the character key the add-on last named (a sent letter's document carries it) */
+    private var lastCk: String? = null
+
+    /** a letter the game sent: its name kept first among this character's recent names (once per letter) */
+    private fun takeSent(msg: JSONObject) {
+        val sd = msg.optJSONObject("mail")?.optJSONObject("send") ?: return
+        val ck = sd.optString("ck").ifEmpty { null }
+        if (ck != null) lastCk = ck
+        val to = sd.optString("sentTo").ifEmpty { return }
+        val mark = "${sd.optInt("sentN")}|$ck"
+        if (mark == sentSeen) return
+        sentSeen = mark
+        val key = MailNames.prefKey(ck) ?: return
+        prefs.edit().putString(key, MailNames.encode(MailNames.remember(MailNames.decode(prefs.getString(key, null)), to))).apply()
+    }
+
+    /** a chip picked: the name into the box (only what changed is typed), then the keyboard's Done hands it over */
+    private fun pickName(n: String) {
+        if (kbField != "mailto") return
+        kbText = fieldStream.clean(n, kbMax)
+        fieldStream.setBody(kbText)
+        if (fieldStream.send()) { removeCallbacks(fieldTick); postDelayed(fieldTick, 500L) }
+        invalidate()
+    }
+
+    /** LB / RB / X on the To box's chips (only while there are chips; otherwise the keyboard's as before) */
+    private fun namesPad(k: String): Boolean {
+        if (k != "PADLSHOULDER" && k != "PADRSHOULDER" && k != "PAD3") return false
+        val l = namesNow()
+        if (l.isEmpty()) return false
+        if (keyboard?.accentPick != null) return false
+        nameAt = nameAt.coerceIn(0, l.size - 1)
+        when (k) {
+            "PADLSHOULDER" -> nameAt = (nameAt - 1 + l.size) % l.size
+            "PADRSHOULDER" -> nameAt = (nameAt + 1) % l.size
+            else -> pickName(l[nameAt].n)
+        }
+        invalidate()
+        return true
+    }
+
+    /** the chips in [row] (the line over the keyboard, drawn last: their touches win); false = no chips (the line as before) */
+    private fun nameChipsRow(c: Canvas, row: RectF): Boolean {
+        val l = namesNow()
+        if (kbText != nameLastTyped) { nameLastTyped = kbText; nameAt = 0 }
+        nameChips = l
+        if (l.isEmpty()) return false
+        nameAt = nameAt.coerceIn(0, l.size - 1)
+        val h = row.height() - 16f; val gap = 10f
+        UiKit.menu(c, row, solid = true)
+        val p = UiKit.bodyPaint(27f, Color.WHITE)
+        val glyph = 40f
+        var x = row.left + 12f
+        // LB / RB choose, X puts it in (the controller's way; a finger just taps the chip)
+        if (l.size > 1) { UiKit.pad(c, "rev_lshoulder", x + glyph / 2f, row.centerY(), glyph); x += glyph + 8f }
+        val rbW = if (l.size > 1) glyph + 12f else 0f
+        for ((i, e) in l.withIndex()) {
+            val tag = when (e.src) { 'f' -> "Friend"; 'g' -> "Guild"; else -> "" }
+            val tp = UiKit.bodyPaint(20f, Theme.dim)
+            val sel = i == nameAt
+            val xg = if (sel) glyph + 6f else 0f
+            val w = 28f + xg + p.measureText(e.n) + (if (tag.isNotEmpty()) 10f + tp.measureText(Tr.t(tag)) else 0f)
+            if (x + w > row.right - 12f - rbW) break
+            val r = RectF(x, row.top + 8f, x + w, row.top + 8f + h)
+            UiKit.keyCap(c, r, "", ChatKeyboard.LOOK, down = sel)
+            var tx = r.left + 14f
+            if (sel) { UiKit.pad(c, "rev_x", tx + glyph / 2f, r.centerY(), glyph); tx += xg }
+            val by = r.centerY() - (p.ascent() + p.descent()) / 2f
+            c.drawText(e.n, tx, by, p)
+            if (tag.isNotEmpty()) c.drawText(Tr.t(tag), tx + p.measureText(e.n) + 10f, by, tp)
+            if (sel) UiKit.focus(c, r)
+            hits.add(r to "mname:$i")
+            x += w + gap
+        }
+        if (l.size > 1) UiKit.pad(c, "rev_rshoulder", row.right - 12f - glyph / 2f, row.centerY(), glyph)
+        return true
+    }
+
     /** B / the keyboard's close: the add-on drops the field (the value stays as it was), the keyboard goes */
     private fun closeField() {
         if (kbOff >= 0 && !dryRun) TapBridge.tap(context, doc?.optJSONObject("pad") ?: padSource(), "iact", kbOff) { }
         kbClosed = kbField; kbClosedAt = System.currentTimeMillis()
         searchAfterField = false
+        mailAfterField = null
         hideKeyboard()
     }
 
@@ -418,8 +574,11 @@ class InteractView(context: Context) : View(context) {
     fun onPadKey(k: String, down: Boolean) {
         if (kbField == null || visibility != VISIBLE) return
         val dpad = k == "PADDUP" || k == "PADDDOWN" || k == "PADDLEFT" || k == "PADDRIGHT"
-        if (!down) { if (kbRepeat == k) { kbRepeat = null; removeCallbacks(kbTick) }; return }
-        keyboard?.press(k)
+        // issue 606's feature: A's release decides tap or hold on a letter with accents (the keyboard's picker)
+        if (!down) { if (kbRepeat == k) { kbRepeat = null; removeCallbacks(kbTick) }; keyboard?.release(k); invalidate(); return }
+        // the To box's names: LB / RB move over its chips, X puts the chosen one in (the keyboard does not use them on this box)
+        if (namesPad(k)) return
+        keyboard?.press(k, holdable = true)
         if (dpad && kbField != null) { kbRepeat = k; removeCallbacks(kbTick); postDelayed(kbTick, KB_REPEAT_FIRST_MS) }
     }
 
@@ -781,7 +940,11 @@ class InteractView(context: Context) : View(context) {
             }
             Kind.MAIL -> {
                 val ml = d.optJSONObject("mail")
-                for (l in arr(ml, "mails")) out.add(Entry("mail ${l.optInt("i")}", slotOf(l), l, K_MAIL))
+                // Interact i180: a letter's own cell (an older add-on), else the mailbox's low / high letter cell (MailRow)
+                val ma = ml?.optJSONObject("act")
+                val lo = ma?.let { slotOf(it, "rowLo") } ?: -1
+                val hi = ma?.let { slotOf(it, "rowHi") } ?: -1
+                for (l in arr(ml, "mails")) out.add(Entry("mail ${l.optInt("i")}", MailRow.cell(slotOf(l), lo, hi, l.optInt("i")), l, K_MAIL))
                 ml?.optJSONObject("open")?.let { o ->
                     val i = o.optInt("i")
                     for (it in arr(o, "items")) out.add(Entry("mailtake $i ${it.optInt("a")}", slotOf(it), it, K_MAIL))
@@ -892,6 +1055,14 @@ class InteractView(context: Context) : View(context) {
             val au = doc?.optJSONObject("auction")
             val own = arr(au?.optJSONObject("item"), "rows").firstOrNull { "ahrow ${it.optInt("i")}" == cmd }?.let { slotOf(it) } ?: -1
             val p = AhList.press(cmd, own, au?.optJSONObject("act")?.let { slotOf(it, "list") } ?: -1)
+            if (p != null && p.cmd != cmd) { send(p.cmd, p.slot, pick = p.pick); return }
+        }
+        // Interact i180: a letter with no cell of its own is pressed on the mailbox's letter cell, its number first (MailRow)
+        if (kind == Kind.MAIL && cmd.startsWith("mail ")) {
+            val ml = doc?.optJSONObject("mail")
+            val own = arr(ml, "mails").firstOrNull { "mail ${it.optInt("i")}" == cmd }?.let { slotOf(it) } ?: -1
+            val ma = ml?.optJSONObject("act")
+            val p = MailRow.press(cmd, own, ma?.let { slotOf(it, "rowLo") } ?: -1, ma?.let { slotOf(it, "rowHi") } ?: -1)
             if (p != null && p.cmd != cmd) { send(p.cmd, p.slot, pick = p.pick); return }
         }
         val now = System.currentTimeMillis()
@@ -1045,6 +1216,17 @@ class InteractView(context: Context) : View(context) {
             hit == "qty:+" -> qty = min(qtyMost, qty + 1)
             // the number itself jumps between one and the most that can be bought
             hit == "qty:max" -> qty = if (qty < qtyMost) qtyMost else 1
+            // issue 606's feature: a To suggestion's chip
+            hit.startsWith("mname:") -> nameChips.getOrNull(hit.substring(6).toIntOrNull() ?: -1)?.let { pickName(it.n) }
+            InteractFieldKbd.mailCommits(kbField, kbText, hit) -> {
+                // i177 (issue 606): the open mail box's words are handed over first (the keyboard's Done), then this hit (mailAfter)
+                mailHandOver(hit)
+            }
+            hit.startsWith("act:mailsend|") && InteractFieldKbd.mailSendClosesFirst(kbField, kbText) -> {
+                // i177: an empty box open: it goes first (the add-on refuses a Send while a box is open), then the Send
+                closeField()
+                send("mailsend", hit.substringAfter('|').toIntOrNull() ?: -1)
+            }
             hit.startsWith("act:ahsearch|") && InteractFieldKbd.searchCommits(kbField) -> {
                 // i167 (the user 2026-11-19: "pressing the red search button does not accept what I typed"): the add-on's Search drops the
                 // field (kbdClose) and searched with the word it HAD; the typed text is handed over first, as the keyboard's own Search
@@ -1437,6 +1619,8 @@ class InteractView(context: Context) : View(context) {
         val field = kbField ?: return
         val kh = keyboard?.let { if (it.height > 0) it.height else it.boardHeight() } ?: return
         val box = RectF(r.left + 8f, r.bottom - kh - 86f, r.right - 8f, r.bottom - kh - 6f)
+        // issue 606's feature: while To is typed (its words show in the To box itself) the line holds the To box's names instead
+        if (field == "mailto" && kind == Kind.MAIL && nameChipsRow(c, box)) return
         UiKit.menu(c, box, solid = true)
         val lab = (fieldWords[field] ?: "Text") + ":"
         val lp = UiKit.bodyPaint(26f, Theme.gold)
@@ -2856,7 +3040,7 @@ class InteractView(context: Context) : View(context) {
             if (hdr != null) {
                 val oe = entry("mail $showI")
                 val ob = RectF(bx - 250f, cy - 55f, bx, cy + 56f)
-                stripButton(c, ob, "Open", "go", oe != null && oe.slot >= 0, busy && pendingCmd == oe?.cmd, "rev_a")
+                stripButton(c, ob, "Open", "go", oe != null && oe.slot >= 0, busy && MailRow.waiting(pendingCmd, oe?.cmd), "rev_a")
                 goCmd = oe
             } else {
                 c.drawText(Tr.t("No mail"), w.left, w.top + 30f, UiKit.inkPaint(26f))
@@ -2889,7 +3073,7 @@ class InteractView(context: Context) : View(context) {
 
     /** a box of the form: its words (or the hint, dim), the caret while typed; touch = the add-on's cell; the cursor's gold box */
     private fun formBox(c: Canvas, box: RectF, value: String, hint: String, cmd: String, col: Int, field: String,
-                        size: Float = 28f, digits: Boolean = false) {
+                        size: Float = 28f, digits: Boolean = false, glyph: String? = null) {
         UiKit.inputBox(c, box)
         val typing = kbField == field
         val shown = typedOr(field, value)
@@ -2898,7 +3082,12 @@ class InteractView(context: Context) : View(context) {
         val x = box.left + 18f
         // the words stop before the voice glyphs while they show (the field under the cursor, below)
         val glyphs = cur == cmd && !typing && field in VOICE_FIELDS && col >= 0 && VoiceUi.micShown(context)
-        val maxW = box.width() - 36f - (if (glyphs) VoiceUi.glyphsWidth(minOf(40f, box.height() * 0.6f), true) + 10f else 0f)
+        // Interact i179 (the user 12-02: "on the AH I want the Y glyph to be tied to the search bar"): the face button that opens this
+        // box, at its right end while the controller is ours (as a strip button's glyph), not while it is typed nor while the cursor's own
+        // A / mic glyphs show there; its press flashes the box
+        val gs = minOf(40f, box.height() * 0.6f)
+        val own = glyph?.takeIf { !typing && !glyphs && col >= 0 && cur != null }
+        val maxW = box.width() - 36f - (if (glyphs) VoiceUi.glyphsWidth(gs, true) + 10f else 0f) - (if (own != null) gs + 10f else 0f)
         // the end of what is typed stays in view (the game's own box scrolls with the caret)
         val drawn = if (typing && p.measureText(words) > maxW) "…" + words.takeLast(p.breakText(words.reversed(), true, maxW - 24f, null)) else fit(p, words, maxW)
         val by = box.centerY() - (p.ascent() + p.descent()) / 2f
@@ -2912,6 +3101,8 @@ class InteractView(context: Context) : View(context) {
             postInvalidateDelayed(500L)                 // the caret blinks while the box is typed
         }
         if (col >= 0) hits.add(box to "act:$cmd|$col")
+        if (own != null) UiKit.pad(c, own, box.right - 14f - gs / 2f, box.centerY(), gs)
+        if (glyph != null && col >= 0 && !typing) glyphHits[glyph] = "act:$cmd|$col"
         if (cur == cmd || typing) UiKit.focus(c, box)
         // the words field under the cursor: A with the keyboard, X with the microphone (the voice design); a finger on it = X
         if (glyphs) {
@@ -3031,7 +3222,9 @@ class InteractView(context: Context) : View(context) {
         val sendB = RectF(bx - 250f, cy - 55f, bx, cy + 56f)
         val clearB = RectF(bx - 520f, cy - 55f, bx - 270f, cy + 56f)
         val sCol = col("send"); val cCol = col("clear")
-        val sendOk = why == null && sCol >= 0 && st != "sending" && st != "confirm"
+        // i177: a mail box open with words: Send hands them over first, so the reason the letter cannot go yet (no name) waits for that
+        val handsOver = InteractFieldKbd.mailCommits(kbField, kbText, "act:mailsend|$sCol")
+        val sendOk = (why == null || handsOver) && sCol >= 0 && st != "sending" && st != "confirm"
         stripButton(c, sendB, "Send", if (sendOk) "act:mailsend|$sCol" else "why:${why ?: "The letter is on its way"}", sendOk,
             busy && pendingCmd == "mailsend", "rev_a", id = "mailsend")
         stripButton(c, clearB, "Cancel", if (cCol >= 0) "act:mailclear|$cCol" else "why:Nothing to clear", cCol >= 0,
@@ -3483,14 +3676,14 @@ class InteractView(context: Context) : View(context) {
         // ---- the categories, down the left (dragged / moved by the cursor)
         val catP = RectF(inner.left + 4f, by0, inner.left + 334f, by1)
         UiKit.ahPanel(c, catP, "ah_bg_categories")
-        // i167 (the user 2026-11-19: "There needs to be a reset button above the categories"): Reset (Y), the word / range / filters /
+        // i167 (the user 2026-11-19: "There needs to be a reset button above the categories"): Reset (i179: no glyph), the word / range / filters /
         // category back to the window's start
         val resetB = RectF(catP.left + 8f, catP.top + 6f, catP.right - 8f, catP.top + 66f)
         val rcol = act?.let { slotOf(it, "reset") } ?: -1
         // i171 (the user on 1502: Reset "graying out for some reason" - its cell was lost to the iact budget): always coloured; nothing
         // to reset is a harmless no-op
         stripButton(c, resetB, "Reset", if (rcol >= 0) "act:ahreset|$rcol" else "why:The game gave this no tap cell", true,
-            pendingCmd == "ahreset", "rev_y".takeIf { au.optJSONObject("item") == null }, id = "ahreset")
+            pendingCmd == "ahreset", null, id = "ahreset")       // i179: no glyph (Y is the search box's now)
         // i172 (the user 2026-11-19: "I should be able to see my favorites list"): Favorites under Reset, the game's star button over its
         // categories (grey with no favourites); the favourites list shown = selected
         val favB = RectF(catP.left + 8f, resetB.bottom + 6f, catP.right - 8f, resetB.bottom + 68f)
@@ -3764,8 +3957,11 @@ class InteractView(context: Context) : View(context) {
         val sb = RectF(r.right - 230f, r.top + 4f, r.right, r.bottom - 4f)
         val fb = RectF(sb.left - 250f, r.top + 4f, sb.left - 14f, r.bottom - 4f)
         val box = RectF(r.left, r.top + 6f, fb.left - 14f, r.bottom - 6f)
-        formBox(c, box, sr.optString("text"), "Search", "ahedit text", col("edit_text"), "ahtext")
         val open = sr.optBoolean("open")
+        // Interact i179 (the user 12-02: "on the AH I want the Y glyph to be tied to the search bar instead of the reset button"): Y opens
+        // the search box (the add-on's own Y on the Buy tab, no item open, the Filter list shut); Reset keeps its button, no glyph
+        formBox(c, box, sr.optString("text"), "Search", "ahedit text", col("edit_text"), "ahtext",
+            glyph = AhSearchY.GLYPH.takeIf { AhSearchY.applies(au) })
         UiKit.dropDown(c, fb, if (sr.optBoolean("dirty")) "Filter *" else "Filter", open)
         val fcol = col(if (open) "filters_off" else "filters_on")
         if (fcol >= 0) hits.add(fb to "act:ahfilters ${if (open) "off" else "on"}|$fcol")
@@ -4824,6 +5020,9 @@ class InteractView(context: Context) : View(context) {
     // on Hold to abandon (for the row it chose), taps that row's abandon cell at the full second; a short tap only chooses and hints.
     private val QF_ROW = 88f
     private val QF_GAP = 8f
+    // the user, 2026-11-30: "When abandoning a quest do a little animation of the spot burning up and disappearing" ([QuestBurn]):
+    // the add-on's wait names the quest under way; the next list without it burns its row where it stood, then the gap closes
+    private val qfBurn = QuestBurn.Watch<QuestFull.Row> { it.id }
     private var qfHoldSeen: Int? = null              // the add-on's hold (doc.qfull.hold) and since when the app saw it
     private var qfHoldSeenAt = 0L
     private var qfPadHoldAt = 0L                     // the controller's A held (Home's read-only reader), on a row
@@ -4886,7 +5085,34 @@ class InteractView(context: Context) : View(context) {
         val s = qfScreen() ?: return
         val row = s.rows.firstOrNull { it.id == id } ?: run { note("Choose a quest first", false); return }
         qfFireAt = System.currentTimeMillis()
+        qfBurn.expect(row.id, fxClock())                 // (its row burns once the game's list drops it; never waited on)
         send("qfdel ${row.id}", row.slot)
+    }
+
+    /** one Quest log full row's words in [box]: the level, the name, the zone and the hint, greying with the hold [rowHeld] */
+    private fun qfRow(c: Canvas, row: QuestFull.Row, box: RectF, rowHeld: Float) {
+        val col = qfColour(row.tier)
+        val fade = (255 * (1f - 0.5f * rowHeld)).toInt()
+        // the level in its colour, then the name in its colour (the game's quest line)
+        val lvP = UiKit.bodyPaint(30f, col).apply { textAlign = Paint.Align.CENTER; alpha = fade }
+        c.drawText(row.level?.toString() ?: "?", box.left + 42f, box.top + 54f, lvP)
+        val tx = box.left + 88f
+        val tw = box.right - 14f - tx
+        val nameP = UiKit.bodyPaint(26f, col).apply { alpha = fade }
+        c.drawText(fit(nameP, TipStack.strip(row.title), tw), tx, box.top + 36f, nameP)
+        // the zone, then the hint (green when it is ready to turn in, red when failed)
+        val zP = UiKit.bodyPaint(20f, Theme.textDim).apply { alpha = fade }
+        val zone = if (row.zone.isNotEmpty()) Tr.t(row.zone) else ""
+        var hx = tx
+        if (zone.isNotEmpty()) {
+            val zs = fit(zP, zone, tw * 0.45f)
+            c.drawText(zs, tx, box.top + 70f, zP)
+            hx = tx + zP.measureText(zs) + 14f
+        }
+        if (row.hint.isNotEmpty()) {
+            val hP = UiKit.bodyPaint(20f, when { row.ready -> Color.rgb(30, 255, 0); row.failed -> Theme.unusable; else -> Theme.text }).apply { alpha = fade }
+            c.drawText(fit(hP, (if (zone.isNotEmpty()) "- " else "") + Tr.t(row.hint), box.right - 14f - hx), hx, box.top + 70f, hP)
+        }
     }
 
     private fun questFull(c: Canvas, r: RectF, o: JSONObject, now: Long) {
@@ -4895,6 +5121,13 @@ class InteractView(context: Context) : View(context) {
         val top = r.top + 156f
         val waiting = QuestFull.waiting(s)
         val done = QuestFull.done(s)
+        // the burn ([QuestBurn]): the quest whose abandon is under way (the add-on's wait; our own hold's send), forgotten when the game
+        // kept it (said "still"); its row burns once a list comes without it
+        o.optJSONObject("wait")?.optInt("id", 0)?.let { qfBurn.expect(it, now) }
+        if (s.said == QuestFull.Said.STILL) qfBurn.refused()
+        qfBurn.onList(s.rows, now)
+        val burning = qfBurn.live(now)
+        if (burning.isNotEmpty()) postInvalidateOnAnimation()
         // the add-on's hold and its short presses, as they arrive
         if (s.holdId != qfHoldSeen) { qfHoldSeen = s.holdId; qfHoldSeenAt = now }
         if (s.hint != qfHintSeen) { if (qfHintSeen >= 0 && s.hint > qfHintSeen) qfHintAt = now; qfHintSeen = s.hint }
@@ -4954,9 +5187,23 @@ class InteractView(context: Context) : View(context) {
         c.clipRect(msPane)
         val ground = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(120, 0, 0, 0) }
         var focusBox: RectF? = null
-        if (s.rows.isEmpty()) c.drawText(Tr.t("No quest here can be abandoned"), gx + 10f, paneTop + 50f, UiKit.bodyPaint(24f, Theme.textDim))
+        if (s.rows.isEmpty() && burning.isEmpty()) c.drawText(Tr.t("No quest here can be abandoned"), gx + 10f, paneTop + 50f, UiKit.bodyPaint(24f, Theme.textDim))
+        // the rows, a burning one standing in its old place (its height closing after the burn: the rows under it slide up)
+        var yAt = paneTop - msScroll
+        fun ghosts(at: Int, last: Boolean) {
+            for (g in burning) {
+                if (g.index != at && !(last && g.index > at)) continue
+                val t = now - g.at
+                val box = RectF(gx, yAt, inner.right - 8f, yAt + QF_ROW)
+                if (box.top <= paneBot && box.bottom >= paneTop)
+                    QuestBurn.paint(c, box, t, g.id) { cc -> cc.drawRoundRect(box, 8f, 8f, ground); qfRow(cc, g.row, box, 0f) }
+                yAt += (QF_ROW + QF_GAP) * QuestBurn.heightFactor(t)
+            }
+        }
         for ((k, row) in s.rows.withIndex()) {
-            val y = paneTop - msScroll + k * (QF_ROW + QF_GAP)
+            ghosts(k, false)
+            val y = yAt
+            yAt += QF_ROW + QF_GAP
             if (y > paneBot || y + QF_ROW < paneTop) continue
             val box = RectF(gx, y, inner.right - 8f, y + QF_ROW)
             c.drawRoundRect(box, 8f, 8f, ground)
@@ -4967,34 +5214,14 @@ class InteractView(context: Context) : View(context) {
                     shader = LinearGradient(box.left, 0f, box.right, 0f, Color.argb(150, 255, 190, 40), Color.argb(90, 255, 120, 0), Shader.TileMode.CLAMP) }
                 c.drawRoundRect(RectF(box.left, box.top, box.left + box.width() * rowHeld, box.bottom), 8f, 8f, fp)
             }
-            val col = qfColour(row.tier)
-            val fade = (255 * (1f - 0.5f * rowHeld)).toInt()
-            // the level in its colour, then the name in its colour (the game's quest line)
-            val lvP = UiKit.bodyPaint(30f, col).apply { textAlign = Paint.Align.CENTER; alpha = fade }
-            c.drawText(row.level?.toString() ?: "?", box.left + 42f, box.top + 54f, lvP)
-            val tx = box.left + 88f
-            val tw = box.right - 14f - tx
-            val nameP = UiKit.bodyPaint(26f, col).apply { alpha = fade }
-            c.drawText(fit(nameP, TipStack.strip(row.title), tw), tx, box.top + 36f, nameP)
-            // the zone, then the hint (green when it is ready to turn in, red when failed)
-            val zP = UiKit.bodyPaint(20f, Theme.textDim).apply { alpha = fade }
-            val zone = if (row.zone.isNotEmpty()) Tr.t(row.zone) else ""
-            var hx = tx
-            if (zone.isNotEmpty()) {
-                val zs = fit(zP, zone, tw * 0.45f)
-                c.drawText(zs, tx, box.top + 70f, zP)
-                hx = tx + zP.measureText(zs) + 14f
-            }
-            if (row.hint.isNotEmpty()) {
-                val hP = UiKit.bodyPaint(20f, when { row.ready -> Color.rgb(30, 255, 0); row.failed -> Theme.unusable; else -> Theme.text }).apply { alpha = fade }
-                c.drawText(fit(hP, (if (zone.isNotEmpty()) "- " else "") + Tr.t(row.hint), box.right - 14f - hx), hx, box.top + 70f, hP)
-            }
+            qfRow(c, row, box, rowHeld)
             if (!waiting && !done) {
                 hits.add(RectF(box.left, max(box.top, msPane.top), box.right, min(box.bottom, msPane.bottom)) to "qf:row ${row.id}|${row.slot}")
                 ownPrefix.add("qf:row ")
             }
             if (k == curRow) focusBox = box
         }
+        ghosts(s.rows.size, true)
         focusBox?.let { if (!done) UiKit.focus(c, it) }
         c.restoreToCount(sc0)
         if (maxScroll > 1f) {
@@ -5669,6 +5896,8 @@ class InteractView(context: Context) : View(context) {
         val VOICE_FIELDS = setOf("mailsubject", "mailbody", "ahtext")
         /** a finger on a field's microphone: its voice page when the field opens this soon after */
         const val VOICE_WANT_MS = 4000L
+        /** i177: B's hand-over of a mail box ([mailAfterField]): nothing runs after it */
+        const val MAIL_CLOSE = "close"
         const val SPK_EVERY_MS = 3_000L
         /** i172: the auction rows a finger can star (the add-on's iqty cells name rows 1..40, QTY_MAX); past it, Select */
         const val FAV_PICK_MAX = 40

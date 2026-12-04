@@ -51,6 +51,8 @@ object SingleMenu {
     const val COLUMN_H = 1080
     /** the bottom screen's width: the fallback's column, and a wide room's left column */
     const val PANEL_W = 1240
+    /** a wide room's right column at least this wide, or the room is not laid in its 16:9 layout ([Place.wideRoom]) */
+    const val WIDE_SIDE_MIN = 640
 
     /**
      * THE ROOMS WITH A 16:9 LAYOUT OF THEIR OWN. Pass 1: Bags - the grid on the left, the tooltip and its compare on the right, never
@@ -68,13 +70,31 @@ object SingleMenu {
         fun px(b: Box) = Box(b.l * k + dx, b.t * k, b.r * k + dx, b.b * k)
     }
 
-    fun stage(w: Int = BASE_W, h: Int = BASE_H): Box = Screen(w, h).px(STAGE)
+    /** the layout editor's (SingleLayout's DS menu box, the layout the docks stand in now), else [STAGE] */
+    fun stageBase(): Box = SingleLayout.stageOr(STAGE)
+
+    fun stage(w: Int = BASE_W, h: Int = BASE_H, r: Room? = null): Box = Screen(w, h).px(stageFor(r))
+
+    /**
+     * the stage for room [r]: the layout's ([stageBase]); THE VISION (SingleVision, docs/SINGLE_SCREEN_VISION.md): a room with its own
+     * 16:9 layout ([WIDE]: Bags, Character, the Spellbook) the screen's full width less the 16 px edges, on the same top and foot - a page
+     * room keeps the layout's box (the default's 960 x 720, centred)
+     */
+    fun stageFor(r: Room?): Box {
+        val st = stageBase()
+        if (!SingleVision.on || r == null || !wide(r)) return st
+        return Box(SingleType.EDGE.toFloat(), st.t, (BASE_W - SingleType.EDGE).toFloat(), st.b)
+    }
 
     /** inside the stage under its header: where a room's page stands */
-    fun body(w: Int = BASE_W, h: Int = BASE_H): Box {
+    fun body(w: Int = BASE_W, h: Int = BASE_H, r: Room? = null): Box {
         val s = Screen(w, h)
-        return s.px(Box(STAGE.l + INSET, STAGE.t + INSET + HEAD_H, STAGE.r - INSET, STAGE.b - INSET))
+        val st = stageFor(r)
+        return s.px(Box(st.l + INSET, st.t + INSET + HEAD_H, st.r - INSET, st.b - INSET))
     }
+
+    /** the row's labels (the lit room's name, the ZL / ZR neighbours) at the layout's text size: [size] x SingleLayout's DS menu text */
+    fun label(size: Float): Float = size * SingleLayout.text(SingleLayout.Part.MENU)
 
     /**
      * WHERE THE ROOMS COLUMN STANDS for room [r] in the stage: laid [colW] x [COLUMN_H] (its own px, as on the bottom screen), drawn at [k]
@@ -84,10 +104,16 @@ object SingleMenu {
     data class Place(val colW: Int, val colH: Int, val k: Float, val x: Float, val y: Float, val wide: Boolean) {
         /** where it is drawn on the screen (its [ROOM_H] high page) */
         val drawn: Box get() = Box(x, y, x + colW * k, y + ROOM_H * k)
+        /**
+         * the room's 16:9 layout fits: the bottom screen's page AND a column of [WIDE_SIDE_MIN] beside it (the 1549 crash: a DS menu box
+         * the layout editor made taller than wide laid the column 1075 px, less than the 1240 page, and Bags' tooltip column went
+         * negative). Else the room keeps its bottom-screen page form in the column (CompanionHost.menuWide)
+         */
+        val wideRoom: Boolean get() = wide && colW >= PANEL_W + WIDE_SIDE_MIN
     }
 
     fun place(r: Room, w: Int = BASE_W, h: Int = BASE_H): Place {
-        val b = body(w, h)
+        val b = body(w, h, r)
         val k = b.h / ROOM_H
         return if (wide(r)) {
             val cw = Math.round(b.w / k)
@@ -110,6 +136,18 @@ object SingleMenu {
     const val HUB_GAP = 40f
     const val ARC = 0.00011f
     const val NAME_DY = 70f
+    /** ROUND 2, PROPOSED (SingleVision.round2; the user on 1552: "the other room butons for the home menu seem a bit small and hard to see"):
+     *  bigger discs and pictures, a wider pitch (the row still inside the screen with its names), every room's name under its disc */
+    const val R2_DISC_D = 116f
+    const val R2_DISC_ON = 132f
+    const val R2_ICON = 78f
+    const val R2_ICON_ON = 92f
+    const val R2_PITCH = 136f
+    const val R2_NAME_DY = 80f
+    fun discD(on: Boolean): Float = if (SingleVision.round2) (if (on) R2_DISC_ON else R2_DISC_D) else (if (on) DISC_ON else DISC_D)
+    fun iconD(on: Boolean): Float = if (SingleVision.round2) (if (on) R2_ICON_ON else R2_ICON) else (if (on) ICON_ON else ICON)
+    fun pitch(): Float = if (SingleVision.round2) R2_PITCH else PITCH
+    fun nameDy(): Float = if (SingleVision.round2) R2_NAME_DY else NAME_DY
     const val BAND_TOP = 820f
     /** the hint row and the ZL / ZR neighbours' line */
     const val HINT_Y = 846f
@@ -135,9 +173,9 @@ object SingleMenu {
             if (r == Room.HOME) Disc(r, HUB_X * s.k + s.dx, HUB_Y * s.k, HUB_D * s.k)
             else {
                 val n = i - hub
-                val x = HUB_X + n * PITCH + (if (n > 0) HUB_GAP else -HUB_GAP)
+                val x = HUB_X + n * pitch() + (if (n > 0) HUB_GAP else -HUB_GAP)
                 val y = HUB_Y + 8f - ARC * (x - HUB_X) * (x - HUB_X)
-                Disc(r, x * s.k + s.dx, y * s.k, (if (r == lit) DISC_ON else DISC_D) * s.k)
+                Disc(r, x * s.k + s.dx, y * s.k, discD(r == lit) * s.k)
             }
         }
     }
@@ -269,8 +307,10 @@ object SingleMenu {
      *  fight: B folds into the row), null = the bar cursor's own rule (the row out of a fight: as on the bottom screen) */
     fun swirlRed(fight: Boolean, phase: Phase): Boolean? = when {
         fight && phase != Phase.CLOSED -> true
-        phase == Phase.ROOM -> false
-        else -> null
+        // the user on test 1552 (2026-12-01): "when opening the down menu the gome button retains the B glyph ... for no reason" - the
+        // row out of a fight used the bar's own rule (B leading Home from the interact route, the bar cursor's hold): on the top screen
+        // B closes the row, it never goes Home, so the swirl rests blue there too (and closed: the play docks' hub, see CompanionHost)
+        else -> false
     }
 
     /** the screen's edges flash red while the menu shows in a fight */

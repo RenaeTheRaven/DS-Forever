@@ -42,6 +42,8 @@ class PolestarMenu(private val context: Context, private val pad: () -> JSONObje
     var shownIn: String? = null
     /** a line from the menu (a refusal, a lost answer): the room that shows it says it */
     var note: (String) -> Unit = {}
+    /** Map.lua pg4: the last guide start said ("Started guide: X"), by its stamp */
+    private var startedSaid: Int? = null
     /** in a fight (D3) */
     var fight: () -> Boolean = { false }
     /** Skip ([prev] false) / Previous on Polestar's shown step: the host's one pnav tap; false = not sent */
@@ -67,6 +69,11 @@ class PolestarMenu(private val context: Context, private val pad: () -> JSONObje
         // when the choice arrives, as it would have had it been there
         if (d.optString("type") == "pgroute" && cur.view == PolestarTab.View.PATH && routeBefore != book.route?.stamp) cur.openPath(book.route)
         if (d.optString("type") == "pguide") {
+            // Map.lua pg4: a guide the add-on started between guides (a level up into its range) is said once per start
+            book.guide?.let { g ->
+                val n = g.startedStamp
+                if (n != null && g.startedTitle != null && n != startedSaid) { startedSaid = n; note(PolestarTab.startedLine(g.startedTitle)) }
+            }
             // a new guide (loaded, continued, chosen, chained on): the menu is entered afresh, on its shown step; else the cursor keeps
             // its step (on the shown step it follows the shown step: a Skip there leaves it on the next)
             if (before != book.guide?.stamp && shownIn != null) cur.enter(rows()) else cur.refresh(rows(), shownBefore, book.guide?.shown)
@@ -131,6 +138,16 @@ class PolestarMenu(private val context: Context, private val pad: () -> JSONObje
         val op = if (next) PolestarTab.NEXT else PolestarTab.PREV
         steps.addLast(op); while (steps.size > 8) steps.removeFirst()
         frame(op, g.stamp)
+        return true
+    }
+    /** ps8 (the user's pick, 2026-12-01: "Keep the row, read-only: Home keeps showing the live step with a 'looking back' mark"): A on
+     *  Home's light blue row while Polestar looks at a done step - Polestar's own Back (framed op 16, stamped with the guide: the add-on
+     *  calls Engine.Goto(live), the away banner's Back, or Unskip for a skipped step looked at) on the player's press only; false = no
+     *  guide (nothing sent). Recorded in [steps] like Next / Previous (the off-device checks) */
+    fun back(): Boolean {
+        val g = book.guide?.takeIf { canStep() } ?: return false
+        steps.addLast(PolestarTab.BACK); while (steps.size > 8) steps.removeFirst()
+        frame(PolestarTab.BACK, g.stamp)
         return true
     }
     /** the path choice (Home's / the Map room's "Choose your path"): the view, and its options asked */
