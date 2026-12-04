@@ -19,7 +19,8 @@ class DdTurnipDriverTest {
     private val DD = GraphicsDriver.Choice.DD_TURNIP
     private val TEST = GraphicsDriver.Choice.TEST_MESA
     private val REC = GraphicsDriver.Choice.RECOMMENDED
-    private val ASSETS = setOf("turnip-wow-scheduler-test.zip", "turnip-test-mesa-26.3.1.zip", "dd-turnip-1.1.0.zip")
+    private val STOCK = GraphicsDriver.Choice.STOCK  // custom-thor: Stock is always listed after Recommended
+    private val ASSETS = setOf("turnip-wow-scheduler-test.zip", "turnip-test-mesa-26.3.1-nostrict.zip", "dd-turnip-1.1.0.zip")  // custom-thor: our nostrict build
 
     @After fun forget() { GraphicsDriver.forgetForTest(); GraphicsDriver.profileA7xx = false }
 
@@ -28,20 +29,20 @@ class DdTurnipDriverTest {
         assertEquals(REC, GraphicsDriver.sanitize(null))
         assertEquals(DD, GraphicsDriver.sanitize("dd-turnip-1.1.0"))
         // an Adreno 7xx (the Duo's 722, the 740 Thors): Recommended, the Mesa test, DD-Turnip
-        assertEquals(listOf(REC, TEST, DD), GraphicsDriver.offered(ASSETS, a7xx = true))
+        assertEquals(listOf(REC, STOCK, TEST, DD), GraphicsDriver.offered(ASSETS, a7xx = true))
         // any other GPU (the Thor Lite's 650, a Mali, an unread renderer): not listed
-        assertEquals(listOf(REC, TEST), GraphicsDriver.offered(ASSETS, a7xx = false))
+        assertEquals(listOf(REC, STOCK, TEST), GraphicsDriver.offered(ASSETS, a7xx = false))
         assertEquals("nothing but DD-Turnip off a 7xx: no row", false,
             GraphicsDriver.rowShown(true, setOf("dd-turnip-1.1.0.zip"), a7xx = false))
         assertTrue(GraphicsDriver.rowShown(true, setOf("dd-turnip-1.1.0.zip"), a7xx = true))
         // not in this APK: not listed
-        assertEquals(listOf(REC, TEST), GraphicsDriver.offered(ASSETS - "dd-turnip-1.1.0.zip", a7xx = true))
+        assertEquals(listOf(REC, STOCK, TEST), GraphicsDriver.offered(ASSETS - "dd-turnip-1.1.0.zip", a7xx = true))
         // the default for the live flag is "not a 7xx" (the standalone app, before the launcher said)
         assertFalse(GraphicsDriver.profileA7xx)
-        assertEquals(listOf(REC, TEST), GraphicsDriver.offered(ASSETS))
+        assertEquals(listOf(REC, STOCK, TEST), GraphicsDriver.offered(ASSETS))
         // its segment is lit when chosen
-        assertEquals(2, GraphicsDriver.segment(DD, listOf(REC, TEST, DD)))
-        assertEquals("not listed: Recommended lit", 0, GraphicsDriver.segment(DD, listOf(REC, TEST)))
+        assertEquals(3, GraphicsDriver.segment(DD, listOf(REC, STOCK, TEST, DD)))
+        assertEquals("not listed: Recommended lit", 0, GraphicsDriver.segment(DD, listOf(REC, STOCK, TEST)))
         assertEquals("DD-Turnip 1.1.0", GraphicsDriver.words(DD))
     }
 
@@ -54,7 +55,7 @@ class DdTurnipDriverTest {
         assertEquals("Turnip-V32-RP6sched", GraphicsDriver.pick(DD, "Turnip-V32-RP6sched", false, false, false).driver)
         assertEquals(sys, GraphicsDriver.pick(DD, sys, true, installed = false, a7xx = true).driver)
         // the Mesa test driver is not gated on the GPU (the Thor Lite keeps it)
-        assertEquals("Turnip-Test-Mesa-26.3.1", GraphicsDriver.pick(TEST, "Turnip-WoW-scheduler-test", true, true, a7xx = false).driver)
+        assertEquals("Turnip-Test-Mesa-26.3.1-nostrict", GraphicsDriver.pick(TEST, "Turnip-WoW-scheduler-test", true, true, a7xx = false).driver)
     }
 
     @Test fun sysmemOnTheGenericAdreno7xxProfileOnly() {
