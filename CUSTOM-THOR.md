@@ -2,7 +2,7 @@
 
 An unofficial fork of [Jreese702/DS-Forever](https://github.com/Jreese702/DS-Forever), tuned for the **AYN Thor with the
 Snapdragon 8 Gen 2 (Adreno 740, 16 GB)**. It tracks every upstream release (branch `custom-thor-<version>`, currently
-**1.0.41**); everything upstream does is unchanged except the points below. Not affiliated with or supported by upstream —
+**1.0.46**); everything upstream does is unchanged except the points below. Not affiliated with or supported by upstream —
 please don't report bugs from this build there.
 
 It installs **beside** the official app (package `app.dsforever.custom`, name "DS Forever Custom", its own signing key, no
@@ -26,10 +26,17 @@ The scenes for the GPU row were not identical (see the honest notes per change b
 
 ## The changes, and why
 
+**Upstream adopted much of this in 1.0.43** ([PR #615](https://github.com/Jreese702/DS-Forever/pull/615)): its Render size
+setting with 720p as the default (1), the 30 fps choice (2), the frame limit with native frame generation (3), the surface fix (4),
+`ResampleQuality` no longer forced (5) and the staged heartbeat (7) are now upstream's own code, which this fork uses as it is.
+They stay described below for the measurements. What only this fork has today: DXVK 3.1.1 / 3.2 (6, 11), the driver choices
+(9, 10, 12), frame generation paced to the panel (13) and the Linux build (14).
+
 ### 1. Render at 1280x720 on the Adreno 740
 Upstream renders the 740 at the panel's 1920x1080. Measured at a fixed spot with every limiter off, 1080p was **GPU-bound at
 41–46 fps** (GPU 95–98% busy at its 680 MHz maximum). The Thor's 8 Elite profiles already render at 720p; this fork does the
-same on the 740. A game-folder file `.ds-resolution` containing e.g. `1920x1080` overrides it.
+same on the 740. Since 1.0.43 upstream's Settings › Render size does this (720p by default), and it takes precedence over
+the older game-folder file `.ds-resolution`.
 
 ### 2. A 30 fps limit option for frame generation
 Upstream offers 40 / 60 / off. With Lossless Scaling frame generation x2, a **30 base gives an exact 60** on the 60 Hz panel:
@@ -119,7 +126,26 @@ Settings › General › Graphics driver: **Recommended** runs Mesa 27 R3 on the
 its own driver), **Stock** is the profile's own driver (what Recommended was before), and **Test: Mesa 26.3.1** stays. If the
 zip is missing or doesn't unpack, Recommended falls back to the profile's own driver.
 
-### 11. Building on Linux, and DS Forever Desktop on Linux
+### 11. DXVK 3.2 as an opt-in test
+Stock DXVK v3.2 built the same way, with the same patch rebased (`tools/dxvk-custom/build-3.2.sh`,
+`dxvk-3.2-custom-thor.patch`), tried for 3.2's D3D11 upload and shader changes. A game-folder file `.ds-dxvk` containing `3.2`
+selects it; 3.1.1 stays the default. Smoke-tested: tiler mode on, login renders, no new errors.
+
+### 12. Driver choices since 1.0.46
+Settings › General › Graphics driver keeps this fork's **Recommended** (Mesa 27 R3 on the 740 / 650), **Stock** and
+**Test: Mesa 26.3.1** (nostrict), and adds upstream 1.0.46's **DD-Turnip 1.1.0** and **Test: Mesa 27 R3 (Dec 4)**: the R3 patch
+set rebased onto Mesa main `88cac0c4`, for Mesa's newer freedreno fixes (ir3 sync, occlusion queries, a740 descriptor
+prefetch). Recipe: `tools/turnip-test/custom-thor/build_mesa27_r3_main.sh` and `pack_mesa27_r3_main.py`, shipped as
+`turnip-test-mesa-27.0-r3-main.zip`. Not yet played much; Recommended stays R3.
+
+### 13. Frame generation paced to the panel
+The native frame-gen backend was always given target 0, so every real frame got exactly (multiplier − 1) generated frames.
+Present telemetry (log tag `PresentPacing`, log only) showed the guest's frames arriving 20–60 ms apart: two close real
+frames then needed four frames in two refreshes, the swapchain ran dry (`dequeueBuffer timed out` ~20 a minute) and the
+screen hitched. With the panel's refresh rate as the target, the pacer only generates what fits before the next refresh. A
+game-folder file `.ds-fgpace` containing `fixed` restores the old behaviour.
+
+### 14. Building on Linux, and DS Forever Desktop on Linux
 Upstream builds on Windows. Small path fixes let the native helpers build with the Linux NDK, and `desktop/linux/` runs
 DS Forever Desktop under Proton with a native Linux [Sunshine](https://github.com/LizardByte/Sunshine) (see its README).
 
@@ -130,8 +156,10 @@ Same as upstream (`./gradlew :app:assembleModernRelease`, JDK 17, Android SDK + 
 
 - `app/src/main/assets/bundled_components/`: the four upstream components (`tools/fetch_components.sh`; the Proton wcp must be
   the trimmed one pinned in `tools/components-trimmed.sha256` — copying it out of the official APK is simplest), plus
-  `dxvk-3.1.1-wow-aarch64-diag2.wcp` (`tools/dxvk-custom/build.sh`) and the two driver zips
-  `turnip-test-mesa-26.3.1-nostrict.zip` and `turnip-test-mesa-27.0-r3.zip` (`tools/turnip-test/custom-thor/`).
+  `dxvk-3.1.1-wow-aarch64-diag2.wcp` (`tools/dxvk-custom/build.sh`), `dxvk-3.2-wow-aarch64-custom.wcp`
+  (`build-3.2.sh`), the driver zips `turnip-test-mesa-26.3.1-nostrict.zip`, `turnip-test-mesa-27.0-r3.zip` and
+  `turnip-test-mesa-27.0-r3-main.zip` (`tools/turnip-test/custom-thor/`), and upstream's `dd-turnip-1.1.0.zip` (copy it out of
+  the official APK; its sha256 is pinned upstream).
 - `app/src/main/assets/wow-session-bridge.exe` and the native libraries: as upstream documents.
 
 ## Licence
