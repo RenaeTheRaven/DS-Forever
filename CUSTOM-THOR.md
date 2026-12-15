@@ -2,7 +2,7 @@
 
 An unofficial fork of [Jreese702/DS-Forever](https://github.com/Jreese702/DS-Forever), tuned for the **AYN Thor with the
 Snapdragon 8 Gen 2 (Adreno 740, 16 GB)**. It tracks every upstream release (branch `custom-thor-<version>`, currently
-**1.0.46**); everything upstream does is unchanged except the points below. Not affiliated with or supported by upstream —
+**1.0.56**); everything upstream does is unchanged except the points below. Not affiliated with or supported by upstream —
 please don't report bugs from this build there.
 
 It installs **beside** the official app (package `app.dsforever.custom`, name "DS Forever Custom", its own signing key, no
@@ -29,7 +29,7 @@ The scenes for the GPU row were not identical (see the honest notes per change b
 **Upstream adopted much of this in 1.0.43** ([PR #615](https://github.com/Jreese702/DS-Forever/pull/615)): its Render size
 setting with 720p as the default (1), the 30 fps choice (2), the frame limit with native frame generation (3), the surface fix (4),
 `ResampleQuality` no longer forced (5) and the staged heartbeat (7) are now upstream's own code, which this fork uses as it is.
-They stay described below for the measurements. What only this fork has today: DXVK 3.1.1 / 3.2 (6, 11), the driver choices
+They stay described below for the measurements. What only this fork has today: DXVK 3.1.1 / 3.2 / 3.2.1 (6, 11), the driver choices
 (9, 10, 12), frame generation paced to the panel (13) and the Linux build (14).
 
 ### 1. Render at 1280x720 on the Adreno 740
@@ -131,12 +131,24 @@ Stock DXVK v3.2 built the same way, with the same patch rebased (`tools/dxvk-cus
 `dxvk-3.2-custom-thor.patch`), tried for 3.2's D3D11 upload and shader changes. A game-folder file `.ds-dxvk` containing `3.2`
 selects it; 3.1.1 stays the default. Smoke-tested: tiler mode on, login renders, no new errors.
 
+Since 1.0.56 there is also **DXVK 3.2.1** (`build-3.2.1.sh`, the same patch, which applies unchanged): `.ds-dxvk` containing
+`3.2.1`. It brings DXVK's Turnip fix (no linking of pre-raster-only pipelines, which crashed inside the driver) and newer shader
+compiler (dxbc-spirv) code generation. Expect stability, not a big speed-up: DXVK's other recent memory work is for discrete GPUs and
+skips unified-memory chips like the Thor's. Not yet measured in play.
+
 ### 12. Driver choices since 1.0.46
 Settings › General › Graphics driver keeps this fork's **Recommended** (Mesa 27 R3 on the 740 / 650), **Stock** and
 **Test: Mesa 26.3.1** (nostrict), and adds upstream 1.0.46's **DD-Turnip 1.1.0** and **Test: Mesa 27 R3 (Dec 4)**: the R3 patch
 set rebased onto Mesa main `88cac0c4`, for Mesa's newer freedreno fixes (ir3 sync, occlusion queries, a740 descriptor
 prefetch). Recipe: `tools/turnip-test/custom-thor/build_mesa27_r3_main.sh` and `pack_mesa27_r3_main.py`, shipped as
 `turnip-test-mesa-27.0-r3-main.zip`. Not yet played much; Recommended stays R3.
+
+1.0.56 adds **Test: Mesa 27 R3 (Dec 15)**: the same tree re-applied onto Mesa main `3ae7f8c8`, for Mesa's Turnip changes since
+Dec 4 that touch the 740: the generic clear path, now enabled on every A7XX (it was A750 only; Qualcomm's driver uses it on the
+740 too), per-tile sample counting for autotune and occlusion queries in GMEM (a count could come out wrong when the GPU switched
+work between tiles), and the shader compiler releasing inputs early in more shaders. Recipe: `build_mesa27_r3_dec15.sh` and
+`pack_mesa27_r3_dec15.py` (the three conflict resolutions are listed in the script), shipped as `turnip-test-mesa-27.0-r3-dec15.zip`.
+Not yet played; Recommended stays R3.
 
 ### 13. Frame generation paced to the panel
 The native frame-gen backend was always given target 0, so every real frame got exactly (multiplier − 1) generated frames.
@@ -157,8 +169,9 @@ Same as upstream (`./gradlew :app:assembleModernRelease`, JDK 17, Android SDK + 
 - `app/src/main/assets/bundled_components/`: the four upstream components (`tools/fetch_components.sh`; the Proton wcp must be
   the trimmed one pinned in `tools/components-trimmed.sha256` — copying it out of the official APK is simplest), plus
   `dxvk-3.1.1-wow-aarch64-diag2.wcp` (`tools/dxvk-custom/build.sh`), `dxvk-3.2-wow-aarch64-custom.wcp`
-  (`build-3.2.sh`), the driver zips `turnip-test-mesa-26.3.1-nostrict.zip`, `turnip-test-mesa-27.0-r3.zip` and
-  `turnip-test-mesa-27.0-r3-main.zip` (`tools/turnip-test/custom-thor/`), and upstream's `dd-turnip-1.1.0.zip` (copy it out of
+  (`build-3.2.sh`), `dxvk-3.2.1-wow-aarch64-custom.wcp` (`build-3.2.1.sh`), the driver zips
+  `turnip-test-mesa-26.3.1-nostrict.zip`, `turnip-test-mesa-27.0-r3.zip`, `turnip-test-mesa-27.0-r3-main.zip` and
+  `turnip-test-mesa-27.0-r3-dec15.zip` (`tools/turnip-test/custom-thor/`), and upstream's `dd-turnip-1.1.0.zip` (copy it out of
   the official APK; its sha256 is pinned upstream).
 - `app/src/main/assets/wow-session-bridge.exe` and the native libraries: as upstream documents.
 

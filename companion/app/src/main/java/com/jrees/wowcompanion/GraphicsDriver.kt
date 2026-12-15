@@ -77,6 +77,11 @@ object GraphicsDriver {
         // tools/turnip-test/custom-thor/build_mesa27_r3_main.sh. Opt-in; Recommended stays R3.
         TEST_MESA27_MAIN("test-mesa-27.0-r3-main", "Test: Mesa 27 R3 (Dec 4)", "Turnip-Test-Mesa-27.0-R3-main-dsf", "turnip-test-mesa-27.0-r3-main.zip",
             "27.0.0-devel-r3main-88cac0c4-dsf", seg = "R3 (Dec 4)"),
+        // custom-thor (2026-12-14): the Dec 4 tree re-applied onto Mesa main 3ae7f8c8 (2026-12-15: generic clear on the 740 7a43431e,
+        // per-tile occlusion counting for autotune 0dd04efa / a51bb292, ir3 (ei) outside the start block 7578f49e, ...).
+        // tools/turnip-test/custom-thor/build_mesa27_r3_dec15.sh. Opt-in; Recommended stays R3.
+        TEST_MESA27_DEC15("test-mesa-27.0-r3-dec15", "Test: Mesa 27 R3 (Dec 15)", "Turnip-Test-Mesa-27.0-R3-dec15-dsf", "turnip-test-mesa-27.0-r3-dec15.zip",
+            "27.0.0-devel-r3dec15-3ae7f8c8-dsf", seg = "R3 (Dec 15)"),
         DD_TURNIP("dd-turnip-1.1.0", "DD-Turnip 1.1.0 (DroidDeck)", "DD-Turnip-1.1.0-DSF-ICD", "dd-turnip-1.1.0.zip", "DD-Turnip-v1.1.0-dsf-icd",
             seg = "DD-Turnip 1.1.0", a7xxOnly = true, sysmemOnGeneric = true),
     }

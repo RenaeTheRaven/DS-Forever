@@ -1307,12 +1307,15 @@ private const val PROTON_VERSION = "proton-11.0-90624-arm64ec"
 private const val DXVK_OLD = "2.4.1-wow-aarch64-test"
 private const val DXVK_NEW = "3.1.1-wow-aarch64-diag2"
 private const val DXVK_32 = "3.2-wow-aarch64-custom"
+// "3.2.1" (2026-12-14): DXVK 3.2.1 with the same patch (tools/dxvk-custom/build-3.2.1.sh): Turnip preraster-link fix, dxbc-spirv updates.
+private const val DXVK_321 = "3.2.1-wow-aarch64-custom"
 // Read per launch. Every driver gets 3.1.1: the test driver is our no-strict Mesa 26.3.1 build (GraphicsDriver.TEST_MESA), which
 // offers VK_KHR_load_store_op_none (upstream's strict build didn't: "Your 3D accelerator card is not supported").
 private val DXVK_VERSION: String
     get() = switchFile(".ds-dxvk").let {
         when {
             it?.startsWith("2.4") == true -> DXVK_OLD
+            it?.startsWith("3.2.1") == true -> DXVK_321
             it?.startsWith("3.2") == true -> DXVK_32
             else -> DXVK_NEW
         }
