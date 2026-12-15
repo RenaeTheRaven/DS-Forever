@@ -28,7 +28,8 @@ package com.jrees.wowcompanion
  *                                 (the add-on's copies of app settings: the app tells them again from its own setting)
  *  WowCompanionDB        LAYOUTS (per char) lay, hubSw, hubLy, meters, prdY, prdS, prdW (the top screen remembers your look: the layout
  *                                 editor's pieces incl. the party block, the switch taps, the layout mask + cast bar hide, the meters, the HUD)
- *                        SKILLS  (per char) bagBinds (items on controller chords)
+ *                        SKILLS  (per char) bagBinds (items on controller chords), profFav (Professions p29: the recipes marked as
+ *                                 favorites, per profession; the player's own picks, as radialPins)
  *                        SETTINGS (account) compass, hideTips, aggroRings, lootTop (Top screen switches kept by the add-on)
  *                        NEVER   pqol, pskip, psOwnHide (Polestar; psOwnHide = Hub hub92: the add-on hands back the hide it made
  *                                 itself, at Off / logout / its reset hook, so the record must outlive a store reset);
@@ -43,8 +44,8 @@ package com.jrees.wowcompanion
  *                        graphicsDriver (an opt-in test driver: back to Recommended), renderSize (back to the default 720p)
  *               NEVER    browserLogin, windowsId (+ windowsIdRan*), graphicsDriverRan, gameAccountAsk, gameAccountPick, gameAccountHandover (the sign-in), polestarGuide, polestarOffBoot,
  *                        questTracking* (Polestar), theme_custom (the player's own made theme: Classic comes back, the made one stays),
- *                        swapScreensFails, settingsTab, the migration marks
- *  framegen     SETTINGS enabled, multiplier, flowScale, performance, fpsLimitContainer, fpsLimitAsk   NEVER fpsLimit108, fpsLimitNote, fpsLimit60
+ *                        swapScreensFails, settingsTab, resampleAsk, resampleOurs (FidelityFX: Config.wtf's own state), the migration marks
+ *  framegen     SETTINGS enabled, multiplier, flowScale, performance, fpsLimitContainer, fpsLimitAsk, fpsLimitKeepSg   NEVER fpsLimit108, fpsLimitNote, fpsLimit60
  *  gameui       SETTINGS mode.<element>, sw.pmode, castbar.hide   LAYOUTS (per char) sw.<part>.<who>, hud.<who>, prdy./prdw./prds.<who>,
  *                        mt.<part>.<who>
  *  cast         SETTINGS buttonLayout, abxyLocation
@@ -110,6 +111,9 @@ object ResetPlan {
         SvKey(SPELLS, "ctsw", Kind.LAYOUTS, true),                                  // PadMap m190: the swing with our top cast bar (none = on)
         *listOf("lay", "hubSw", "hubLy", "meters", "prdY", "prdS", "prdW").map { SvKey(DB, it, Kind.LAYOUTS, true) }.toTypedArray(),
         SvKey(DB, "bagBinds", Kind.SKILLS, true),
+        // Professions p29 (feat/professions-pass): the recipes the player marked, per character and profession - the player's own
+        // picks on a character, as the radial pins (radialPins): Reset skills / Everything, this character
+        SvKey(DB, "profFav", Kind.SKILLS, true),
         *listOf("compass", "hideTips", "aggroRings", "lootTop").map { SvKey(DB, it, Kind.SETTINGS, false) }.toTypedArray(),
     )
 
@@ -180,17 +184,25 @@ object ResetPlan {
             // 1561: and the Duo default's record, so a reset tries DD-Turnip again
             GraphicsDriver.KEY_DEFAULT_STATE,
             // 2026-11-27: the render size goes back to its default (720p) with the other settings
-            RenderSize.KEY),
+            RenderSize.KEY,
+            // 2026-12-05: the sound path goes back to Standard (the PulseAudio daemon) with the other settings
+            SoundPath.KEY,
+            // feat/text-input: Autocorrect and the suggestion strip back to their defaults
+            Settings.KEY_AUTOCORRECT, Settings.KEY_SUGGESTIONS),
         exact("settings", null, "browserLogin", "windowsId", "windowsIdRan", "windowsIdRanAt", "windowsIdRanOk", GraphicsDriver.KEY_RAN,
             "gameAccountAsk", "gameAccountPick",
             "gameAccountHandover", "polestarGuide", "polestarOffBoot", "questTracking", "questTrackingSafePath", "questTrackingPolestar1112", "questTrailRetire1112",
-            "theme_custom", "swapScreensFails", "settingsTab"),
-        exact("framegen", Kind.SETTINGS, "enabled", "multiplier", "flowScale", "performance", "fpsLimitContainer", "fpsLimitAsk"),
+            "theme_custom", "swapScreensFails", "settingsTab",
+            // feat/recommended-settings: FidelityFX's ask and record of its write (Config.wtf's own state: Reset settings' game part)
+            "resampleAsk", "resampleOurs"),
+        exact("framegen", Kind.SETTINGS, "enabled", "multiplier", "flowScale", "performance", "fpsLimitContainer", "fpsLimitAsk",
+            // feat/recommended-settings: the limit kept on with Smart Graphics goes back to the 12-03 rule
+            "fpsLimitKeepSg"),
         exact("framegen", null, "fpsLimit108", "fpsLimitNote", "fpsLimit60"),
         exact("gameui", Kind.SETTINGS, "sw.pmode", "castbar.hide"),
         char("gameui", Kind.SETTINGS, "mode."),
         char("gameui", Kind.LAYOUTS, "sw.*.", "hud.", "prdy.", "prdw.", "prds.", "mt.*."),
-        exact("cast", Kind.SETTINGS, "buttonLayout", "abxyLocation", "holdTime"),     // m190: hold to cast's hold time
+        exact("cast", Kind.SETTINGS, "buttonLayout", "abxyLocation", "holdTime", "cdNumbers"),     // m190: hold to cast's hold time; Cooldown numbers (12-05)
         exact("home", Kind.SETTINGS, "pauseOverGame", "rankBadges", "petBuffs"),
         exact("home", Kind.LAYOUTS, "rest", HomeSettings.KEY_QUEST_MIN, HomeSettings.KEY_QUEST_SIZE, "questOverMap", "combatGrow", "swingTimer", "castBarSide", "castStrip", "castBarCombat",
             "castBarPartyShow",

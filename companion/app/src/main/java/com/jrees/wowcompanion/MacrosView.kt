@@ -95,7 +95,7 @@ class MacrosView(c: Context) : FrameLayout(c), BLeadsHome {
                 }
                 takeKbd(s, live)
             }
-            "macack" -> if (!msg.optBoolean("ok", true)) Log.i(TAG, "refused: ${msg.optString("op")} (${msg.optString("why")})")
+            "macack" -> MacrosModel.ackLine(msg)?.let { Log.i(TAG, it) }
         }
         if (live) reconcile()
         pane.invalidate()
@@ -113,6 +113,8 @@ class MacrosView(c: Context) : FrameLayout(c), BLeadsHome {
 
     /** the room was left: the controller goes back (`f`, or `fb` when B left it); a keyboard or the Bind box goes with it */
     fun onHidden() {
+        // s20: the room left while an edit is NOT saved (the macro in the game keeps its old text): the next report's line
+        state?.waiting?.let { w -> if (shown) Log.i(TAG, "left with an edit not saved: line ${w.line ?: "new"}${w.why?.let { " ($it)" } ?: ""}") }
         if (shown && (holdSent || state?.held == true)) {
             val sent = tap(if (leftByB) "fb" else "f")
             if (sent) freeTapAt = SystemClock.uptimeMillis()
@@ -337,6 +339,12 @@ class MacrosView(c: Context) : FrameLayout(c), BLeadsHome {
         }
 
         /** the game's lock (the kit's bank_lock: bankslot-icon-lock, as UiKit.bankSlot draws it), [size] px; drawn only without the kit */
+        /** s20: the grid's mark for a macro with an edit NOT saved: an amber dot ringed in ink, at its slot's top left */
+        private fun unsavedMark(c: Canvas, cx: Float, cy: Float) {
+            pFill.color = Theme.ink; c.drawCircle(cx, cy, 11f, pFill)
+            pFill.color = Theme.warn; c.drawCircle(cx, cy, 8f, pFill)
+        }
+
         private fun lock(c: Canvas, cx: Float, cy: Float, size: Float, alpha: Int = 255) {
             UiKit.tex("bank_lock")?.let { b ->
                 val k = size / maxOf(b.width, b.height)
@@ -392,20 +400,28 @@ class MacrosView(c: Context) : FrameLayout(c), BLeadsHome {
         /** the room's ONE status (the Spellbook's place): a refusal's word, the game's window, no pad row, a fight; in the builder its
          *  own word folded in (a hard fault red, a soft one amber, Draft dim) */
         private fun status(c: Canvas, s: State, right: Float) {
+            // s20 (the user on 1.0.49: "I changed a macro and its using the old ability on it, like it didn't save"): an edit NOT saved
+            // says so plainly, in amber, over a fight's / the game window's / the loading word (its own word names what refuses Done)
+            val b = s.builder?.takeIf { s.view == "build" }
+            val wait = MacrosModel.waitWord(s.waiting, s.view)
+            val saveNote = s.note == null || s.note == "combat" || s.note == "window" || s.note == "loading" || s.note == "off"
             val room = when {
                 s.noRow -> "No pad row"
-                s.win -> "Game window open"
+                s.win && wait == null -> "Game window open"
                 s.view == "move" && s.note == null -> "Move"
-                else -> MacrosModel.noteWord(s.note) ?: MacrosModel.hardWord(s.note)?.takeIf { s.note == "pick" }
-                    ?: if (s.combat) "In combat" else null
+                !saveNote -> MacrosModel.noteWord(s.note)
+                b != null && b.hard != null -> null                                   // the builder's hard fault (red) before the wait
+                wait != null -> wait
+                else -> MacrosModel.noteWord(s.note) ?: if (s.combat) "In combat" else null
             }
-            val b = s.builder?.takeIf { s.view == "build" }
             val (word, colour) = when {
-                room != null -> room to (if (s.note != null) Theme.warn else Theme.dim)
+                room != null -> room to (if (s.note != null || room == wait) Theme.warn else Theme.dim)
                 b != null -> MacrosModel.hardWord(b.hard)?.let { it to Theme.unusable }
                     ?: MacrosModel.warnWord(b.warns.firstOrNull())?.let { it to Theme.warn }
                     ?: (if (b.draft) "Draft" to Theme.dim else null)
                     ?: return
+                s.twins > 0 && s.mac != null && s.view != "grid" -> "Name used twice" to Theme.warn     // s20: the bar runs the FIRST by name
+                s.saved -> "Saved" to Theme.dim                                                       // s20: Done wrote it (a few seconds)
                 else -> return
             }
             val p = UiKit.bodyPaint(24f, colour).apply { textAlign = Paint.Align.RIGHT }
@@ -486,6 +502,7 @@ class MacrosView(c: Context) : FrameLayout(c), BLeadsHome {
                 } else {
                     UiKit.slot(c, icon(cell.icon), icon.left, icon.top, icon.width())
                     if (cell.locked) lock(c, icon.right - 14f, icon.bottom - 16f, 30f)                // s14 D6: the companion's own
+                    if (cell.waiting) unsavedMark(c, icon.left + 12f, icon.top + 12f)                    // s20: an edit not saved
                     c.drawText(nameFit(cell.name, np, cw - 8f), icon.centerX(), y + 120f, np)       // the player's text: never Tr.t
                     hit(RectF(x, y, x + cw, y + ch), MacrosModel.pickCells(s, k, act = false))
                 }
@@ -735,7 +752,7 @@ class MacrosView(c: Context) : FrameLayout(c), BLeadsHome {
                         pFill.color = Theme.gold; c.drawRect(lr.left + 8f, lr.bottom - 1f, lr.right - 8f, lr.bottom + 3f, pFill)
                     }
                     strip(c, lr, st, m.lines.getOrElse(i) { "" }, (i + 1) in m.lock,
-                        reserve = (if (moveHint) 180f else 0f) + (if (xHint) 210f else 0f) + (if (draft) 70f else 0f))
+                        reserve = (if (moveHint) 180f else 0f) + (if (xHint) 210f else 0f) + (if (draft) 110f else 0f))
                     if (moving) UiKit.moveArrowsUpDown(c, lr, up = i > 0, down = i < n - 1)
                     hit(lr, MacrosModel.pickCells(s, i + 2, act = true))
                     var dx = lr.right - 12f
@@ -756,7 +773,8 @@ class MacrosView(c: Context) : FrameLayout(c), BLeadsHome {
                     }
                     if (draft) {
                         val dp = UiKit.bodyPaint(20f, Theme.warn, shadow = false).apply { textAlign = Paint.Align.RIGHT }
-                        c.drawText(Tr.t("Draft"), dx, lr.bottom - 8f, dp)
+                        val unsaved = s.waiting?.line == i + 1                         // s20: its edit is NOT in the game
+                        c.drawText(Tr.t(if (unsaved) "Not saved" else "Draft"), dx, lr.bottom - 8f, dp)
                     }
                 }
                 if (m.lines.isEmpty()) say(c, box, "Empty")
@@ -959,8 +977,10 @@ class MacrosView(c: Context) : FrameLayout(c), BLeadsHome {
                 return
             }
             val name = look?.name?.takeIf { it.isNotEmpty() }?.let { (if (b.bang) "!" else "") + it }
-            chip(c, r, name ?: Tr.t("Pick"), look?.icon ?: 0, lit = lit, bad = bad, warn = warn && name != null, tr = false,
-                 small = b.slot?.let { Tr.t("Slot") + " $it" })
+            // Spells s21: the tooltip line with no spell is Auto (the game shows what the macro would cast), under the word "Shows"
+            val tip = b.cmd == "tip"
+            chip(c, r, name ?: Tr.t(if (tip) "Auto" else "Pick"), look?.icon ?: 0, lit = lit, bad = bad, warn = warn && name != null, tr = false,
+                 small = b.slot?.let { Tr.t("Slot") + " $it" } ?: (if (tip) "Shows" else null))
         }
 
         // ---- THE POP-OUTS: each slides out of its chip (UiKit.slideOut); a finger outside it closes it (B); A Choose / B Back under it
@@ -1155,11 +1175,14 @@ class MacrosView(c: Context) : FrameLayout(c), BLeadsHome {
             val side = 400f
             var w = side
             var th = tall(w)
+            // feat/disenchant-rework (the user, 2026-12-06: "in general the tooltips should be offset like this so they aren't covering the
+            // super nearby stuff"): beside the cell it stands down and right of it by TipPlace's offset (the mirror on the left)
+            val off = 12f + box.width() * TipPlace.DX
             val at: Pair<Float, Float> = when {
-                box.right + 12f + side <= room.right - 8f ->
-                    (box.right + 12f) to box.top.coerceAtMost(room.bottom - 8f - th).coerceAtLeast(room.top + 8f)
-                box.left - 12f - side >= room.left + 8f ->
-                    (box.left - 12f - side) to box.top.coerceAtMost(room.bottom - 8f - th).coerceAtLeast(room.top + 8f)
+                box.right + off + side <= room.right - 8f ->
+                    (box.right + off) to TipPlace.y(box, th, room.top + 8f, room.bottom - 8f)
+                box.left - off - side >= room.left + 8f ->
+                    (box.left - off - side) to TipPlace.y(box, th, room.top + 8f, room.bottom - 8f)
                 else -> {
                     w = box.width().coerceAtMost(room.width() - 16f)
                     th = tall(w)
@@ -1184,20 +1207,16 @@ class MacrosView(c: Context) : FrameLayout(c), BLeadsHome {
             val x = box.left + 40f + lp.measureText(lab)
             val tp = UiKit.bodyPaint(28f, Color.WHITE)
             val maxW = box.right - 140f - x
-            val drawn = if (tp.measureText(kbText) > maxW) "…" + kbText.takeLast(tp.breakText(kbText.reversed(), true, maxW - 24f, null)) else kbText
-            c.drawText(drawn, x, box.centerY() + 10f, tp)                    // the player's text: never Tr.t
+            // the player's text (never Tr.t) around the caret; feat/text-input: a finger on the line places the caret
+            keyboard.drawField(c, "line", kbText, x, box.centerY() + 10f, tp, maxW, box, box.top + 18f, box.bottom - 18f)
             val cp = UiKit.numberPaint(22f, Theme.textDim).apply { textAlign = Paint.Align.RIGHT }
             c.drawText("${kbText.length}/$kbMax", box.right - 20f, box.centerY() + 8f, cp)
-            if ((SystemClock.uptimeMillis() / 500L) % 2L == 0L) {
-                val cx = x + tp.measureText(drawn) + 3f
-                pFill.color = Theme.gold
-                c.drawRect(cx, box.top + 18f, cx + 3f, box.bottom - 18f, pFill)
-            }
-            if (!dryRun) postInvalidateDelayed(500L)
+            if (!dryRun) redrawIn(500L)
         }
 
         private var downAt: RectF? = null
         override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (kbField != null && keyboard.fieldTouch(e)) { downAt = null; invalidate(); return true }      // feat/text-input
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { downAt = hits.lastOrNull { it.first.contains(e.x, e.y) }?.first; return true }
                 MotionEvent.ACTION_UP -> {

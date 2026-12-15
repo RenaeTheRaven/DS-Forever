@@ -67,9 +67,13 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
     // ------------------------------------------------------------ the room's own state (nothing of it reaches the game)
     /** 0 = the book; otherwise the profession (skill line) whose page is shown */
     private var viewed = 0
+    private var heldSeen = false                              // issue 694: the first held is logged once
     private val chosen = HashMap<Int, Int>()                  // profession -> chosen recipe
     private val count = HashMap<Int, Int>()                   // recipe -> the count box
-    private val collapsed = HashMap<Int, HashSet<Int>>()      // profession -> folded categories
+    // THE CATEGORY RAIL (the user, 2026-12-07: "I HATE the collapsible tabs", then option A: "a but also let me mark favorites"):
+    // the rail entry each profession shows (a category id, M.FAVORITES or M.OTHER); nothing folds any more
+    private val railAt = HashMap<Int, Int>()
+    private var railScroll = 0f
     private var onlyMakeable = false
     private var onlySkillUp = false
     private var filterOpen = false
@@ -101,14 +105,24 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
     private sealed class Fk {
         data class Btn(val id: Int, val i: Int) : Fk()
         data class Tab(val id: Int) : Fk()
-        data class Head(val cat: Int) : Fk()
+        /** a rail entry (a category, M.FAVORITES, M.OTHER) */
+        data class Cat(val id: Int) : Fk()
         data class Rec(val id: Int) : Fk()
         object Track : Fk(); object All : Fk(); object Count : Fk(); object Create : Fk()
         /** the page's search box (the voice design: a controller stop, A = the keyboard, X = voice) */
         object Search : Fk()
         /** a main card's Forget button (add-on p23) */
         data class Forget(val id: Int) : Fk()
+        /** LevelSmith's guide card at the top of the recipe list (add-on LevelSmith_DSForever; PR 668 by its author); on the Guide tab
+         *  (feat/levelsmith-hide) the step's recipe block */
+        object Guide : Fk()
+        /** the Guide tab's materials and its training: stops for the cursor (the page scrolls to them), nothing to press */
+        object GuideMats : Fk(); object GuideTrain : Fk()
+        /** the Guide tab's "Track guide" box ([TrackedTasks]): A turns it */
+        object GuideTrack : Fk()
     }
+    /** a stop in the list at the right: a recipe, the guide card, or a block of the Guide tab */
+    private fun isRow(k: Fk?) = k == Fk.Guide || k is Fk.Rec || k == Fk.GuideMats || k == Fk.GuideTrain || k == Fk.GuideTrack
     private var focus: Fk? = null
     private var lastRow: Fk? = null
     private var lastPadN = -1
@@ -120,6 +134,14 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
      * controller go without its close: the pick is the enchant's own)
      */
     var onPickItem: () -> Boolean = { false }
+    /**
+     * p29 MAKE SPACE'S DISENCHANT BUTTON (the user, 2026-12-07: "an optional button at the top of it to swap to disenchant if its
+     * available on the charactor"): the host shows the Bags room's Disenchant grid; the game's window stays open behind (the pick's
+     * way: [leave] lets the controller go, closes nothing) and the grid's B comes back here, which asks for room again ([spaceAfter])
+     */
+    var onDisenchant: () -> Boolean = { false }
+    /** back from the Disenchant grid: once the room holds its page again, ONE ctl `space` tap (room = Create ready, else Make Space) */
+    private var spaceAfter = false
     /** the next [leave] is the item pick's: the controller let go, the game's window left open */
     private var leaveForPick = false
     /**
@@ -173,6 +195,10 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
         kb.onText = { t -> search.setText(t); search.setSelection(t.length) }
         kb.onSend = { closeKb() }
         kb.onClose = { closeKb() }
+        // feat/text-input: a finger on the box places the caret; the strip's best picks are the open book's recipe names
+        kb.bindEdit(search)
+        kb.phrases = { ProfessionsStore.book(viewed)?.recipes?.map { it.name } ?: emptyList() }
+        kb.spaceAfterPick = false
     }
 
     /** A (or X: [voice]) on the search box: the keyboard along the bottom, the add-on told (B the room's); never in a fight */
@@ -185,7 +211,7 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
             kbOpen = true
             search.clearFocus()
             (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(search.windowToken, 0)
-            kb.open(); kb.visibility = VISIBLE
+            kb.open(selectAll = true); kb.visibility = VISIBLE          // feat/text-input: opened again, its words selected
         }
         if (voice) kb.startVoice(fromKeys = false)
         board.invalidate(); invalidate()
@@ -238,6 +264,8 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
     /** the store changed (a prof / profrec document, the bags); redraw, and keep the addon's selection in step */
     fun refresh() {
         val ov = ProfessionsStore.overview
+        if (ov?.held == true && !heldSeen) { heldSeen = true; Log.i(TAG, "held: the room has the controller") }
+        else if (ov?.held != true) heldSeen = false
         if (bookPendingAt != 0L && ov?.held == true) sendBook()            // held after a retry (another room let go)
         if (opening != 0 && (ov?.open == opening || SystemClock.uptimeMillis() - openingAt > OPEN_WAIT)) opening = 0
         if (ov?.busy == null && pendingTap != 0L && SystemClock.uptimeMillis() - pendingTap > 800) pendingTap = 0L
@@ -253,6 +281,15 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
         if (op in listOf("make", "all", "track", "untrack", "ench")) pendingTap = 0L
         // #541: the enchant was cast and the game asks for its item: its pick in the Bags room
         if (live && op == "ench" && msg.optBoolean("ok") && msg.optBoolean("pick")) { leaveForPick = true; if (!onPickItem()) leaveForPick = false }
+        // p29 FULL BAGS BEFORE A CRAFT: Make Space ended (`space`): "room" / "back" / "fight" = the recipe with Create under the cursor
+        // (the craft is NEVER cast for the player: one hardware press per protected cast - their next A crafts); "de" = the Disenchant
+        // grid first, then back here to ask again
+        if (op == "space") {
+            val res = msg.optString("res")
+            if (live && res == "de") { leaveForPick = true; spaceAfter = true; if (!onDisenchant()) { leaveForPick = false; spaceAfter = false } }
+            else if (res.isNotEmpty() && viewed != 0) focus = Fk.Create
+        }
+        if (live && spaceAfter && op == "page" && msg.optBoolean("ok")) { spaceAfter = false; send(M.spaceTap(ProfessionsStore.overview)) }
         if (op == "open") { openAnsweredAt = SystemClock.uptimeMillis(); if (!msg.optBoolean("ok")) opening = 0 }
         if (op == "close") closingAt = 0L
         if (op == "gather") {                                        // p28: the tracking tap answered; a refusal shows in the header
@@ -261,9 +298,12 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
         }
         // the addon's answer to the entry: "open now" (or held) -> the ONE book tap; `noopen` (queued behind another room, or a fight's
         // pending take) -> never open the window then (p19)
+        if (live && (op == "book" || op == "page"))
+            Log.i(TAG, "hold answer: $op ok=${msg.optBoolean("ok")} why=${msg.optString("why")} await=${msg.optBoolean("await")} noopen=${msg.optBoolean("noopen")}")
         if ((op == "book" || op == "page") && msg.optBoolean("noopen")) bookPendingAt = 0L
         else if ((op == "book" || op == "page") && msg.optBoolean("ok")) sendBook()
-        if (!msg.optBoolean("ok") && op != "select" && op != "blocked") {
+        // Make Space's own ends (B, the Disenchant button, a fight) are no refusal to show
+        if (!msg.optBoolean("ok") && op != "select" && op != "blocked" && !(op == "space" && msg.optString("res").isNotEmpty())) {
             message = msg.optString("why").takeIf { it.isNotEmpty() && it[0].code > 3 }
             messageAt = SystemClock.uptimeMillis()
             board.postInvalidateDelayed(MESSAGE_MS + 50)
@@ -285,19 +325,38 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
     private fun profession(id: Int): M.Profession? = ProfessionsStore.overview?.list?.firstOrNull { it.id == id }
     private fun live(id: Int) = ProfessionsStore.isLive(id)
 
-    private fun rows(book: M.Book): List<M.Row> = M.rows(book, ProfessionsStore.counts, live(book.id),
-        M.Filter(search.text?.toString() ?: "", onlyMakeable, onlySkillUp), collapsed.getOrPut(book.id) { HashSet() })
+    private fun filter() = M.Filter(search.text?.toString() ?: "", onlyMakeable, onlySkillUp)
+    private fun rail(book: M.Book): List<M.RailEntry> = M.rail(book, ProfessionsStore.counts, live(book.id), filter(), guideOf(book))
+    /** LevelSmith's guide for this page (its profession, this character), or null: the card, and the rail's Guide entry */
+    private fun guideOf(book: M.Book): M.Guide? = M.guideFor(ProfessionsStore.guide, profession(book.id), ProfessionsStore.who)
+    /**
+     * the rail entry shown: the one the player picked (kept per profession; a search that hides it shows another meanwhile and gives
+     * it back after), else the chosen recipe's category, else the first with recipes (M.railPick). Only a pick is kept
+     */
+    private fun railOf(book: M.Book, rail: List<M.RailEntry> = rail(book)): Int =
+        M.railPick(rail, railAt[book.id], book.recipe(chosen[book.id])?.cat)
+    /** the list at the right: the shown rail entry's recipes */
+    private fun rows(book: M.Book): List<M.Row> = M.railItems(book, railOf(book), ProfessionsStore.counts, live(book.id), filter())
 
     /** the chosen recipe of the viewed page; the first of the list when none is chosen yet, as the game does */
     private fun chosenRecipe(book: M.Book, rows: List<M.Row>): M.Recipe? {
         book.recipe(chosen[book.id])?.let { return it }
+        // the Guide tab (no recipes of its own): the step's recipe beside it, the tab kept (it is the recipe's category otherwise)
+        if (railOf(book) == M.GUIDE) {
+            val g = guideOf(book)
+            val gr = M.guideRecipe(g, book) ?: return null
+            railAt[book.id] = M.GUIDE
+            chosen[book.id] = gr.id
+            if (g != null && !g.grey && g.crafts > 0 && count[gr.id] == null) count[gr.id] = minOf(g.crafts, M.MAKE_MAX)
+            return gr
+        }
         val first = rows.firstOrNull { it is M.Row.Item } as? M.Row.Item ?: return null
         chosen[book.id] = first.recipe.id
         return first.recipe
     }
 
     private fun goTo(id: Int) {
-        if (viewed != id) { viewed = id; listScroll = 0f; detailScroll = 0f; filterOpen = false; search.setText(""); lastRow = null; focus = null }
+        if (viewed != id) { viewed = id; listScroll = 0f; railScroll = 0f; detailScroll = 0f; filterOpen = false; search.setText(""); lastRow = null; focus = null }
         layoutSearch()
         syncSelection()
         board.invalidate()
@@ -312,7 +371,9 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
 
     // every tap behind GameInput's LIVE gate (refused while the log is only being replayed, or the game is not answering): the
     // lock, after a restart once tapped from backlog documents (2026-09-30); the geometry is still TapBridge's
-    private fun send(t: M.Tap?): Boolean = t != null && GameInput.tap(context, ProfessionsStore.pad(), t.row, t.col)
+    private fun send(t: M.Tap?): Boolean = t != null && (tapSink?.invoke(t) ?: GameInput.tap(context, ProfessionsStore.pad(), t.row, t.col))
+    /** tests only (ProfessionsRailRoomTest): every tap the room sends, instead of the game; null in the app */
+    var tapSink: ((M.Tap) -> Boolean)? = null
 
     /**
      * SELECTING a profession, the game's way (user ruling 2026-09-30): its tab, or its recipe button on the book. The room shows
@@ -364,6 +425,40 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
                 send(M.retryOpen(ProfessionsStore.overview, profession(id), openAnsweredAt >= now))
             }, OPEN_RETRY)
         }
+    }
+
+    /**
+     * LEVELSMITH'S PICK (add-on LevelSmith_DSForever, `{"type":"lspick"}`; PR 668 by LevelSmith's author): the player clicked a recipe
+     * in LevelSmith on the top screen. On the Thor the recipe that gets crafted is the one chosen here (Create acts on it), so the room
+     * chooses it too: the open profession's page (else the page shown), that recipe chosen (by id, else by name), its category shown,
+     * the list scrolled to it. Nothing is crafted.
+     * feat/levelsmith-hide: LevelSmith's window is hidden on the top screen now (Hub hub98), so this comes only from its /ls open or
+     * its key binding; harmless as before (a choice, never a craft). The Guide tab picking its own step's recipe stays on the tab.
+     */
+    fun pickFromLevelSmith(rid: Int, name: String?, need: Int? = null) {
+        val id = ProfessionsStore.overview?.open?.takeIf { it != 0 } ?: viewed
+        if (id == 0) return
+        val book = ProfessionsStore.book(id) ?: return
+        val r = book.recipe(rid) ?: name?.let { n -> book.recipes.firstOrNull { it.name.equals(n, ignoreCase = true) } } ?: return
+        if (viewed != id) goTo(id)
+        if (need != null && need > 0) count[r.id] = minOf(need, M.MAKE_MAX)
+        if (railOf(book) == M.GUIDE && M.guideRecipe(guideOf(book), book)?.id == r.id) {
+            choose(book, r.id); focus = Fk.Guide; lastRow = focus; board.invalidate(); return
+        }
+        showRecipe(book, r.id)
+        choose(book, r.id)
+        focus = Fk.Rec(r.id); lastRow = focus
+        board.postDelayed({ keepInView(); board.invalidate() }, 60)
+    }
+
+    /**
+     * the rail entry and the list show recipe [rid]: a search or filter that hides it is cleared, and a picked rail entry without it
+     * gives way to the recipe's own category (railOf falls back to the chosen recipe's category)
+     */
+    private fun showRecipe(book: M.Book, rid: Int) {
+        if (rows(book).any { it is M.Row.Item && it.recipe.id == rid }) return
+        if (filter().query.isNotBlank() || onlyMakeable || onlySkillUp) { search.setText(""); onlyMakeable = false; onlySkillUp = false }
+        railAt.remove(book.id); listScroll = 0f; lastRow = null
     }
 
     /** the no-action tap that makes the addon select the recipe on screen; at most one every 2 s per recipe */
@@ -431,8 +526,8 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
         inner class Nav(val key: Fk, val r: RectF, val act: (() -> Unit)?, val top: Float = 0f, val h: Float = 0f)
         val nav = ArrayList<Nav>()
         private fun nav(key: Fk, r: RectF, act: (() -> Unit)?, top: Float = 0f, h: Float = 0f) { nav.add(Nav(key, RectF(r), act, top, h)) }
-        var listBox = RectF(); var detailBox = RectF(); var trackTop = 0f
-        private var listHeight = 0f; private var detailHeight = 0f
+        var listBox = RectF(); var railBox = RectF(); var detailBox = RectF(); var trackTop = 0f
+        private var listHeight = 0f; private var detailHeight = 0f; private var railHeight = 0f
 
         override fun onDraw(c: Canvas) {
             hits.clear(); nav.clear()
@@ -485,7 +580,8 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
             when (f) {
                 is Fk.Btn -> {}                                        // professionButton(chosen) draws the game's own glow
                 is Fk.Tab -> {}                                        // LATER 19: the tab draws its own cursor (sideTab cursor)
-                is Fk.Head, is Fk.Rec -> { c.save(); c.clipRect(listBox); UiKit.focus(c, n.r); c.restore() }
+                is Fk.Rec, Fk.Guide, Fk.GuideMats, Fk.GuideTrain, Fk.GuideTrack -> { c.save(); c.clipRect(listBox); UiKit.focus(c, n.r); c.restore() }
+                is Fk.Cat -> { c.save(); c.clipRect(railBox); UiKit.focus(c, n.r); c.restore() }
                 is Fk.Track -> { c.save(); c.clipRect(detailBox); UiKit.focus(c, n.r); c.restore() }
                 Fk.Search -> {}                                        // drawn over the search box itself (dispatchDraw)
                 else -> UiKit.focus(c, n.r)
@@ -667,7 +763,7 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
 
         // ---- a crafting page (SPEC 4)
         private fun drawPage(c: Canvas, ov: M.Overview?, prof: M.Profession, book: M.Book?, right: Float, h: Float) {
-            val rank = book?.rank ?: prof.rank; val max = book?.max ?: prof.max; val mod = book?.mod ?: prof.mod
+            val (rank, max, mod) = M.pageSkill(prof, book, book != null && live(book.id))
             // in the header (the page is drawn RoomTabRow.DY lower: the bar stays where the header is)
             UiKit.skillBar(c, RectF(right - 430f, 10f - RoomTabRow.DY, right - 20f, 52f - RoomTabRow.DY), fill(rank, max), skillLabel(rank, max, mod), 24f)
             val foot = h - 158f                     // SPEC 4 (UI Art 3ccc4af): the foot ends 35 px over the bar, clear of Home's raised button
@@ -692,62 +788,305 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
             if (filterOpen && book != null) drawFilter(c, ov, prof, foot)
         }
 
+        /**
+         * THE CATEGORY RAIL (the user's pick, 2026-12-07: option A, "a but also let me mark favorites"): the rail at the left (Favorites
+         * first, then every category with recipes; nothing folds), the shown entry's recipes at the right, a favorite's small gold star
+         * on its icon in every list it is in. D-pad: Up / Down on the rail changes the entry at once, Right goes into its recipes, Left
+         * back to the rail; Select (or a finger held on a recipe) marks / unmarks it (add-on p29 ctl `fav`, kept per character)
+         */
         private fun drawList(c: Canvas, book: M.Book, rows: List<M.Row>, recipe: M.Recipe?, foot: Float) {
-            listBox = RectF(0f, 150f, SPLIT - 8f, foot)
-            c.save(); c.clipRect(listBox)
-            var y = 160f - listScroll
-            var prevItem = false
-            val folds = collapsed.getOrPut(book.id) { HashSet() }
-            for (row in rows) when (row) {
-                is M.Row.Header -> {
-                    if (prevItem) y += 6f                                     // 6 px after a category's last recipe
-                    val indent = row.depth * 24f
-                    val r = RectF(4f + indent, y, SPLIT - 12f, y + 66f)
-                    UiKit.listHeading(c, r, row.cat.name, !row.collapsed)
-                    val id = row.cat.id
-                    val fold = { if (!folds.remove(id)) folds.add(id); invalidate() }
-                    addListHit(r, fold)
-                    nav(Fk.Head(id), r, fold, y + listScroll - 160f, 66f)
-                    y += 66f; prevItem = false
-                }
-                is M.Row.Item -> {
-                    val box = RectF(12f, y, SPLIT - 20f, y + 96f)
-                    val r = row.recipe
-                    UiKit.listLine(c, box, r.id == recipe?.id)
-                    UiKit.slot(c, Icons.get(r.icon), box.left + 18f, box.top + 16f, 64f)
-                    var nameRight = box.right - 20f
-                    if (row.canMake > 0) {
-                        val pc = UiKit.numberPaint(28f, Color.WHITE).apply { textAlign = Paint.Align.RIGHT }
-                        val s = "[${row.canMake}]"
-                        c.drawText(Tr.t(s), box.right - 20f, box.centerY() - 1f - (pc.ascent() + pc.descent()) / 2f, pc)
-                        nameRight -= pc.measureText(s) + 16f
-                    }
-                    val colour = diffColour(r.diff)
-                    val ups = if (r.ups > 1) r.ups.toString() else null
-                    val pu = UiKit.numberPaint(22f, colour)
-                    val upsW = if (ups != null) pu.measureText(ups) + 8f else 0f
-                    val pn = fitted(r.name, UiKit.bodyPaint(27f, colour), nameRight - (box.left + 98f) - upsW, 21f)
-                    val name = fit(r.name, pn, nameRight - (box.left + 98f) - upsW)
-                    val cy = box.centerY() - 1f - (pn.ascent() + pn.descent()) / 2f
-                    c.drawText(Tr.t(name), box.left + 98f, cy, pn)
-                    if (ups != null) c.drawText(Tr.t(ups), box.left + 98f + pn.measureText(name) + 8f, cy, pu)
-                    val id = r.id
-                    addListHit(box) { choose(book, id) }
-                    nav(Fk.Rec(id), box, { choose(book, id) }, y + listScroll - 160f, 96f)
-                    y += 96f; prevItem = true
-                }
+            val listBot = foot - HINT_H
+            railBox = RectF(0f, 150f, RAIL_W + 4f, listBot)
+            listBox = RectF(RAIL_W + 12f, 150f, SPLIT - 8f, listBot)
+            val rail = rail(book)
+            val cur = railOf(book, rail)
+            c.save(); c.clipRect(railBox)
+            var y = LIST_TOP - railScroll
+            for (e in rail) {
+                val r = RectF(8f, y, RAIL_W, y + RAIL_ROW - 6f)
+                val on = e.id == cur
+                UiKit.listLine(c, r, on)
+                var tx = r.left + 14f
+                // fix/professions-1610 (the user: "It needs to be more obvious with the star like in the ah"): the auction house's own
+                // Favorites star (UiKit.favStar, i172) - gold with favorites, grey with none
+                if (e.id == M.FAVORITES) { UiKit.favStar(c, r.left + 28f, r.centerY() - 1f, 30f, book.fav.isNotEmpty(), if (book.fav.isNotEmpty()) 255 else 110); tx = r.left + 52f }
+                // feat/levelsmith-hide: the Guide entry wears the card's gold mark and the step for a count
+                val gd = if (e.id == M.GUIDE) guideOf(book) else null
+                if (e.id == M.GUIDE) { guideMark.color = Theme.gold; c.drawRect(r.left + 2f, r.top + 10f, r.left + 7f, r.bottom - 10f, guideMark) }
+                val pc = UiKit.numberPaint(20f, Theme.dim).apply { textAlign = Paint.Align.RIGHT }
+                val cs = if (e.id != M.GUIDE) e.count.toString() else gd?.takeIf { it.steps > 0 && !it.done }?.let { "${it.stepNo}/${it.steps}" } ?: ""
+                c.drawText(cs, r.right - 12f, r.centerY() - (pc.ascent() + pc.descent()) / 2f, pc)
+                val room = r.right - 12f - pc.measureText(cs) - 8f - tx
+                val label = Tr.t(e.name)
+                val pn = fitted(label, UiKit.bodyPaint(23f, if (on) Theme.gold else Theme.text), room, 17f)
+                c.drawText(fit(label, pn, room), tx, r.centerY() - (pn.ascent() + pn.descent()) / 2f, pn)
+                val id = e.id
+                val pick = { pickRail(book, id) }
+                addHit(railBox, r, Fk.Cat(id), pick)
+                nav(Fk.Cat(id), r, pick, y + railScroll - LIST_TOP, RAIL_ROW)
+                y += RAIL_ROW
             }
             c.restore()
-            listHeight = y + listScroll - 160f
-            if (rows.isEmpty()) {
-                val p = UiKit.bodyPaint(26f, Theme.dim).apply { textAlign = Paint.Align.CENTER }
-                c.drawText(Tr.t(if (book.recipes.isEmpty()) "No recipes" else "Nothing matches"), SPLIT / 2f, 380f, p)
+            railHeight = y + railScroll - LIST_TOP
+            UiKit.paneDivider(c, RAIL_W + 8f, 150f, listBot)
+            val guide = guideOf(book)
+            if (cur == M.GUIDE && guide != null) { drawGuidePage(c, book, guide, recipe, listBot); return }
+            c.save(); c.clipRect(listBox)
+            y = LIST_TOP - listScroll
+            // LevelSmith's card (its add-on's bridge; only for this profession and character): the list's first row
+            val guideRec = M.guideRecipe(guide, book)
+            if (guide != null) y += drawGuide(c, book, guide, guideRec, recipe, y) + 8f
+            for (row in rows) {
+                if (row !is M.Row.Item) continue
+                val box = RectF(RAIL_W + 18f, y, SPLIT - 16f, y + REC_ROW - 6f)
+                val r = row.recipe
+                UiKit.listLine(c, box, r.id == recipe?.id)
+                if (r.id == guideRec?.id) { guideMark.color = Theme.gold; c.drawRect(box.left + 2f, box.top + 10f, box.left + 7f, box.bottom - 10f, guideMark) }
+                val ic = 60f
+                UiKit.slot(c, Icons.get(r.icon), box.left + 12f, box.centerY() - ic / 2f, ic)
+                // fix/professions-1610: the auction house's favourite column (InteractView's result rows, i172): every row's star, gold when
+                // marked, a faint outline when not; Select's glyph over the cursor's row's star (i172b) - Select or a touch on it turns it
+                val sx = box.left + 12f + ic + 26f
+                UiKit.favStar(c, sx, box.centerY(), 34f, r.id in book.fav)
+                if (focus == Fk.Rec(r.id)) UiKit.pad(c, "rev_minus", sx, box.top + 12f, 30f)
+                var nameRight = box.right - 16f
+                if (row.canMake > 0) {
+                    val pc = UiKit.numberPaint(26f, Color.WHITE).apply { textAlign = Paint.Align.RIGHT }
+                    val cs = "[${row.canMake}]"
+                    c.drawText(Tr.t(cs), nameRight, box.centerY() - 1f - (pc.ascent() + pc.descent()) / 2f, pc)
+                    nameRight -= pc.measureText(cs) + 12f
+                }
+                val colour = diffColour(r.diff)
+                val ups = if (r.ups > 1) r.ups.toString() else null
+                val pu = UiKit.numberPaint(22f, colour)
+                val upsW = if (ups != null) pu.measureText(ups) + 8f else 0f
+                val nx = box.left + 12f + ic + 54f
+                val pn = fitted(r.name, UiKit.bodyPaint(25f, colour), nameRight - nx - upsW, 19f)
+                val name = fit(r.name, pn, nameRight - nx - upsW)
+                val cy = box.centerY() - 1f - (pn.ascent() + pn.descent()) / 2f
+                c.drawText(Tr.t(name), nx, cy, pn)
+                if (ups != null) c.drawText(Tr.t(ups), nx + pn.measureText(name) + 8f, cy, pu)
+                val id = r.id
+                addHit(listBox, box, Fk.Rec(id)) { choose(book, id) }
+                addHit(listBox, RectF(sx - 26f, box.top, sx + 26f, box.bottom), Fk.Rec(id)) { favorite(id) }     // its star: a touch turns it
+                nav(Fk.Rec(id), box, { choose(book, id) }, y + listScroll - LIST_TOP, REC_ROW)
+                y += REC_ROW
             }
+            c.restore()
+            listHeight = y + listScroll - LIST_TOP
+            if (rows.isEmpty()) {
+                val cx = listBox.centerX()
+                val p = UiKit.bodyPaint(25f, Theme.dim).apply { textAlign = Paint.Align.CENTER }
+                if (cur == M.FAVORITES && filter().query.isBlank()) {
+                    // no favorites yet: the hint (the user's ask: "with no favorites, the Favorites entry shows a short hint")
+                    c.drawText(Tr.t("No favorites yet"), cx, 300f, p)
+                    val ph = UiKit.bodyPaint(21f, Theme.textDim).apply { textAlign = Paint.Align.CENTER }
+                    c.drawText(Tr.t("Press Select on a recipe,"), cx, 340f, ph)
+                    c.drawText(Tr.t("or hold it, to add it here"), cx, 368f, ph)
+                } else c.drawText(Tr.t(if (book.recipes.isEmpty()) "No recipes" else "Nothing matches"), cx, 300f, p)
+            }
+            // the favorite press, under the list (Select's glyph in the player's button set)
+            val hy = listBot + HINT_H / 2f
+            UiKit.pad(c, "rev_minus", 34f, hy, 38f)
+            val ph = UiKit.bodyPaint(21f, Theme.textDim)
+            c.drawText(Tr.t("Favorite"), 58f, hy - (ph.ascent() + ph.descent()) / 2f, ph)
         }
 
-        private fun addListHit(r: RectF, act: () -> Unit) {
-            val vis = RectF(r); if (!vis.intersect(listBox)) return
-            hits.add(Hit(vis, act = act))
+        private val guideMark = Paint().apply { style = Paint.Style.FILL }
+
+        /**
+         * LEVELSMITH'S CARD (add-on LevelSmith_DSForever, PR 668 by LevelSmith's author, rebased onto the rail layout): what to craft
+         * next, what is still missing, the next training. A tap or A chooses its recipe (its category shown, the count box at what the
+         * step still needs); one not in the book says why at the foot. B is the room's own B (Home), as on any row. Returns its height.
+         */
+        private fun drawGuide(c: Canvas, book: M.Book, g: M.Guide, gr: M.Recipe?, recipe: M.Recipe?, y: Float): Float {
+            val lines = M.guideLines(g)
+            val h = 92f + (if (lines.mats != null) 30f else 0f) + (if (lines.train != null) 30f else 0f)
+            val box = RectF(RAIL_W + 18f, y, SPLIT - 16f, y + h)
+            guideMark.color = Theme.gold
+            UiKit.listLine(c, box, gr != null && gr.id == recipe?.id)
+            c.drawRect(box.left + 2f, box.top + 8f, box.left + 7f, box.bottom - 8f, guideMark)
+            val x = box.left + 22f; val w = box.right - 16f - x
+            // the card's lines are already in the player's language (guideLines): shrunk a little, then cut with a measured "…"
+            fun line(t: String, p: Paint, min: Float, ly: Float) {
+                fitted(t, p, w, min)
+                val s = if (p.measureText(t) <= w) t
+                    else t.substring(0, p.breakText(t, true, maxOf(0f, w - p.measureText("…")), null)).trimEnd() + "…"
+                c.drawText(s, x, ly, p)
+            }
+            line(lines.head, UiKit.bodyPaint(20f, Theme.gold), 17f, box.top + 32f)
+            line(lines.main, UiKit.bodyPaint(26f, if (g.done) Theme.dim else Theme.text), 19f, box.top + 68f)
+            var ly = box.top + 68f
+            lines.mats?.let { t ->
+                ly += 30f
+                line(t, UiKit.bodyPaint(21f, if (lines.matsShort) Theme.unusable else Theme.dim), 17f, ly)
+            }
+            lines.train?.let { t ->
+                ly += 30f
+                line(t, UiKit.bodyPaint(21f, if (lines.trainNow) Theme.gold else Theme.dim), 17f, ly)
+            }
+            val act = {
+                if (gr != null) {
+                    // the count box starts at what the step still needs (capped by what can be made: countOf)
+                    if (!g.grey && g.crafts > 0) count[gr.id] = minOf(g.crafts, M.MAKE_MAX)
+                    showRecipe(book, gr.id)
+                    choose(book, gr.id)
+                    // the cursor onto the guided recipe, as the add-on's own pick does (pickFromLevelSmith)
+                    focus = Fk.Rec(gr.id); lastRow = focus
+                    postDelayed({ keepInView(); invalidate() }, 60)
+                } else guideWhy(book, g)
+                invalidate()
+            }
+            addHit(listBox, box, Fk.Guide, act)
+            nav(Fk.Guide, box, act, y + listScroll - LIST_TOP, h + 8f)
+            return h
+        }
+
+        /** the guided recipe is not in this book: why, at the foot (3 s) */
+        private fun guideWhy(book: M.Book, g: M.Guide) {
+            message = when {
+                g.done -> Tr.t("LevelSmith: route complete")
+                !g.learned -> g.get?.let { Tr.t("Learn it first: $it") } ?: Tr.t("Learn it first")
+                else -> Tr.t("Not in this list yet: open ${book.name} in the game")
+            }
+            messageAt = SystemClock.uptimeMillis()
+            postInvalidateDelayed(MESSAGE_MS + 50)
+        }
+
+        /**
+         * THE GUIDE TAB (feat/levelsmith-hide; the user, 2026-12-10: "Level smith opens a window on the top screen. it should not do that
+         * it should be hidden and integrated into a tab on the bottom screen"; the pick "Hide it + a Guide tab"; Hub hub98 hides
+         * LevelSmith's window): the current step in full, in the list's place - the profession's skill bar and the step, the recipe to
+         * craft with its icon, how many more and the step's skill range (or where to learn it), the game's grey note with LevelSmith's
+         * advice, every material with have / need, the next training. A or a tap on the recipe chooses it beside the guide (the count
+         * box at what the step still needs) and the tab stays; the materials and the training are cursor stops for scrolling only.
+         */
+        private fun drawGuidePage(c: Canvas, book: M.Book, g: M.Guide, recipe: M.Recipe?, listBot: Float) {
+            val page = M.guidePage(g)
+            val gr = M.guideRecipe(g, book)
+            val x0 = RAIL_W + 24f; val x1 = SPLIT - 22f; val w = x1 - x0
+            c.save(); c.clipRect(listBox)
+            var y = LIST_TOP - listScroll
+            // the head: LevelSmith, the step at the right; the profession's skill as LevelSmith counts it
+            val ph = UiKit.bodyPaint(21f, Theme.gold)
+            c.drawText("LevelSmith", x0, y + 20f - (ph.ascent() + ph.descent()) / 2f, ph)
+            page.step?.let { t ->
+                val ps = UiKit.bodyPaint(21f, Theme.dim).apply { textAlign = Paint.Align.RIGHT }
+                fitted(t, ps, w - ph.measureText("LevelSmith") - 16f, 16f)
+                c.drawText(t, x1, y + 20f - (ps.ascent() + ps.descent()) / 2f, ps)
+            }
+            y += 44f
+            UiKit.skillBar(c, RectF(x0, y, x1, y + 36f), fill(g.skill, g.total), "${g.skill} / ${g.total}", 22f)
+            y += 52f
+            // the recipe: its icon, its name (two lines at most), how many more, the range, where to learn it
+            val ic = 64f
+            val tx = RAIL_W + 18f + 12f + ic + 16f
+            val tw = SPLIT - 16f - 14f - tx
+            val pn = UiKit.bodyPaint(25f, if (gr != null) diffColour(gr.diff) else Theme.text)
+            val name = g.recipe?.let { wrap(it, pn, tw, 2) } ?: emptyList()
+            val pl = UiKit.bodyPaint(22f, Theme.text)
+            val pd = UiKit.bodyPaint(21f, Theme.dim)
+            val pu = UiKit.bodyPaint(21f, Theme.unusable)
+            val sub = ArrayList<Pair<String, Paint>>()
+            page.craft?.let { sub.add(it to pl) }
+            page.range?.let { sub.add(it to pd) }
+            page.learn?.let { t -> for (l in wrap(t, pu, tw, 2)) sub.add(l to pu) }
+            val bh = maxOf(ic + 24f, 14f + name.size * 31f + sub.size * 28f + 12f)
+            val box = RectF(RAIL_W + 18f, y, SPLIT - 16f, y + bh)
+            UiKit.listLine(c, box, gr != null && gr.id == recipe?.id)
+            guideMark.color = Theme.gold
+            c.drawRect(box.left + 2f, box.top + 8f, box.left + 7f, box.bottom - 8f, guideMark)
+            UiKit.slot(c, gr?.let { Icons.get(it.icon) }, box.left + 12f, box.top + 12f, ic)
+            var ly = box.top + 14f
+            for (l in name) { c.drawText(l, tx, ly - pn.ascent(), pn); ly += 31f }
+            for ((t, p) in sub) { c.drawText(fit(t, p, tw), tx, ly - p.ascent(), p); ly += 28f }
+            val act = {
+                if (gr != null) {
+                    if (!g.grey && g.crafts > 0) count[gr.id] = minOf(g.crafts, M.MAKE_MAX)
+                    railAt[book.id] = M.GUIDE                    // the tab stays (the recipe's own category otherwise)
+                    choose(book, gr.id)
+                    focus = Fk.Guide
+                } else guideWhy(book, g)
+                invalidate()
+            }
+            addHit(listBox, box, Fk.Guide, act)
+            nav(Fk.Guide, box, act, y + listScroll - LIST_TOP, bh + 8f)
+            y += bh + 12f
+            // TRACK GUIDE (the user, 2026-12-10: "I think that it makes sense for us to be able to track things like the guied in
+            // professions and that tracking should become the active focused ttask/quest on the home"): the check box puts this
+            // profession's guide in DS Forever's own tracker ([TrackedTasks]; it follows LevelSmith's current step) and makes it Home's
+            // focused task; again takes it out. A or a touch; nothing goes to the game. Per character (the add-on's name-realm)
+            val who = ProfessionsStore.who
+            val gTracked = TrackedTasks.isGuideTracked(who, g.prof)
+            val canTrack = who.isNotEmpty() && !book.foreign
+            val tRow = RectF(RAIL_W + 18f, y, SPLIT - 16f, y + 64f)
+            UiKit.pressed(c, RectF(x0, y + 6f, x0 + 52f, y + 58f), canTrack && isDown(Fk.GuideTrack)) {
+                UiKit.check(c, x0 + 26f, y + 32f, 48f, gTracked, canTrack)
+            }
+            val ptk = UiKit.bodyPaint(23f, if (canTrack) Theme.text else Theme.dim)
+            val tw0 = x1 - (x0 + 64f)
+            c.drawText(fit(Tr.t(if (gTracked) TrackedTasks.UNTRACK_WORD else TrackedTasks.TRACK_WORD), ptk, tw0), x0 + 64f,
+                y + (if (gTracked) 22f else 32f) - (ptk.ascent() + ptk.descent()) / 2f, ptk)
+            if (gTracked) {
+                val pq = UiKit.bodyPaint(19f, Theme.dim)
+                c.drawText(fit(Tr.t("In your quest tracker"), pq, tw0), x0 + 64f, y + 46f - (pq.ascent() + pq.descent()) / 2f, pq)
+            }
+            val tAct = { trackGuide(book, g, !gTracked) }
+            if (canTrack) addHit(listBox, tRow, Fk.GuideTrack, tAct)
+            nav(Fk.GuideTrack, tRow, if (canTrack) tAct else null, y + listScroll - LIST_TOP, 72f)
+            y += 64f + 12f
+            // the game shows it grey: no more points; LevelSmith's own advice under it
+            page.grey?.let { t ->
+                for (l in wrap(t, pu, w, 2)) { c.drawText(l, x0, y - pu.ascent(), pu); y += 27f }
+                page.alt?.let { a -> for (l in wrap(a, pl, w, 4)) { c.drawText(l, x0, y - pl.ascent(), pl); y += 28f } }
+                y += 10f
+            }
+            // the materials: each with its icon (the recipe's own reagent, when the book has it) and have / need
+            if (g.mats.isNotEmpty() && !g.done) {
+                val top = y
+                val pt = UiKit.bodyPaint(21f, Theme.gold)
+                c.drawText(Tr.t("Materials"), x0, y + 14f - (pt.ascent() + pt.descent()) / 2f, pt)
+                y += 36f
+                val icons = gr?.reag?.associate { it.item to it.icon } ?: emptyMap()
+                for (m in g.mats) {
+                    val ms = 44f
+                    UiKit.slot(c, icons[m.item]?.let { Icons.get(it) }, x0, y, ms)
+                    val short = m.have < m.need
+                    val pc = UiKit.numberPaint(22f, if (short) Theme.unusable else Theme.ok).apply { textAlign = Paint.Align.RIGHT }
+                    val cs = "${m.have}/${m.need}"
+                    c.drawText(cs, x1, y + ms / 2f - (pc.ascent() + pc.descent()) / 2f, pc)
+                    val nx = x0 + ms + 12f
+                    val pm = UiKit.bodyPaint(22f, Theme.text)
+                    val nm = m.name ?: Tr.t("item ${m.item}")
+                    c.drawText(fit(nm, pm, x1 - pc.measureText(cs) - 12f - nx), nx, y + ms / 2f - (pm.ascent() + pm.descent()) / 2f, pm)
+                    y += ms + 8f
+                }
+                nav(Fk.GuideMats, RectF(RAIL_W + 18f, top - 4f, SPLIT - 16f, y), null, top - 4f + listScroll - LIST_TOP, y - top + 4f)
+                y += 10f
+            }
+            // the next training
+            page.train?.let { t ->
+                val top = y
+                val pt = UiKit.bodyPaint(21f, Theme.gold)
+                c.drawText(Tr.t("Training"), x0, y + 14f - (pt.ascent() + pt.descent()) / 2f, pt)
+                y += 36f
+                val pr = UiKit.bodyPaint(22f, if (page.trainNow) Theme.gold else Theme.text)
+                for (l in wrap(t, pr, w, 3)) { c.drawText(l, x0, y - pr.ascent(), pr); y += 29f }
+                nav(Fk.GuideTrain, RectF(RAIL_W + 18f, top - 4f, SPLIT - 16f, y + 4f), null, top - 4f + listScroll - LIST_TOP, y - top + 8f)
+                y += 8f
+            }
+            c.restore()
+            listHeight = y + listScroll - LIST_TOP
+            // under the list: A chooses the step's recipe
+            val hy = listBot + HINT_H / 2f
+            UiKit.pad(c, "rev_a", 34f, hy, 38f)
+            val pk = UiKit.bodyPaint(21f, Theme.textDim)
+            c.drawText(Tr.t("Choose the step's recipe"), 58f, hy - (pk.ascent() + pk.descent()) / 2f, pk)
+        }
+
+        private fun addHit(clip: RectF, r: RectF, key: Fk?, act: () -> Unit) {
+            val vis = RectF(r); if (!vis.intersect(clip)) return
+            hits.add(Hit(vis, key, act))
         }
 
         private fun drawDetail(c: Canvas, ov: M.Overview?, book: M.Book, r: M.Recipe, right: Float, foot: Float) {
@@ -764,7 +1103,18 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
             val nameColour = Theme.quality(out?.quality)
             val nameText = out?.name ?: r.name
             val pn = UiKit.bodyPaint(34f, nameColour)
-            val lines = wrap(nameText, pn, x1 - (x0 + 136f), 2)
+            // fix/professions-1610: THE FAVORITE STAR on the recipe, as the auction house's item header has it (InteractView.favHeader):
+            // gold when marked, a faint outline when not, at the header's right; Select's glyph beside it while the cursor is on the recipe's
+            // side (Track, Create, the count: Select turns it there); a touch on it turns it
+            val favCx = x1 - 26f
+            val favOn = r.id in book.fav
+            UiKit.favStar(c, favCx, 120f, 44f, favOn)
+            val glyph = onDetail()
+            if (glyph) UiKit.pad(c, "rev_minus", favCx - 54f, 120f, 36f)
+            val favW = if (glyph) 112f else 60f
+            val favRow = RectF(favCx - 34f, 120f - 40f - detailScroll, favCx + 30f, 120f + 40f - detailScroll)
+            if (!book.foreign && favRow.intersect(detailBox)) hits.add(Hit(favRow, null) { favorite(r.id) })
+            val lines = wrap(nameText, pn, x1 - favW - (x0 + 136f), 2)
             if (lines.size == 1) c.drawText(Tr.t(lines[0]), x0 + 136f, 120f - (pn.ascent() + pn.descent()) / 2f, pn)
             else { c.drawText(Tr.t(lines[0]), x0 + 136f, 104f - (pn.ascent() + pn.descent()) / 2f, pn)
                    c.drawText(Tr.t(lines[1]), x0 + 136f, 140f - (pn.ascent() + pn.descent()) / 2f, pn) }
@@ -831,18 +1181,25 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
                 c.drawText(Tr.t("${line.have} / ${line.need}"), x0 + 96f, y + 60f - (p2.ascent() + p2.descent()) / 2f, p2)
                 y += 92f
             }
-            // Track: the game's check box; ONE game action, only on the live page (the addon must hold this recipe)
-            val live = live(book.id)
-            val canTrack = live && ov?.sel == r.id
+            // Track recipe (fix/professions-1610; the user on test 1609: "The track recipe button should track it in our quests tracker"):
+            // the check box puts the recipe in DS Forever's own tracker ([TrackedRecipes]: Home's map module lists it under the quests)
+            // and takes it out; no game action, so on a page as last seen too. Per character (the add-on's name-realm)
+            val who = ProfessionsStore.who
+            val tracked = TrackedRecipes.isTracked(who, r.id)
+            val canTrack = who.isNotEmpty() && !book.foreign
             UiKit.pressed(c, RectF(x0 + 4f, y + 21f, x0 + 60f, y + 77f), canTrack && isDown(Fk.Track)) {
-                UiKit.check(c, x0 + 32f, y + 49f, 56f, r.tracked, canTrack)
+                UiKit.check(c, x0 + 32f, y + 49f, 56f, tracked, canTrack)
             }
             val pt = UiKit.bodyPaint(25f, if (canTrack) Theme.text else Theme.dim)
-            c.drawText(Tr.t(ov?.word("track", "Track") ?: "Track"), x0 + 74f, y + 49f - (pt.ascent() + pt.descent()) / 2f, pt)
+            c.drawText(Tr.t(if (tracked) TrackedRecipes.UNTRACK_WORD else TrackedRecipes.TRACK_WORD), x0 + 74f, y + 49f - (pt.ascent() + pt.descent()) / 2f, pt)
+            if (tracked) {
+                val pq = UiKit.bodyPaint(21f, Theme.dim)
+                c.drawText(Tr.t("In your quest tracker"), x0 + 74f, y + 80f - (pq.ascent() + pq.descent()) / 2f, pq)
+            }
             val row = RectF(x0, y + 49f - 55.5f - detailScroll, x1, y + 49f + 55.5f - detailScroll)
             trackTop = y + 49f - 55.5f
-            nav(Fk.Track, row, if (canTrack) ({ track(r, !r.tracked) }) else null)
-            if (canTrack && row.intersect(detailBox)) hits.add(Hit(row, Fk.Track) { track(r, !r.tracked) })
+            nav(Fk.Track, row, if (canTrack) ({ track(book, r, !tracked) }) else null)
+            if (canTrack && row.intersect(detailBox)) hits.add(Hit(row, Fk.Track) { track(book, r, !tracked) })
             y += 111f
             c.restore()
             detailHeight = y - 62f
@@ -876,7 +1233,7 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
                 if (ov?.bstop == true) UiKit.hints(c, 560f, by + 28f, "rev_b" to (ov.word("cancel", "Cancel")))
                 // the game's cast timer, like its own cast bar: redrawn while the current item's cast runs
                 UiKit.progress(c, RectF(28f, by + 56f, 560f, by + 96f), M.craftFill(busy, System.currentTimeMillis() - ProfessionsStore.overviewAt))
-                if ((busy.castMs ?: 0) > 0) postInvalidateDelayed(50)
+                if ((busy.castMs ?: 0) > 0) redrawIn(50)
                 UiKit.button(c, createBox, ov?.word("create", "Create") ?: "Create", "rev_x", UiKit.Button.DISABLED)
                 nav(Fk.Create, createBox, null)
                 return
@@ -947,6 +1304,14 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
         var countStep: (Int) -> Unit = {}
         private var downX = 0f; private var downY = 0f; private var lastY = 0f
         private var dragging = false; private var dragPane = 0
+        private var longDone = false
+        private val longPress = Runnable {
+            val k = fingerKey as? Fk.Rec ?: return@Runnable
+            if (dragging) return@Runnable
+            longDone = true
+            flash(k)
+            favorite(k.id)
+        }
         private val slop = ViewConfiguration.get(c).scaledTouchSlop
 
         /** a finger, in the page's coordinates (the page is drawn [RoomTabRow.DY] lower; the tab row's boxes are kept in the same ones) */
@@ -961,15 +1326,21 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
                     downX = e.x; downY = e.y; lastY = e.y; dragging = false
                     fingerKey = hits.lastOrNull { it.r.contains(e.x, e.y) }?.key
                     if (fingerKey != null) invalidate()
-                    dragPane = when { filterOpen -> 0; listBox.contains(e.x, e.y) -> 1; detailBox.contains(e.x, e.y) -> 2; else -> 0 }
+                    dragPane = when { filterOpen -> 0; listBox.contains(e.x, e.y) -> 1; detailBox.contains(e.x, e.y) -> 2
+                        railBox.contains(e.x, e.y) -> 3; else -> 0 }
+                    // a finger HELD on a recipe: it is marked / unmarked as a favorite (Select's touch twin); its tap does not follow
+                    longDone = false
+                    removeCallbacks(longPress)
+                    if (!filterOpen && fingerKey is Fk.Rec) postDelayed(longPress, LONG_PRESS_MS)
                     if (search.hasFocus()) { search.clearFocus()
                         (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken, 0) }
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!dragging && dragPane != 0 && Math.abs(e.y - downY) > slop) { dragging = true; fingerKey = null }
+                    if (!dragging && dragPane != 0 && Math.abs(e.y - downY) > slop) { dragging = true; fingerKey = null; removeCallbacks(longPress) }
                     if (dragging) {
                         val dy = lastY - e.y
                         if (dragPane == 1) listScroll = (listScroll + dy).coerceIn(0f, maxOf(0f, listHeight - listBox.height() + 20f))
+                        else if (dragPane == 3) railScroll = (railScroll + dy).coerceIn(0f, maxOf(0f, railHeight - railBox.height() + 20f))
                         else detailScroll = (detailScroll + dy).coerceIn(0f, maxOf(0f, detailHeight - detailBox.height()))
                         invalidate()
                     }
@@ -977,10 +1348,12 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
                 }
                 MotionEvent.ACTION_UP -> {
                     fingerKey = null
-                    if (!dragging) hits.lastOrNull { it.r.contains(e.x, e.y) }?.let { h -> flash(h.key); h.act() }
+                    removeCallbacks(longPress)
+                    if (!dragging && !longDone) hits.lastOrNull { it.r.contains(e.x, e.y) }?.let { h -> flash(h.key); h.act() }
+                    longDone = false
                     invalidate()
                 }
-                MotionEvent.ACTION_CANCEL -> { fingerKey = null; invalidate() }
+                MotionEvent.ACTION_CANCEL -> { fingerKey = null; removeCallbacks(longPress); longDone = false; invalidate() }
             }
             return true
         }
@@ -990,12 +1363,62 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
 
     /** the room was entered: hold the controller (MainActivity calls this); one tap, never repeated within 1.5 s */
     fun enter() {
+        enterHold()
+        // fix/professions-1610: entered from the tracker's recipe (A / a second touch on its row): its page, the recipe chosen
+        wantRecipe?.let { (p, id) -> wantRecipe = null; applyRecipe(p, id) }
+    }
+
+    /** the recipe the tracker asked for, applied once the entry has run ([enter]) */
+    private var wantRecipe: Pair<Int, Int>? = null
+
+    /**
+     * fix/professions-1610: THE TRACKER'S RECIPE (A on a tracked recipe's row, Home's map module): its profession's page (as last seen when
+     * it is not open in the game: no game action), the recipe chosen and its category on the rail. [entering] = the host is showing the
+     * room now (its entry, a frame later, picks the page first: the recipe is applied after it)
+     */
+    fun showRecipe(prof: Int, id: Int, entering: Boolean) {
+        if (entering) wantRecipe = prof to id
+        applyRecipe(prof, id)
+    }
+
+    /** feat/levelsmith-hide: profession [prof]'s Guide tab (A on the tracked guide's row, or on Home's focused guide), its step's recipe
+     *  chosen beside it; a profession whose guide is not here shows its page as last chosen */
+    fun showGuide(prof: Int, entering: Boolean) {
+        if (entering) wantRecipe = prof to 0
+        applyRecipe(prof, 0)
+    }
+
+    private fun applyRecipe(prof: Int, id: Int) {
+        if (ProfessionsStore.book(prof) == null) return
+        if (id == 0) {                          // the Guide tab (showGuide)
+            goTo(prof)
+            railAt[prof] = M.GUIDE; chosen.remove(prof)
+            listScroll = 0f; detailScroll = 0f; lastRow = null; focus = null
+            syncSelection()
+            board.invalidate()
+            return
+        }
+        goTo(prof)
+        chosen[prof] = id
+        railAt.remove(prof)                     // the chosen recipe's category is the rail entry shown
+        listScroll = 0f; detailScroll = 0f; lastRow = null
+        syncSelection()
+        board.invalidate()
+    }
+
+    private fun enterHold() {
         // #541: back from the enchant's item pick, the game's window still on the enchant's page: the room stays on that page, its
         // recipe chosen, its search and scroll (the hold below is the page's), and the window is never re-opened on its book
         val pickBack = M.keepsPickPage(pickOpen, viewed, ProfessionsStore.overview); pickOpen = false
-        val t = M.enterTap(ProfessionsStore.overview, viewed == 0) ?: return
-        val mode = if (viewed == 0) "book" else "page"
+        // feat/professions-pass (the user, 2026-12-07: "when opening leatherworking its opening the base professions tab instead of the
+        // specific tradeskill window"): a profession the game has open is the page the room comes up on (the host's showProfession
+        // ran a frame before this posted entry, which then put the room back on the book and its quiet window dropped the page)
+        val page = if (pickBack) viewed else M.entryPage(ProfessionsStore.overview, closingAt != 0L)
+        val t = M.enterTap(ProfessionsStore.overview, page == 0)
+        if (t == null) { if (page != 0) goTo(page); return }
+        val mode = if (page == 0) "book" else "page"
         val now = SystemClock.uptimeMillis()
+        if (page != 0) goTo(page)                          // the page at once, whatever the hold's tap does
         if (mode == modeSent && now - modeSentAt < MODE_WAIT) return
         if (!send(t)) return
         modeSent = mode; modeSentAt = now
@@ -1009,6 +1432,8 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
         // the window and it showed on the top screen): the book tap waits for the addon's yes to the hold (or for `held` after
         // its retry), at most BOOK_WAIT; then never.
         if (pickBack) { quietUntil = now + ENTRY_QUIET; goTo(viewed); return }
+        // the profession the game has open: its page, no book tap (the game's window is already on that page) and no quiet window
+        if (page != 0) return
         goTo(0); quietUntil = now + ENTRY_QUIET
         bookPendingAt = now
     }
@@ -1025,6 +1450,23 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
         val sent = send(M.closeTap(ProfessionsStore.overview))
         Log.i(TAG, "pickEndedAway: the enchant's pick ended in another room: close ${if (sent) "sent" else "NOT sent"}")
         return sent
+    }
+
+    /**
+     * Issue 694 (and 669 / 670: "cant select proffesions", the log: "PROFESSIONS has no controller hold" and A going to the game): the
+     * host's exit guard found the room shown with NOBODY holding the controller. Out of a fight (the host checks), every RETRY_MS, the
+     * room asks for its hold again: ONLY the hold's tap (the add-on's ctl `book` / `page`, no game action). It never re-sends the book
+     * tap (the entry's one game action): an entry still fresh sends it on the hold's yes as before; a stale one never does (the
+     * add-on's await then takes after its moment, and a finger or A on a profession opens it). Returns true when the tap went out.
+     */
+    fun guardReask(): Boolean {
+        val ov = ProfessionsStore.overview ?: return false
+        if (!isShown || kbOpen || leaveForPick || ov.held) return false
+        val t = M.enterTap(ov, viewed == 0) ?: return false
+        if (!send(t)) return false
+        modeSent = if (viewed == 0) "book" else "page"; modeSentAt = SystemClock.uptimeMillis()
+        Log.i(TAG, "guard re-ask: no controller hold, asked again (${modeSent})")
+        return true
     }
 
     /** uptime ms of the shared controller's last holder change (MainActivity); 0 = unknown */
@@ -1130,6 +1572,11 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
             "PAD3" -> if (focus == Fk.Search && VoiceUi.micShown(context)) openKb(voice = true)
                 else if (viewed != 0) board.nav.firstOrNull { it.key == Fk.Create }?.act?.let { board.flash(Fk.Create); it() }   // X = Create
             "PAD4" -> if (viewed != 0) board.nav.firstOrNull { it.key == Fk.Track }?.act?.let { board.flash(Fk.Track); it() }     // Y = Track
+            // Select (add-on p29 holds it for the room): the recipe under the cursor marked / unmarked as a favorite
+            "PADBACK" -> (focus as? Fk.Rec)?.let { board.flash(it); favorite(it.id) }
+                // fix/professions-1610: on the recipe's own side (Track, Create, the count) Select turns the header's star (its glyph shows
+                // there); on the rail, the tabs or the search it does nothing, as before
+                ?: (if (onDetail() && viewed != 0) ProfessionsStore.book(viewed)?.let { b -> chosen[b.id] }?.let { favorite(it) } else null)
         }
         board.invalidate()
     }
@@ -1157,13 +1604,18 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
         val nav = board.nav
         fun has(k: Fk) = nav.any { it.key == k }
         if (viewed != 0) chosen[viewed]?.let { Fk.Rec(it) }?.takeIf { has(it) }?.let { return it }
+        // the Guide tab: its recipe block (feat/levelsmith-hide)
+        if (viewed != 0 && has(Fk.Guide) && ProfessionsStore.book(viewed)?.let { railOf(it) } == M.GUIDE) return Fk.Guide
+        // the chosen recipe not on screen (an empty Favorites, another entry shown): the shown rail entry, never the tab row (a Left there
+        // would open the next tab)
+        if (viewed != 0) ProfessionsStore.book(viewed)?.let { Fk.Cat(railOf(it)) }?.takeIf { has(it) }?.let { return it }
         return Fk.Tab(viewed).takeIf { has(it) } ?: firstTarget()
     }
 
     private fun firstTarget(): Fk? {
         val nav = board.nav
         return if (viewed == 0) nav.firstOrNull { it.key is Fk.Btn }?.key
-        else (nav.firstOrNull { it.key is Fk.Head || it.key is Fk.Rec }
+        else (nav.firstOrNull { isRow(it.key) } ?: nav.firstOrNull { it.key is Fk.Cat }
             ?: nav.firstOrNull { it.key == Fk.All } ?: nav.firstOrNull { it.key == Fk.Create })?.key
     }
 
@@ -1179,10 +1631,11 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
     private fun move(dx: Int, dy: Int) {
         val nav = board.nav
         val f = focus ?: return
-        val rows = nav.filter { it.key is Fk.Head || it.key is Fk.Rec }
+        val rows = nav.filter { isRow(it.key) }
+        val shown = ProfessionsStore.book(viewed)?.let { Fk.Cat(railOf(it)) }
         fun has(k: Fk) = nav.any { it.key == k }
         fun toFoot() { focus = listOf(Fk.All, Fk.Create).firstOrNull { has(it) } ?: f }
-        fun toRows() { focus = lastRow?.takeIf { has(it) } ?: rows.firstOrNull()?.key ?: f }
+        fun toRows() { focus = lastRow?.takeIf { has(it) } ?: rows.firstOrNull()?.key ?: shown?.takeIf { has(it) } ?: f }
         // THE TABS ON TOP (RoomTabRow): Up from the page's top reaches the open tab; nothing on the page leads sideways to them any more
         fun toTabs() { focus = Fk.Tab(viewed).takeIf { has(it) } ?: f }
         when (f) {
@@ -1223,13 +1676,27 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
                 dy < 0 -> toTabs()
                 dx > 0 -> if (has(Fk.Track)) focus = Fk.Track
             }
-            is Fk.Head, is Fk.Rec -> {
+            // the rail: Up / Down walks it and SHOWS the entry at once; Right into its recipes; Up from the top: the search box
+            is Fk.Cat -> {
+                val cats = nav.filter { it.key is Fk.Cat }
+                val i = cats.indexOfFirst { it.key == f }
+                when {
+                    dy < 0 && i == 0 -> if (has(Fk.Search)) focus = Fk.Search else toTabs()
+                    dy != 0 -> cats.getOrNull(i + dy)?.let { n ->
+                        focus = n.key
+                        ProfessionsStore.book(viewed)?.let { b -> pickRail(b, (n.key as Fk.Cat).id) }
+                    } ?: run { if (dy > 0) toFoot() }
+                    dx > 0 -> { lastRow = null; rows.firstOrNull()?.let { focus = it.key } }
+                }
+            }
+            is Fk.Rec, Fk.Guide, Fk.GuideMats, Fk.GuideTrain, Fk.GuideTrack -> {
                 val i = rows.indexOfFirst { it.key == f }
                 when {
                     dy < 0 && i == 0 && has(Fk.Search) -> { lastRow = f; focus = Fk.Search }
                     dy < 0 && i == 0 -> { lastRow = f; toTabs() }
                     dy < 0 -> rows.getOrNull(i - 1)?.let { focus = it.key }
                     dy > 0 -> { val next = rows.getOrNull(i + 1); if (next != null) focus = next.key else { lastRow = f; toFoot() } }
+                    dx < 0 -> { lastRow = f; focus = shown?.takeIf { has(it) } ?: f }
                     dx > 0 -> if (has(Fk.Track)) { lastRow = f; focus = Fk.Track }
                 }
             }
@@ -1246,7 +1713,7 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
             }
             Fk.Create -> when { dx < 0 && has(Fk.Count) -> focus = Fk.Count; dy < 0 -> toRows() }
         }
-        if (focus is Fk.Head || focus is Fk.Rec) lastRow = focus
+        if (isRow(focus)) lastRow = focus
         keepInView()
     }
 
@@ -1254,10 +1721,14 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
     private fun keepInView() {
         val f = focus ?: return
         val n = board.nav.firstOrNull { it.key == f } ?: return
-        if (f is Fk.Head || f is Fk.Rec) {
-            val view = board.listBox.bottom - 160f
+        if (isRow(f)) {
+            val view = board.listBox.bottom - LIST_TOP
             if (n.top < listScroll) listScroll = n.top
             else if (n.top + n.h > listScroll + view) listScroll = n.top + n.h - view
+        } else if (f is Fk.Cat) {
+            val view = board.railBox.bottom - LIST_TOP
+            if (n.top < railScroll) railScroll = n.top
+            else if (n.top + n.h > railScroll + view) railScroll = n.top + n.h - view
         } else if (f == Fk.Track) {
             val view = board.detailBox.height()
             val top = board.trackTop - 62f
@@ -1268,6 +1739,31 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
 
     // ------------------------------------------------------------ actions
 
+    /** a rail entry chosen (A / a finger on it, or the cursor walking the rail): its recipes at the right, from their top */
+    private fun pickRail(book: M.Book, id: Int) {
+        if (railOf(book) != id) { listScroll = 0f; lastRow = null }
+        railAt[book.id] = id
+        board.invalidate()
+    }
+
+    /**
+     * p29 FAVORITES: mark / unmark recipe [id] (Select on it, or a finger held on it). The add-on marks its SELECTED recipe, so the
+     * recipe is chosen first (its select tap) and the mark goes only when the add-on has it selected or that tap went out. No game
+     * action; the book comes back with its `fav`
+     */
+    private fun favorite(id: Int) {
+        val book = ProfessionsStore.book(viewed) ?: return
+        val ov = ProfessionsStore.overview
+        val t = M.favTap(ov)
+        if (t == null || book.foreign) { message = "unavailable"; messageAt = SystemClock.uptimeMillis(); board.invalidate(); return }
+        if (chosen[book.id] != id) choose(book, id)
+        if (ov?.sel != id && selSentFor != id) return
+        send(t)
+    }
+
+    /** the cursor on the chosen recipe's side of the page (its Track box, its count, Create): Select turns the header's star */
+    private fun onDetail(): Boolean = focus.let { it == Fk.Track || it == Fk.All || it == Fk.Count || it == Fk.Create }
+
     private fun choose(book: M.Book, id: Int) {
         chosen[book.id] = id
         detailScroll = 0f
@@ -1275,10 +1771,20 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
         board.invalidate()
     }
 
-    private fun track(r: M.Recipe, want: Boolean) {
-        val book = ProfessionsStore.book(viewed) ?: return
-        if (pendingTap != 0L && SystemClock.uptimeMillis() - pendingTap < TAP_WAIT) return
-        if (send(M.trackTap(ProfessionsStore.overview, book, r, want))) pendingTap = SystemClock.uptimeMillis()
+    /** fix/professions-1610: the recipe into DS Forever's own tracker ([want]) or out of it; nothing is sent to the game.
+     *  feat/levelsmith-hide: a recipe tracked here is the focused task (Home's card; latest wins, [TrackedTasks]) */
+    private fun track(book: M.Book, r: M.Recipe, want: Boolean) {
+        if (book.foreign) return
+        if (TrackedRecipes.set(ProfessionsStore.who, book.id, r.id, r.name, r.icon, want) && want) TrackedTasks.focusRecipe(ProfessionsStore.who, r.id)
+        board.invalidate()
+    }
+
+    /** feat/levelsmith-hide: this profession's LevelSmith guide into DS Forever's own tracker ([want]: and Home's focused task) or out of it */
+    private fun trackGuide(book: M.Book, g: M.Guide, want: Boolean) {
+        if (book.foreign) return
+        val icon = profession(book.id)?.icon ?: 0
+        val doc = if (ProfessionsStore.guide === g) ProfessionsStore.guideDoc() else null
+        TrackedTasks.setGuide(ProfessionsStore.who, book.id, g.prof, icon, doc, want)
         board.invalidate()
     }
 
@@ -1300,6 +1806,13 @@ class ProfessionsView(c: Context) : FrameLayout(c), BLeadsHome, RoomKeep {
         fun kbdOff(ctx: Context): Boolean = M.kbdTap(ProfessionsStore.overview, false)?.let { t -> GameInput.tap(ctx, ProfessionsStore.pad(), t.row, t.col) } == true
 
         const val SPLIT = 600f
+        // the category rail (feat/professions-pass): its width, a rail row, a recipe row, where both lists start, the hint line under them
+        const val RAIL_W = 196f
+        const val RAIL_ROW = 64f
+        const val REC_ROW = 90f
+        const val LIST_TOP = 156f
+        const val HINT_H = 44f
+        const val LONG_PRESS_MS = 500L
         private const val TAG = "WCPROF"
         private const val MESSAGE_MS = 3000L
         /** p28: a tracking tap's answer is awaited this long (the button shows pressed meanwhile) */

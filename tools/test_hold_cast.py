@@ -200,20 +200,20 @@ def tapped(u, btn):
 pm, ptc, bk = SRC['padmap'], SRC['padtabctl'], SRC['book']
 ab = open(os.path.join(os.path.dirname(HERE), 'companion', 'app', 'src', 'main', 'assets', 'companion', 'addons', 'WowCompanion',
                        'ActionBar.lua'), encoding='utf-8').read()
-check('local PV = "m217"' in pm and 'm204 THE RING AND THE CAST AGREE' in pm and 'm203 THE int/1533 REVIEW, ROUND 2' in pm and 'm199 HOLD TO CAST ROUND 1533, THE FIRE AT THE THRESHOLD' in pm and 'm198 EDIT HOME' in pm
+check('local PV = "m239"' in pm and 'm204 THE RING AND THE CAST AGREE' in pm and 'm203 THE int/1533 REVIEW, ROUND 2' in pm and 'm199 HOLD TO CAST ROUND 1533, THE FIRE AT THE THRESHOLD' in pm and 'm198 EDIT HOME' in pm
       and 'm197 THE 1531 MERGE OF feat/hold-cast' in pm and 'm196 THE 1530 MERGE OF TEST 1529' in pm
       and 'm195 THE HOLD SPELL TAKES THE BUTTON' in pm and 'm194 HOLD TO CAST IN THE GAME' in pm and 'm193 THE 1528b MERGE OF feat/hold-cast' in pm
       and 'm190 HOLD TO CAST' in pm and 'm189 THE 1523 TEST BUILD MERGE' in pm, '0. PadMap m199 (m198, m197, m196, m195 / m194, m193, m190, m189 kept)')
-check('local CV = "p67"' in ptc and 'p63 THE 1531 MERGE OF feat/hold-cast' in ptc and 'p62 HOLD TO CAST IN THE GAME' in ptc
+check('local CV = "p74"' in ptc and 'p63 THE 1531 MERGE OF feat/hold-cast' in ptc and 'p62 HOLD TO CAST IN THE GAME' in ptc
       and 'p61 THE 1528b MERGE OF feat/hold-cast' in ptc and 'p60 THE HOLD SPELL BUTTON' in ptc and 'p59 HOLD TO CAST' in ptc,
       '0. PadTabCtl p63 (p62, p61, p60, p59 kept)')
-check('local BV = "b96"' in bk and 'b84 THE 1531 MERGE OF feat/hold-cast' in bk and 'b83 THE 1530 MERGE OF TEST 1529' in bk
+check('local BV = "b108"' in bk and 'b84 THE 1531 MERGE OF feat/hold-cast' in bk and 'b83 THE 1530 MERGE OF TEST 1529' in bk
       and 'b82 HOLD TO CAST IN THE GAME' in bk and 'b81 THE 1528b MERGE OF feat/hold-cast' in bk and 'b79 THE HOLD SPELL BUTTON BY TOUCH' in bk
       and 'P3[28] = function(pt) if type(pt) == "table" and type(pt.holdOpen) == "function" then pcall(pt.holdOpen) end end' in bk
       and 'for k = 0, 1 do P3[26 + k]' in bk
       and 'for k = 0, 2 do P3[29 + k] = function() local pm = WC.padMap; if type(pm) == "table" and type(pm.holdTicks) == "function" then pcall(pm.holdTicks, 2 + k) end end end' in bk,
       '0. Book b84 (b83, b82, b81 kept): the swing 26 / 27, the hold chooser 28, the hold time 29 / 30 / 31')
-check('local NB = { V = "nbar40"' in ab and "nbar25 HOLD TO CAST'S VISUALS, ROUND 1533" in ab and 'nbar22 THE 1531 MERGE OF feat/hold-cast' in ab and 'nbar21 THE HOLD SPELL ON THE TOP SCREEN' in ab
+check('local NB = { V = "nbar53"' in ab and "nbar25 HOLD TO CAST'S VISUALS, ROUND 1533" in ab and 'nbar22 THE 1531 MERGE OF feat/hold-cast' in ab and 'nbar21 THE HOLD SPELL ON THE TOP SCREEN' in ab
       and 'nbar20 THE 1528b MERGE OF feat/hold-cast' in ab and 'nbar18 HOLD TO CAST' in ab,
       '0. ActionBar nbar25 (nbar22, nbar21, nbar20, nbar18 kept): tools/test_hold_wings.py tests it')
 
@@ -223,7 +223,8 @@ check(not clean(L), '1. the world loads clean', clean(L))
 L.execute('runTimers(NOW + 15)')
 check(not docs(L, 0, 'holdprobe'), '1. no probe: no holdprobe document, ever')
 check(a(L, 'WowCompanionSpellsDB.holdGuide') is None, '1. test 1528\'s kept Guide answer dropped from our saved data')
-check(a(L, 'HB("WowCompanionCombatFace6").a["wc-gd"]') is None and 'wc-gd' not in pm and 'holdMarked' not in pm and 'GAME_PAD_BUTTON_DOWN' not in pm,
+check(a(L, 'HB("WowCompanionCombatFace6").a["wc-gd"]') is None and 'wc-gd' not in pm and 'holdMarked' not in pm
+      and 'GAME_PAD_BUTTON_DOWN' not in pm.split('THE LT / RT PROBE (TEST BUILDS ONLY')[0],   # (the test builds' LT / RT probe logs it, reads nothing for a cast)
       '1. no marker: no Guide number on the router, no marker read anywhere in PadMap')
 check(a(L, 'WowCompanion.padMap.holdOn()') is True, '1. hold to cast is simply on')
 ck = a(L, 'CLOCK()')
@@ -247,8 +248,8 @@ check((a(L, 'HDR("wc-ht-18")') or '').endswith('/cast Healing Wave') and (a(L, '
 check(a(L, 'BIND.PAD1') == 'CLICK WowCompanionCombatFace8:LeftButton' and a(L, 'BIND.PAD4') == 'CLICK WowCompanionCombatFace6:LeftButton',
       '2. out of combat the router carries A and Y (their places have a hold spell)')
 check(a(L, 'CLOCK().refs["wc-hb-6"] == HB("WowCompanionCombatFace6")') and a(L, 'CLOCK().refs["wc-hb-8"] == HB("WowCompanionCombatFace8")')
-      and a(L, 'HB("WowCompanionCombatFace6").refs["wc-hclk"] == CLOCK()') and a(L, 'CLOCK().refs["wc-hb-7"]') is None,
-      '2. the clock knows the router\'s buttons and each knows the clock (never B)')
+      and a(L, 'HB("WowCompanionCombatFace6").refs["wc-hclk"] == CLOCK()'),
+      '2. the clock knows the router\'s buttons and each knows the clock (m232: B too, kept only while bound: test_bind_b.py)')
 check(a(L, '(WowCompanion.padMap.putHold(1, 2, 5, "bind", "JUMP"))') is False and last(L, 'padack').get('why') == 'bind',
       '2. a game binding is no hold (refused: bind)', last(L, 'padack'))
 
@@ -288,9 +289,10 @@ check(fc and fc[-1].get('path') == 'slothold' and fc[-1].get('down') is True and
 keeps = [x for x in docs(L, 0, 'facecast') if x.get('kind') == 'holdkeep']
 check(keeps and all(x.get('hk') == 'keep' and x.get('down') is None for x in keeps),
       '3. m199: a kept key-down says only the keep word (hk keep, kind holdkeep), never a down (the press log ignores it)', keeps[-1:])
-# the bare A: a tap is the game's own Jump button, pressed and let go at the release
+# the bare A: m225 (tools/test_hold_jump.py) the game's own Jump button pressed AT THE PRESS (still kept), let go at the release
 d, u = hold(L, 'PAD1', 1)
-check(d['kind'] == 'holdkeep' and not d['acts'] and tapped(u, 'GPTop8'), '3. the bare A tapped (1 look): the game\'s own A (Jump) at the release', u)
+check(d['kind'] == 'holdkeep' and bars(d) == [('GPTop8', True)] and bars(u) == [('GPTop8', False)] and not macrolines(u),
+      '3. the bare A tapped (1 look): m225 the game\'s own A (Jump) down at the press, let go at the release', (d, u))
 d, u = hold(L, 'PAD1', 3)
 check(u['kind'] == 'slothold' and (macrolines(u) or [''])[-1] == '/cast Lightning Bolt', '3. the bare A held: Lightning Bolt at the release', u)
 # the button acts on its key-down again after a kept release; a place without a hold is exactly as before
@@ -307,7 +309,8 @@ d2 = edge(L, 'PAD1', True)
 L.execute('LOOK(2)')
 u1 = edge(L, 'PAD4', False, lt=True)
 u2 = edge(L, 'PAD1', False)
-check(d1['kind'] == 'holdkeep' and d2['kind'] == 'holdkeep' and u1['kind'] == 'slothold' and tapped(u2, 'GPTop8'),
+check(d1['kind'] == 'holdkeep' and d2['kind'] == 'holdkeep' and u1['kind'] == 'slothold' and bars(d2) == [('GPTop8', True)]
+      and bars(u2) == [('GPTop8', False)],
       '3. two buttons: LT + Y (3 looks) = its hold, the bare A pressed in between (2 looks) = its tap', (u1, u2))
 # a press whose release never reached the button: the next press starts clean
 edge(L, 'PAD4', True, lt=True)
@@ -468,9 +471,9 @@ for _ in range(6):
     if (ctl(L).get('pos') or 0) == 8:
         break
     L.execute('WowCompanion.padTabCtl.press("PADDRIGHT")')
-L.execute('WowCompanion.padTabCtl.press("PAD4")')
+L.execute('WowCompanion.padTabCtl.press("PAD1"); WowCompanion.padTabCtl.press("PADDDOWN"); WowCompanion.padTabCtl.press("PAD1")')
 c = ctl(L)
-check((c.get('chooser') or {}).get('hold') is True, "7. Y on a button: its HOLD chooser (no probe in the way)", c)
+check((c.get('chooser') or {}).get('hold') is True, "7. (p74) A, Down, A on a button (its Hold skill): its HOLD chooser (no probe in the way)", c)
 L.execute('WowCompanion.padTabCtl.press("PAD1")')
 check(a(L, 'HDB()["f8"].n') == 'Lightning Bolt', '7. A on a row: the hold spell put')
 L.execute('WowCompanion.padTabCtl.press("PAD2"); WowCompanion.padTabCtl.leave()')
@@ -481,8 +484,8 @@ ok_bind = a(L, 'WowCompanion.padMap.putBind(1, 2, 2, "JUMP")')
 L.execute('WowCompanion.padMapHold().tick(); advance(1)')
 check(ok_bind is True and a(L, 'WowCompanion.padMap.holdOk(1, 2, 2)') is False and a(L, 'HDB()[14]') is None,
       '7. a game binding put on it: no hold there (holdOk false) and its hold dropped', (ok_bind, a(L, 'HDB()[14]')))
-check('if type(hv) == "table" and hv.kind == "bind" then report("hold-bind") return true end' in ptc,
-      '7. the room: Y on a game binding says hold-bind, nothing opens')
+check('if type(hv) == "table" and hv.kind == "bind" then report("hold-bind") return end' in ptc,
+      '7. the room: A on the Hold skill of a game binding says hold-bind, nothing opens')
 
 # ---------------------------------------------------------------- (8) THE BIND BOX: its own timing
 LB = world('C_GamepadUI = { GetFirstGamepadActionBarStorageSlotIndexForActiveStance = function() return 0 end, IsValidGamepadActionStorageSlotIndex = function() return true end }')
@@ -936,11 +939,11 @@ check(not lst(FT, 'VIOL') and not lst(FT, 'SNIPERR') and not lst(FT, 'ERRS'), '2
 check(not lst(K, 'VIOL') and not lst(K, 'SNIPERR') and not lst(K, 'HANDLEERR') and not lst(K, 'ERRS'), '12. nothing blocked, no error', clean(K))
 check(not lst(K, 'SPY'), '12. no SetBinding / SetCVar / macro write', lst(K, 'SPY'))
 hooked = a(K, '(function() local n = 0; for _, f in ipairs(ALLF) do if f.hooks and f.hooks.OnAttributeChanged then '
-              'local nm = f._name or ""; if not (nm:match("^WowCompanionCombatFace%d$") or nm:match("^WowCompanionFaceD%d$")) then return "other " .. nm end; n = n + 1 end end; return n end)()')
-check(hooked == 7, "12. OnAttributeChanged hooked on our own router buttons only (A / X / Y, the D-pad's four; never B)", hooked)
+              'local nm = f._name or ""; if not (nm:match("^WowCompanionCombatFace%d$") or nm:match("^WowCompanionFaceD%d$") or nm == "WowCompanionFaceB") then return "other " .. nm end; n = n + 1 end end; return n end)()')
+check(hooked in (7, 8), "12. OnAttributeChanged hooked on our own router buttons only (A / X / Y, the D-pad's four; m232: B's too)", hooked)
 check('HookScript("OnAttributeChanged"' in pm and pm.count('HookScript("OnAttributeChanged"') == 2
-      and 'if pos ~= 7 then pcall(function() b:HookScript("OnAttributeChanged"' in pm,
-      '12. ... added where the buttons are made (out of combat), never on B')
+      and 'end) end)   -- m232: B too (bound)' in pm,
+      '12. ... added where the buttons are made (out of combat), m232: B too')
 
 # ---------------------------------------------------------------- (27) THE RING AND THE CAST AGREE (fix/hold-tweaks, 1535)
 # The user on test 1533, 2026-11-26: "The hold to cast is triggering when releasing before the hold completes". The router decides at the

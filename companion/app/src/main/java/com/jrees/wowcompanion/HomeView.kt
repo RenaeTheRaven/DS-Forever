@@ -60,12 +60,15 @@ class HomeView(
     private val pace: FramePace.Gate? = FramePace.gate(this) { vsyncFrame() }
     private fun vsyncFrame() = super.postInvalidateOnAnimation()
     override fun postInvalidateOnAnimation() { pace?.frame() ?: super.postInvalidateOnAnimation() }
+    /** fix/bottom-idle: the lab's split of the bottom screen's frames (BottomFrames: an event's redraw, not an animation's) */
+    override fun invalidate() { BottomFrames.poke("HomeView"); super.invalidate() }
 
     val flow = HomeFlow()
     private val grow = HomeGrow()
     private val auras = HomeAuras()
     private val quests = HomeQuests()
-    private val chat = HomeChatTail(counts = { ChatFilter.shows(it.ch, it.chan) })     // the checklist's hidden lines push nothing out
+    // the checklist's hidden lines push nothing out; issue 693: what the chat tab open shows (All: the checklist)
+    private val chat = HomeChatTail(counts = { chatView.tabShows(it.ch, it.chan, it.who) })
     private var pad: JSONObject? = null
     /** the small map's zone band: the game minimap's text (the subzone, else the zone) and the zone's PvP type when sent */
     private var zoneText = ""
@@ -78,12 +81,15 @@ class HomeView(
     /** the controller layout has come at least once: until then the Cast view says "Waiting" where the clock would stand */
     private var barsSeen = false
 
-    private enum class Part { BARS, QUESTS, CHAT, PARTY, MAP, AURAS, STRIP, CHAT_FULL, CAST2, FIGHT_CAST, METER, BUFFS }
+    private enum class Part { BARS, QUESTS, CHAT, PARTY, MAP, AURAS, STRIP, CHAT_FULL, CAST2, FIGHT_CAST, METER, BUFFS, BAGS }
 
     private val questPane = QuestPane(context)
     private val chatPane = ChatPane(context)
     private val mapSlot = FrameLayout(context)
     private val auraPane = AuraPane(context)
+    /** THE AURA SHEET (the user 2026-12-03, [AuraSheet]): the buffs' and debuffs' list as one big solid sheet over Home; [auraPane] keeps
+     *  its state and draws it, this view is only its place over the page (laid under the band, over every module) */
+    private val auraSheet = AuraSheetView(context)
     private val barsSlot = FrameLayout(context)
     private val chatSlot = FrameLayout(context)
     /** PARTY MODE's module (party_design.md C, m129): one column of plates beside the Select tab, over the left column */
@@ -100,6 +106,10 @@ class HomeView(
     /** HOME MODULES (the owner, test build 1550): the Buffs module of its own, or its line across the chat's top (in the party list it is
      *  the list's own line: PartyModuleView.buffLine) */
     private val buffsView = BuffsModuleView(context)
+    /** HOME'S BAGS WIDGET (a player, relayed 2026-12-08: "user has requested a new home screen widget that acts as bags"; [HomeBags]): the
+     *  ONE row (the bags; an open bag alone with its items to its right) at the foot of the chat's or the map's column, off Home until
+     *  Edit Home's "+" adds it */
+    private val bagsView = HomeBagsView(context)
     /**
      * THE CHAT'S GLIDE (b-chat-slide; the user's pick: chat going full screen should move like the map's morph). The full chat is laid
      * out ONCE at its full size and its box glides between the chat pane's place and the frame, as the map's does: a rounded window
@@ -132,13 +142,25 @@ class HomeView(
     // CLOSE is added last, so it is drawn above the module it closes
     private val views: Map<Part, View> = linkedMapOf(
         Part.BARS to barsSlot, Part.QUESTS to questPane, Part.CHAT to chatPane, Part.PARTY to partyView, Part.MAP to mapSlot,
-        Part.AURAS to auraPane, Part.METER to meterView, Part.BUFFS to buffsView, Part.STRIP to castStrip, Part.CAST2 to castStrip2, Part.CHAT_FULL to chatSlot,
+        Part.AURAS to auraPane, Part.METER to meterView, Part.BUFFS to buffsView, Part.BAGS to bagsView, Part.STRIP to castStrip, Part.CAST2 to castStrip2, Part.CHAT_FULL to chatSlot,
         Part.FIGHT_CAST to fightStrip,
     )
 
     /** where each part is now, in px of the frame; animated towards the state's places */
     private val now = HashMap<Part, RectF>()
     private var anim: ValueAnimator? = null
+    /** issue 657 (the fight-edge stutter): the motion now running (or held) is a fight's (the takeover's grow / shrink, a Top-screen
+     *  slide); the host keeps the heavy documents that land meanwhile and hands them over at its end ([onFightMotionEnd]) */
+    private var fightMotionOn = false
+    var onFightMotionEnd: (() -> Unit)? = null
+    fun fightMotion(): Boolean = fightMotionOn
+    private fun fightMotionDone() {
+        if (!fightMotionOn) return
+        fightMotionOn = false
+        onFightMotionEnd?.invoke()
+    }
+    /** issue 657: a fight's motion scales the map's picture along (laid once, as edit mode's glide does) instead of laying it per frame */
+    private var mapScaleFight = false
     private var shown: HomeScreen? = null
     private var settled = true
 
@@ -185,17 +207,24 @@ class HomeView(
      * debuff row (the module has them both); the module elsewhere or off Home: the map's rows as before.
      */
     fun buffsElsewhere(): Boolean = now.containsKey(Part.BUFFS) ||
-        (partyView.buffLine > 0f && !partyView.dockGround && partyView.visibility == View.VISIBLE && now.containsKey(Part.PARTY))
+        (partyView.buffLine > 0f && !partyView.dockGround && partyView.visibility == View.VISIBLE && now.containsKey(Part.PARTY)) ||
+        // HOME DOCKS (the user's pick 2026-12-03: "The trash removes it from Home (then the map shows no aura rows)")
+        placedRec?.buffsOff == true
 
     /** the rest of the constructor's init (after the static listeners), in the same order as before */
     private fun homeInitRest() {
         ThemeLive.bg(this, Tok.INK)
         setWillNotDraw(false)
         for ((_, v) in views) { addView(v); v.visibility = View.GONE }
+        for (st in strips) st.onEdit = { a -> castEdit(st, a) }            // cb20: the bar's own edits (+ and hold to move)
+        for (st in strips) st.onArm = { _ -> castHoldHint(st) }             // cb23: the first + ever: "Hold a skill to edit", once
+        castStrip.sibling = { castStrip2.takeIf { castStrip.splitHalf != 0 } }; castStrip2.sibling = { castStrip.takeIf { it.splitHalf != 0 } }
         addView(partyMenu); partyMenu.visibility = View.GONE; partyMenu.translationZ = PARTY_MENU_Z
         addView(targetMenu); targetMenu.visibility = View.GONE; targetMenu.translationZ = PARTY_MENU_Z
         addView(breathBar)                                               // hub81: drawn by dispatchDraw over the page's paint (not as a child)
-        mapView.onCompactTap = { touchOpen(HomeModule.MAP) }      // combat-touch: the first touch opens it, in a fight too
+        addView(auraSheet); auraSheet.visibility = View.GONE; auraSheet.translationZ = PARTY_MENU_Z + 1f
+        // combat-touch: the first touch opens it, in a fight too (the docks pass: a pod room up, the host's - Home is not shown then)
+        mapView.onCompactTap = { if (onDockMapTap?.invoke() != true) touchOpen(HomeModule.MAP) }
         partyView.onCellTap = { i -> onPartyCell?.invoke(i) }
         partyView.onCellLong = { i -> onPartyLong?.invoke(i) }
         partyView.onTag = { on -> onPartyTag?.invoke(on) }
@@ -205,6 +234,10 @@ class HomeView(
         buffsView.auras = auras
         buffsView.onTap = { debuff, k -> auraPane.show(debuff, k) }
         meterView.onTap = { meterTap() }
+        // the Bags widget: a finger on an item puts the cursor there (Home asks for the controller), a glyph chip is that button's press
+        bagsView.onEnter = { bagsEnter() }
+        bagsView.onChip = { k -> bagsKey(k) }
+        bagsView.onMoved = { invalidate() }
         meterView.folded = { HomeSettings.meterMin }
         // the card's CONTENT is the map's (its focus, its default focus): a change there re-lays Home when the card comes or goes
         // (p-card-invisible: it only redrew, and a pane laid without a card stayed GONE until a later quests document)
@@ -310,6 +343,7 @@ class HomeView(
         }
         lend(mapView, mapSlot)
         mapView.sticksClaim = { mapSticksLive() }                              // #584: the sticks only while the module holds
+        mapView.zoomClaim = { !bagsTipCut() }                                 // the right stick scrolls a cut Bags-widget tooltip, never the map
         mapView.onFieldTouch = { mapFieldTouched() }                          // 2026-11-17: a touch on the open map = its map controls
         // an untracked quest's disc (the user, 2026-11-17: "when clicking on one, it does not open to the quest in the left menu"): the
         // map shows it in the list, so the module goes to the Quests page (from the controls or the buffs; the list full again)
@@ -331,8 +365,12 @@ class HomeView(
         } else apply(flow.screen, animate = false)
     }
 
-    /** another room opens: everything borrowed goes back where it came from, last lent first */
-    fun giveBack() {
+    /**
+     * another room opens: everything borrowed goes back where it came from, last lent first. [keepMap] (single screen mode, a POD room
+     * opening - the user's "docks behind room pods" pass, 2026-12-06: "only the docks the pod covers fade, and the rest stay live. That
+     * includes Quests A's corner minimap"): the map stays lent and compact, so its dock keeps it round the pod
+     */
+    fun giveBack(keepMap: Boolean = false) {
         holdCancel()                                                      // a hold under way never opens edit mode on a hidden Home
         editAwayPark()
         watchB(false)
@@ -345,7 +383,7 @@ class HomeView(
         // still lent, so its guest "home" is freed before the room takes and nothing of it (mapWanted / mapHeld, the fallback reader, the
         // hold's re-ask, ExitGuard's mapGuarding) lives on while Home is hidden; Home comes back on its rest
         if (flow.close()) { Log.i(TAG, "home: the full module closes (another room opens)"); apply(flow.screen, animate = false); onStateChanged?.invoke() }
-        if (lent(mapView)) {
+        if (lent(mapView) && !keepMap) {
             mapView.compact = false; mapView.compactZoomButtons = false; mapView.headerRightInset = 0f; mapView.buttonTopInset = 0f
             mapView.showHeader = true
         }
@@ -360,7 +398,18 @@ class HomeView(
             castView.partyStrip = false
         }
         if (lent(mapView)) mapView.rimKeepOut = emptyList()
+        if (keepMap) { for (l in loans.filter { it.view !== mapView }.asReversed()) giveBack(l.view); return }
         while (loans.isNotEmpty()) giveBack(loans.last().view)
+    }
+
+    /**
+     * single screen mode, a pod room opening after a room that took the map back (a stage room, the Map room): the minimap lent again,
+     * compact, so the docks can hold it round the pod. Its callbacks from [borrow] still stand; [giveBack] returns it as ever
+     */
+    fun keepMapForPod() {
+        if (!lent(mapView)) lend(mapView, mapSlot)
+        mapView.compact = true; mapView.compactZoomButtons = false; mapView.headerRightInset = 0f; mapView.buttonTopInset = 0f
+        mapView.showHeader = true
     }
 
     /** arriving from another room: nothing open */
@@ -489,7 +538,7 @@ class HomeView(
             // closing (classOpen false while it still shows): the slide-back draws the last radial (the chord is already let go)
             if (lent(castView)) castView.drawClassRadial(c, width.toFloat(), height.toFloat(), closing = !classOpen)
             // q62: a pet spell's autocast shine marches (and a toggle waits for the game's answer) while the wheel shows
-            if (classOpen && lent(castView) && castView.classRadialLive()) postInvalidateDelayed(33L)
+            if (classOpen && lent(castView) && castView.classRadialLive()) redrawIn(33L)
         }
         override fun onTouchEvent(e: MotionEvent): Boolean {
             if (classHint != null) return true
@@ -1032,14 +1081,29 @@ class HomeView(
         val b = PadInput.isHeld(held, PadInput.SLOT_FACE_RIGHT)
         val was = bWasHeld
         bWasHeld = b                                           // before acting: onB may stop the reader that called us
-        if (b && !was) onB()
+        if (b && !was) {
+            // fix/b-bound-tap (the user on test 1642: "when b is bound, pressing B is still returning home instead of holding B"): B bound
+            // in a fight (PadMap m232: the router keeps it - its tap casts the binding, its hold is Back) - Home's B (the shrink / the
+            // close) waits for the hold's fire point, as the add-on's Back does; a tap is the binding's alone. A layer's B (ZL / ZR held)
+            // is never Home's anyway (onB's own rule)
+            val bound = padMap?.let { HomeFightFace.bRef(it) } != null && !(lent(castView) && castView.triggerHeld())
+            if (!bound) { onB(); return }
+            val seq = ++bSeq
+            val ms = HoldRelease.fireMs(HoldCast.need(), HoldCast.release.ft)
+            postDelayed({ if (seq == bSeq && bWasHeld) onB() }, ms)
+        } else if (!b && was) bSeq++                           // let go first: a tap (nothing of Home's)
     }
+    /** fix/b-bound-tap: the bound B's press now (a later press or its release voids the wait) */
+    private var bSeq = 0
 
     private fun onB() {
         if (typeWanted) return                                            // the tool's B comes through the guest (it closes the tool)
         // the 1535 polish: the corner's tap-to-cast bar open and its hold not given (a fight): B closes it here (the game has the press too)
+        // cb23: the tap-to-cast bar's wide edit open (Home's or the corner's): B is its Done (the bar slides back; the game has the press
+        // too while nothing of Home's holds, as the corner's bar below)
+        anyCastEdit()?.let { if (!(it === dockEditor && dockCastHeld)) { it.close(); return } }
         if (dockCastOpen && !dockCastHeld) { onDockCastClose?.invoke(); return }
-        if (editLive()) return                                            // P2: edit mode's B comes through the guest "home" (its B ladder)
+        if (editLive()) return                                           // P2: edit mode's B comes through the guest "home" (its B ladder)
         // #540 (1.0.34: "Bar would not go back to combat mode while in combat and got stuck"): the B that closes one of the app's
         // overlays over Home (a wheel, the pause / context radial, the bar cursor) is that overlay's, never Home's shrink or close
         if (HomeOverlayB.owns(classOpen || overlayOpen?.invoke() == true, overlayClosedAt, android.os.SystemClock.uptimeMillis())) return
@@ -1052,8 +1116,12 @@ class HomeView(
         if (mapWanted && mapHeld) return
         // THE MAIL CARD (HomeMailButton): B closes it first, and does nothing else of Home's (the game gets the press as always)
         if (mailOpen) { mailCard(false); return }
+        // issue 693: the chat tabs' pop-up: B closes it first (the game has the press too, as with the mail card)
+        if (chatTabsOpen) { chatTabs(false); return }
         // B closes the buff / debuff list first; while the list holds the controller its B comes through the guest (deselect first)
         if (auraPane.open != null) { if (!auraPane.padHeld) { auraPane.close(); onBHome?.invoke() }; return }
+        // the Bags widget's cursor: B comes through the guest while it holds; a hold the game refused (a fight) - Home's watch leaves it
+        if (bagsView.state.on) { if (!bagsHeld) bagsKey("PAD2"); return }
         // feat/wheel-game-windows (the owner, 2026-12-02: "B closes back to Home as other rooms"): a game window the pause wheel opened
         // (Collections, the Clock) and the game still shows: B closes it (the host taps the cell that clicks its own close button) and
         // does nothing else of Home's
@@ -1121,7 +1189,7 @@ class HomeView(
     private var mailSwallow = false
     /** the card open / closed; it opens only while the envelope shows, and it closes the buff / debuff list */
     fun mailCard(open: Boolean) {
-        val o = open && mail?.on == true
+        val o = open && mail?.on == true && !restElsewhere          // single screen mode: never a card on a page not drawn (Q2 "A")
         if (o == mailOpen) return
         mailOpen = o
         if (o) auraPane.close()
@@ -1272,6 +1340,14 @@ class HomeView(
     fun previewMapAuraList() { auraPane.enterFull(); auraPane.fullKey("PAD1") }
     /** the preview harness: the open list as the controller sees it (no game: nothing is tapped) */
     fun previewAuraPad() = auraPane.previewPad()
+    /** the preview harness: the controller's cursor in the aura sheet's side pane (on its Remove) */
+    fun previewAuraPane() = auraPane.previewPane()
+    /** the off-device tests: the aura sheet's box on the page (null = not shown), its boxes and rows (the sheet's px), its state */
+    fun auraSheetBox(): RectF? = if (auraSheet.visibility == View.VISIBLE)
+        RectF(auraSheet.left.toFloat(), auraSheet.top.toFloat(), auraSheet.right.toFloat(), auraSheet.bottom.toFloat()) else null
+    fun auraSheetBoxes(): Map<String, RectF> = auraPane.sheetBoxes()
+    fun auraSheetRows(): List<Pair<RectF, Int>> = auraPane.sheetRowBoxes()
+    fun auraSheetState(): Map<String, Any?> = auraPane.sheetState()
     /** the off-device tests: the open map cursor's stop - "mail", "calendar", "aura", or null (the map itself) */
     fun cornerFocus(): String? = when {
         auraPane.mailCur -> "mail"; auraPane.calCur -> "calendar"; auraPane.fullCursorOn -> "aura"; else -> null
@@ -1302,6 +1378,7 @@ class HomeView(
         if (editLive()) { editPad(msg); return }                          // P2: edit mode holds the guest "home" while it runs
         if (dockCastOpen && !mapWanted && !chatWanted && auraPane.open == null) { dockCastPad(msg); return }   // the 1535 polish
         if (mapWanted) { mapPad(msg); return }
+        if (bagsView.state.on && !chatWanted) { bagsPad(msg); return }
         if (!chatWanted) { auraPane.onPad(msg); return }
         if (msg.has("lost")) chatHeld = false else chatHeld = true
         chatView.onPad(msg)
@@ -1465,6 +1542,7 @@ class HomeView(
             }
             return
         }
+        if (bagsView.state.on && !chatWanted) { bagsAck(msg); return }
         if (!chatWanted) { auraPane.onGuestAck(msg); return }
         when (msg.optString("op")) {
             "hold" -> if (MapExitGuard.ackPending(msg.optBoolean("ok"), msg.optString("why"))) {
@@ -1483,7 +1561,7 @@ class HomeView(
     fun homeGuestWanted(): Boolean = typeWanted || homeOwnGuestWanted()
     /** the guest "home" itself is wanted (the chat or map module, the buff / debuff list; the tool has its own "tool") */
     fun homeOwnGuestWanted(): Boolean = homeOwnBesidesDockCast() || dockCastOpen
-    private fun homeOwnBesidesDockCast(): Boolean = chatWanted || mapWanted || auraPane.open != null || edit?.parked == false
+    private fun homeOwnBesidesDockCast(): Boolean = chatWanted || mapWanted || auraPane.open != null || edit?.parked == false || bagsView.state.on
 
     /**
      * THE TAP-TO-CAST BAR'S B (single screen mode's bottom-left corner button; the user's pick 2026-11-26: "Yes, B closes it"): while the
@@ -1500,6 +1578,7 @@ class HomeView(
     val dockCastAsks = ArrayList<String>()
 
     fun dockCast(open: Boolean) {
+        if (!open) dockEditEnd("the corner's bar shut")
         if (open == dockCastOpen) return
         dockCastOpen = open
         val others = homeOwnBesidesDockCast()
@@ -1520,7 +1599,7 @@ class HomeView(
         dockCastHeld = true
         val k = msg.optString("k")
         if (onDockKey?.invoke(k) == true) return                          // round 2: the chat sheet's L / R (the host's)
-        if (k == "PAD2") onDockCastClose?.invoke()
+        if (k == "PAD2") { if (dockEditor.isOpen && onDockEdit != null) dockEditor.close() else onDockCastClose?.invoke() }   // cb23: B = the edit's Done first
     }
     /** round 2: a press of the guest "home" while the corner's hold is the chat sheet's (L / R step its chips); true = taken */
     var onDockKey: ((String) -> Boolean)? = null
@@ -1634,7 +1713,9 @@ class HomeView(
     }
     /** ExitGuard's B: one step back out of Home's own controller layer - the aura list, the type tool, a module full screen */
     fun guardBack(): Boolean {
+        if (chatTabsOpen) { chatTabs(false); return true }
         if (auraPane.open != null) { auraPane.close(); changed(); return true }
+        if (bagsView.state.on) { bagsLeave("guard B"); return true }
         if (typeWanted) { closeTypeTool(); return true }
         if (flow.close()) { changed(); onBHome?.invoke(); return true }
         return false
@@ -1654,7 +1735,7 @@ class HomeView(
     private var homePadN = -1
     private fun homeGuestTap(cells: List<Pair<String, Int>>?): Boolean = cells != null && pad != null && TapBridge.taps(context, pad, cells) { }
     /** Home leaves the screen: an open list closes (and hands the controller back) */
-    fun closeAuras() = auraPane.close()
+    fun closeAuras() { auraPane.close(); bagsLeave("Home left") }
 
     /** one of [HomeFlow]'s moves from outside (the preview harness; later the controller) */
     fun act(move: HomeFlow.() -> Boolean) { if (flow.move()) changed() }
@@ -1737,6 +1818,7 @@ class HomeView(
             // the ammo (worn + what the quiver or the bags hold of it); a bags doc without `equipped` keeps what was said; 0 stays shown
             val a = ClockBand.ammo(bg, ammo)
             if (a != ammo) { ammo = a; invalidate() }
+            bagsDoc(bg)
         }
         val fight = HomeCombat.fromFull(msg)?.also { grow.noteFight(it, current, now) }
         val attack = HomeGrow.fromFull(msg)?.also { grow.noteAttack(it, current, now) }
@@ -1975,7 +2057,7 @@ class HomeView(
         val now = android.os.SystemClock.uptimeMillis()
         notice = NoticeModel.live(notice, now)
         var top = r.top + (notice?.let { n ->
-            v.postInvalidateDelayed(1_000L - (now - n.at).mod(1_000L))          // the next whole second of the game's count
+            v.redrawIn(1_000L - (now - n.at).mod(1_000L))          // the next whole second of the game's count
             UiKit.notice(c, r, n.minutes(now), n.seconds(now), pressed = goAt >= 0 && now - goAt < GO_GUARD_MS, bang = bang,
                 focused = focused, urgent = n.urgent(now), flashMs = n.flashMs(now))   // chat41: red in the last minute; chat42: its flash
         } ?: 0f)
@@ -1983,10 +2065,10 @@ class HomeView(
         // the Battle.net notices under it (chat41: every kind the game toasts), each fading as the game's toast does
         bnet = NoticeModel.liveBnet(bnet, now)
         for (b in bnet) top += UiKit.bnetNotice(c, RectF(r.left, top, r.right, r.bottom), b, b.alpha(now), flashMs = b.flashMs(now))
-        if (bnet.isNotEmpty()) v.postInvalidateDelayed(50L)
+        if (bnet.isNotEmpty()) v.redrawIn(50L)
         // chat42: a flash plays smoothly (every frame while one is on)
         if ((notice?.let { it.flashMs(now) < UiKit.NOTICE_FLASH_MS } == true) || bnet.any { it.flashMs(now) < UiKit.NOTICE_FLASH_MS })
-            v.postInvalidateDelayed(16L)
+            v.redrawIn(16L)
         return top - r.top
     }
 
@@ -2016,6 +2098,177 @@ class HomeView(
     fun onAuras(msg: JSONObject, current: Boolean) {
         if (auras.update(msg, current, System.currentTimeMillis())) { auraPane.invalidate(); partyView.invalidate(); buffsView.invalidate() }
     }
+
+    // ---------------------------------------------------------------- THE BAGS WIDGET (a player, relayed 2026-12-08)
+    // The user's redesign after 1611: "I dont want both rows to always show, I think I actually want it to all just be one row, when
+    // selecting a bag it opens everything in it to its right and hides the other bags. clicking it again closes the bag". The data is the Bags
+    // room's own document (the `bags` object of `full`: [onFull]); a use is ONE tap on the Bags add-on's secure cell for the slot (row
+    // "bag<id>", the game's right-click: [HomeBags.cell]) per press - a controller A or a finger on the A chip, never a finger on the
+    // item. While the cursor is in the widget Home holds the controller as the guest "home" (the aura list's way): the D-pad, LB / RB,
+    // A, Y and B are the widget's; a hold the game refuses (a fight's lockdown) leaves the widget to the finger and B to Home's watch.
+
+    /** the game's tooltip the Bags room kept for (bag, slot) (CompanionHost: BagsView.keptTip) */
+    var bagsTip: ((Int, Int) -> JSONObject?)?
+        get() = bagsView.keptTip
+        set(v) { bagsView.keptTip = v }
+    private var bagsJson: String? = null
+    /** Y's tooltip: the shared item tooltip (TipStack), drawn over the page ([dispatchDraw]) */
+    private val bagsTips by lazy { TipStack(this) }
+    /** Y's full tooltip ask (bags-htip1): the item asked for ("bag slot id"), when, and how many times */
+    private var bagsTipAsked: String? = null
+    private var bagsTipTries = 0
+    private val bagsTipCheck = Runnable { bagsAskTip(again = true) }
+    private var bagsTipSend: Runnable? = null
+    /** the guest "home" was asked for the widget's cursor (a leave frees it) */
+    private var bagsAsked = false
+    /** the game answered the hold (the presses come to [bagsPad]) */
+    private var bagsHeld = false
+    private var bagsN = Int.MIN_VALUE
+
+    /** the bags document (the Bags room's): the widget's [HomeBags.Doc]; the 15 s heartbeat's same text changes nothing */
+    private fun bagsDoc(bg: JSONObject) {
+        val t = bg.toString()
+        if (t == bagsJson) return
+        bagsJson = t
+        bagsView.doc = HomeBags.parse(bg)
+        if (bagsView.doc == null) bagsLeave("no bags")
+        if (bagsView.state.tip) invalidate()
+    }
+
+    /** a finger put the cursor in the widget: the controller is asked for (the aura list and the mail card close: one at a time) */
+    private fun bagsEnter() {
+        if (!bagsView.state.on) return
+        auraPane.close(); mailCard(false)
+        bagsAsked = true; bagsHeld = false; bagsN = Int.MIN_VALUE
+        if (homeGuestTap(GuestPad.cells(pad, GUEST_ID, hold = true))) Log.i(TAG, "bags widget: hold")
+        onStateChanged?.invoke()
+    }
+
+    /** the cursor leaves the widget ([why] for the log): the controller handed back unless another of Home's windows holds it */
+    private fun bagsLeave(why: String) {
+        if (!bagsAsked && !bagsView.state.on) return
+        bagsView.state.leave()
+        bagsTipStop()
+        val asked = bagsAsked
+        bagsAsked = false; bagsHeld = false
+        castView.quietPresses = false
+        if (asked && !homeOwnGuestWanted() && homeGuestTap(GuestPad.cells(pad, GUEST_ID, hold = false))) Log.i(TAG, "bags widget: free ($why)")
+        bagsView.invalidate(); invalidate()
+        onStateChanged?.invoke()
+    }
+
+    private fun bagsAck(msg: JSONObject) {
+        when (msg.optString("op")) {
+            "hold" -> if (msg.optBoolean("ok") && msg.optString("why") != "pending") {
+                bagsHeld = true
+                homeGuestTap(GuestPad.bnext(pad, home = true))                     // the Home button's red B: B leaves the widget
+                castView.quietPresses = true
+            } else if (!msg.optBoolean("ok")) {
+                Log.i(TAG, "bags widget: hold refused (${msg.optString("why")}): the finger keeps it")
+                bagsHeld = false; homeGuestTap(GuestPad.cells(pad, GUEST_ID, hold = false))
+            }
+            "free", "leave" -> { bagsHeld = false; castView.quietPresses = false }
+        }
+    }
+
+    /** one press of the guest "home" while the widget's cursor holds it */
+    private fun bagsPad(msg: JSONObject) {
+        if (msg.has("lost")) { bagsHeld = false; castView.quietPresses = false; return }
+        val n = msg.optInt("n", -1)
+        if (n == bagsN) return
+        bagsN = n
+        bagsHeld = true
+        bagsKey(msg.optString("k"))
+    }
+
+    /** a press [k] on the widget (the controller's, or a finger on a glyph chip) */
+    private fun bagsKey(k: String) {
+        val st = bagsView.state
+        when (st.key(k, bagsView.doc, bagsView.stripW())) {
+            HomeBags.Act.USE -> bagsUse()
+            HomeBags.Act.TIP -> if (st.tip) bagsAskTip(again = false) else bagsTipStop()
+            HomeBags.Act.LEAVE -> bagsLeave("B")
+            HomeBags.Act.NONE -> return
+            else -> {}
+        }
+        bagsView.invalidate(); invalidate()
+    }
+
+    /** A: ONE tap on the item's own secure cell (the game's right-click: use / equip / open / read), or the reason it cannot go */
+    private fun bagsUse() {
+        val d = bagsView.doc ?: return
+        val it = bagsView.state.current(d) ?: return
+        val u = HomeBags.use(it, d)
+        if (!u.ok) { u.why?.let { w -> padNote(w) }; return }
+        val (row, col) = HomeBags.cell(it)
+        val sent = GameInput.tap(context, d.pad, row, col)
+        Log.i(TAG, "bags widget: ${u.word.lowercase()} bag ${it.bag} slot ${it.slot} item ${it.id}: ${if (sent) "sent" else "not sent"}")
+    }
+
+    /**
+     * Y (the user's pick 2026-12-08, "Yes, full tooltip"): the full game tooltip for ANY item, the Bags room's own read. Unless the bags
+     * doc already answers this item (its `htip`), Home asks the add-on for it: the taps [HomeBags.tipAsk] (Bags' plain row, no game
+     * action, no CVar / binding / macro), sent [TIP_SETTLE_MS] after the press (a tap right after a controller press can miss: the pin
+     * picker's measure) and looked at again [TIP_CHECK_MS] later, [TIP_TRIES] at most. Meanwhile the tooltip shows what the Bags room
+     * kept, else the item's name and type ([HomeBags.tipFor]).
+     */
+    /** the Bags widget's tooltip is open and cut at the cap (the right stick and a finger scroll it: TipScroll) */
+    fun bagsTipCut(): Boolean = bagsView.visibility == View.VISIBLE && bagsView.state.tip && bagsTips.scroll.max > 0f
+
+    /** a finger that comes down on the widget's cut tooltip is the tooltip's to its end: a drag scrolls it, nothing under it is pressed
+     *  (the other rooms' way: TipScroll.down / move / up) */
+    private var bagsTipFinger = false
+    private fun bagsTipTouch(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN)
+            bagsTipFinger = bagsView.visibility == View.VISIBLE && bagsView.state.tip && bagsTips.scroll.down(e.x, e.y)
+        if (!bagsTipFinger) return false
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> if (bagsTips.scroll.move(e.y)) invalidate()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { bagsTips.scroll.up(); bagsTipFinger = false; invalidate() }
+        }
+        return true
+    }
+
+    /** what the widget's tooltip drew last frame (its box; its window when cut) */
+    private var bagsTipDrawn: TipStack.Drawn? = null
+    /** the tests: the widget tooltip's box and its cut window (null = not cut) on Home's page */
+    fun bagsTipBoxes(): Pair<RectF?, RectF?> = bagsTipDrawn?.box to bagsTipDrawn?.window
+    /** the tests: the widget tooltip's scroll (px, and how far it can go) */
+    fun bagsTipScroll(): Pair<Float, Float> = bagsTips.scroll.px to bagsTips.scroll.max
+
+    private fun bagsTipStop() {
+        removeCallbacks(bagsTipCheck)
+        bagsTipSend?.let { removeCallbacks(it) }; bagsTipSend = null
+    }
+
+    private fun bagsAskTip(again: Boolean) {
+        bagsTipStop()
+        val d = bagsView.doc ?: return
+        val it = (if (bagsView.state.tip) bagsView.state.current(d) else null) ?: return
+        if (!HomeBags.wantsAsk(d.htip, it)) return
+        val k = "${it.bag} ${it.slot} ${it.id}"
+        if (!again || k != bagsTipAsked) { bagsTipAsked = k; bagsTipTries = 0 }
+        if (bagsTipTries >= TIP_TRIES) return
+        val cells = HomeBags.tipAsk(d.pad, it)
+        if (cells == null) { Log.i(TAG, "bags widget: tooltip ask: this add-on cannot (no shared row)"); return }
+        bagsTipTries++
+        val send = Runnable {
+            val dd = bagsView.doc ?: return@Runnable
+            val cur = (if (bagsView.state.tip) bagsView.state.current(dd) else null) ?: return@Runnable
+            if ("${cur.bag} ${cur.slot} ${cur.id}" != k || !HomeBags.wantsAsk(dd.htip, cur)) return@Runnable
+            val sent = GameInput.taps(context, dd.pad, cells)
+            Log.i(TAG, "bags widget: tooltip ask bag ${it.bag} slot ${it.slot} item ${it.id} (try $bagsTipTries): ${if (sent) "sent" else "not sent"}")
+            postDelayed(bagsTipCheck, TIP_CHECK_MS)
+        }
+        if (again) send.run() else { bagsTipSend = send; postDelayed(send, TIP_SETTLE_MS) }
+    }
+
+    /** the off-device tests and the preview harness: the widget's view (its state, its document) */
+    fun bagsWidget(): HomeBagsView = bagsView
+    /** the preview harness / tests: the bags document as [onFull] takes it */
+    fun previewBags(bg: JSONObject) = bagsDoc(bg)
+    /** the preview harness / tests: a controller press on the widget (no game: a use taps nothing without a pad) */
+    fun previewBagsKey(k: String) = bagsKey(k)
 
     // ---------------------------------------------------------------- THE DAMAGE METER (a player, 2026-11-08)
 
@@ -2287,6 +2540,7 @@ class HomeView(
 
     private fun changed() {
         editFightCheck()
+        if (flow.full != null && !flow.takeover) bagsLeave("a module full screen")
         // In fights = Top screen: a module opened in the fight closes (its every route ends here) - the takeover is back at once, so the
         // band goes straight back above the page (HomeTouch.open kept the grow) rather than landing at its rest box for up to a tick
         if (flow.full == null && !flow.takeover && TopCombatBar.live(HomeSettings.layout, padMap?.dpad?.ct)) {
@@ -2452,6 +2706,7 @@ class HomeView(
         buffsView.lines = bm?.let { if (it.dock == HomeLayout.ModDock.IN_CHAT) 1 else HomeModules.buffsLines(it.size) } ?: 2
         buffsView.inChat = bm?.dock == HomeLayout.ModDock.IN_CHAT
         buffsView.editing = edit != null
+        bagsView.editing = edit != null
         val full = s.full != null && !s.takeover
         var partyIn: HomeLayoutSolver.Party? = null
         // the damage meter's wanted height (none under a module full screen: its close lays it again)
@@ -2478,6 +2733,8 @@ class HomeView(
             keepBand = editKeepBand(), meter = meterH))
         // HOME MODULES: the party list's buff line as the solver laid it (none where the page had no room for it)
         if (!full) partyView.buffLine = r.partyLine
+        // HOME DOCKS: a card at a new dock with no room there went onto the map (the solver's fallback): Home draws it as an On map card
+        if (!full) cardFellBack = r.card == HomeLayout.CardDock.ON_MAP && l.card.late
         placedAway = !full && r.away
         placedEmptyBand = if (full) null else r.emptyBand
         laidPartyPen = editPartyLook()
@@ -2545,6 +2802,18 @@ class HomeView(
     private var holdUp = false
     /** the wall-clock start of the last up-slide (TopSlide.reversalHoldMs: how far in the Wings had got when the fight's end cut it); -1 = none */
     private var upSlideAt = -1L
+    /** feat/app-wings (TopWings): the band's box top at rest and laid away (Home's px) of the last up-slide - its rise each frame is the
+     *  top screen's clock; NaN = no up-slide yet */
+    private var wingsRestTop = Float.NaN
+    private var wingsAwayTop = Float.NaN
+    private val wingsLoc = IntArray(2)
+    /** feat/app-wings: the band's view at rest on the bottom display (TopWings: each piece's exact spot there) */
+    private fun wingsOrigin() {
+        if (!lent(castView) || !castView.isAttachedToWindow) return
+        castView.getLocationOnScreen(wingsLoc)
+        val root = castView.rootView
+        TopWings.bandOrigin(wingsLoc[0], wingsLoc[1], root.width, root.height)
+    }
     /** the 11-23 B rule: the next [apply]'s way down was started by B on Home (TopSlide.holdMs byB: not behind the add-on); one apply.
      *  [holdByB] the held slide's own, [slideCutByB] a cut one's (its rest keeps the B hold's bound) */
     private var slideByB = false
@@ -2623,13 +2892,186 @@ class HomeView(
     /** a finger on slot [i]: the slot's cell on the "castbar" row (nothing for an empty / waiting slot) */
     private fun castStripTap(i: Int) {
         val cell = CastStripModel.tapCell(CastStripModel.Live.bar, i, castStrip.fightNow, castStrip.partyNow) ?: return   // cb14 / cb15: the layer's cell
+        // TapAim (TapPad pad28, the user 2026-12-05: "the second click is what places it and it's not working 90% of the time"): the
+        // game aims a placement this slot's last tap started: this tap is a plain click on the 3D world at the park point, not the cell
+        val now = System.currentTimeMillis()
+        TapAim.placeAt(cell, now)?.let { (gx, gy) ->
+            val placed = pad != null && TapBridge.tapGame(context, pad, gx, gy, "place ${cell.first}:${cell.second}") { }
+            Log.i(TAG, "cast bar: slot ${i + 1} places the aim at $gx,$gy ${if (placed) "tapped" else "not sent"}")
+            return
+        }
+        TapAim.tapped(cell, now)
         val sent = pad != null && TapBridge.tap(context, pad, cell.first, cell.second) { }
-        Log.i(TAG, "cast bar: slot ${i + 1} -> ${cell.first} ${cell.second} ${if (sent) "tapped" else "not sent"}")
+        val set = CastStripModel.layerWord(CastStripModel.shownLayer(CastStripModel.Live.bar, i, castStrip.fightNow, castStrip.partyNow))
+        Log.i(TAG, "cast bar: slot ${i + 1} ($set) -> ${cell.first} ${cell.second} ${if (sent) "tapped" else "not sent"}")
     }
+
+    /** cb20 THE BAR'S OWN EDITS (CastBarArrange): a + tap = the Controller room's chooser on that slot (the host: [onCastAdd]); a
+     *  lifted slot's drop = the add-on's move / clear (Book b100's fourth-page code); in a fight only the short hint */
+    var onCastAdd: ((Int) -> Unit)? = null
+    private fun castEdit(from: CastStripView, a: CastBarArrange.Act) {
+        when (a) {
+            is CastBarArrange.Act.Add -> { Log.i(TAG, "cast bar: + on slot ${a.i + 1} - the chooser"); onCastAdd?.invoke(a.i) }
+            CastBarArrange.Act.Fight -> castHint(from, CastBarArrange.FIGHT_HINT)
+            is CastBarArrange.Act.Move, is CastBarArrange.Act.Remove -> {
+                val cells = CastBarArrange.cells(a) ?: return
+                val sent = pad != null && TapBridge.taps(context, pad, cells) { }
+                Log.i(TAG, "cast bar: $a ${if (sent) "tapped" else "not sent"}")
+            }
+            else -> {}
+        }
+    }
+    /**
+     * cb22 THE BAR'S EDIT, IN PLACE (the user, 2026-12-07: "no I dont want a whole new page, just make sure that when editing it, the bare
+     * slides over to be full sized if its only showing half, I dont want a whole new screen"; [CastBarEditView]): the bar's 0.5 s hold
+     * on a set slot widens the bar to its full size on its own row, sliding out from its box and slots as laid now (the bar's own view
+     * draws nothing meanwhile: [CastStripView.underEdit]), the finger handed over (its drag and drop are the edit's; the view spans the
+     * page only so the skill can be carried anywhere - nothing is dimmed). Not in a fight, not while Home's own edit mode is up, not for a
+     * bar lent to single screen mode's corner (the old lift in the bar stays there). A fight ends it at once ([castStripGate]), nothing
+     * half sent; its drops and its + go through [castEdit] as the bar's always did.
+     */
+    private val castEditor: CastBarEditView by lazy { CastBarEditView(context).also { v ->
+        v.onAct = { a -> castEdit(castStrip, a) }
+        v.onClosed = { for (st in strips) st.underEdit = false }
+    } }
+    init { addView(castEditor); castEditor.translationZ = EDIT_Z + 4f }
+    /** cb22: the bar's wide edit is on screen (tests) */
+    fun castEditOpen(): Boolean = castEditor.isOpen
+    /** cb22: the wide edit itself (off-device renders) */
+    fun castEditPage(): CastBarEditView = castEditor
+    /**
+     * cb23 THE CORNER'S EDIT (the user's pick 2026-12-08, "Same edit there too"): single screen mode's corner tap-to-cast bar (Home's own
+     * strips, lent into the docks) gets the very same edit - a second [CastBarEditView] (the same class, the same act path: [castEdit])
+     * in a full-screen window of the top screen the host makes ([onDockEdit] shows / hides it, [dockEditSize] gives its size): held,
+     * the cluster slides out to the full bar ([CastBarArrange.cornerWide]), drag anywhere, drop on a slot / swap / the trash; Done, a tap
+     * off, B or a fight end it.
+     */
+    private val dockEditor: CastBarEditView by lazy { CastBarEditView(context).also { v ->
+        v.onAct = { a -> castEdit(castStrip, a) }
+        v.onClosed = { for (st in strips) st.underEdit = false; onDockEdit?.invoke(false) }
+    } }
+    /** the corner's bar left the screen (shut, a panel, Home's page): its edit ends at once, nothing half sent */
+    private fun dockEditEnd(why: String) {
+        if (onDockEdit == null || !dockEditor.isOpen) return
+        dockEditor.fightClose()
+        Log.i(TAG, "cast bar: the corner's edit ended ($why)")
+    }
+    /** the corner's edit view (the host puts it in its full-screen window) */
+    fun dockEditView(): CastBarEditView = dockEditor
+    /** the host: the corner edit's window shown (true) or gone; null = no window (two screens): the corner keeps no edit */
+    var onDockEdit: ((Boolean) -> Unit)? = null
+    private var dockEditW = 0f
+    private var dockEditH = 0f
+    /** the corner edit's window size (the top screen's) */
+    fun dockEditSize(w: Int, h: Int) { dockEditW = w.toFloat(); dockEditH = h.toFloat() }
+    /** cb23: the corner's edit is on screen (tests) */
+    fun dockEditOpen(): Boolean = dockEditor.isOpen
+    /** an edit (Home's or the corner's) is on screen */
+    private fun anyCastEdit(): CastBarEditView? = castEditor.takeIf { it.isOpen } ?: dockEditor.takeIf { onDockEdit != null && it.isOpen }
+    /** the editor a hold on [from] opens: the corner's for a lent strip, else Home's */
+    private fun editorFor(from: CastStripView): CastBarEditView = if (docked(from)) dockEditor else castEditor
+
+    private val castEditHand = object : CastStripView.EditHand {
+        override fun start(from: CastStripView, slot: Int, rawX: Float, rawY: Float): Boolean {
+            val dock = docked(from)
+            if (fightShown() || edit != null) return false
+            if (dock && (onDockEdit == null || dockEditW <= 0f || dockCastHidden())) return false
+            if (!dock && (!isShown || castEditor.width <= 0)) return false
+            val ed = editorFor(from)
+            if (dock) CastStripModel.Live.bar?.let { ed.update(it) }            // (the corner's view hears the documents only while it is wired)
+            if (dock) onDockEdit?.invoke(true)                                // the full-screen window first (its origin: the screen's)
+            val me = origin(ed)
+            val o = IntArray(2)
+            val laid = strips.filter { it.visibility == View.VISIBLE && it.width > 0 && docked(it) == dock }
+            val boxes = arrayOfNulls<RectF>(CastStripModel.SLOTS)
+            var whole: RectF? = null
+            for (st in laid) {
+                st.getLocationOnScreen(o)
+                val dx = (o[0] - me[0]).toFloat(); val dy = (o[1] - me[1]).toFloat()
+                val r = RectF(dx, dy, dx + st.width, dy + st.height)
+                whole = whole?.apply { union(r) } ?: r
+                for (i in st.slotsInView()) if (boxes[i] == null) boxes[i] = st.slotRect(i).apply { offset(dx, dy) }
+            }
+            // the slots out of view: Home's scrolled bar - past the held bar's edge (they slide in from under it); the corner's other page
+            // - from the cluster's middle (null)
+            if (!dock) {
+                from.getLocationOnScreen(o)
+                for (i in boxes.indices) if (boxes[i] == null) boxes[i] = from.slotRect(i).apply { offset((o[0] - me[0]).toFloat(), (o[1] - me[1]).toFloat()) }
+            }
+            for (st in strips) if (st !== from) st.disarm()
+            val box = whole ?: run { if (dock) onDockEdit?.invoke(false); return false }
+            val wide = if (dock) CastBarArrange.cornerWide(dockEditW, dockEditH, CastStripModel.Box(box.left, box.top, box.right, box.bottom), UiKit.MODULE_GAP)
+                .let { RectF(it.l, it.t, it.r, it.b) } else null
+            ed.open(box, boxes.toList(), slot, rawX - me[0], rawY - me[1], wide)
+            for (st in laid) st.underEdit = true
+            Log.i(TAG, "cast bar: edit widens the bar (slot ${slot + 1} held${if (dock) ", the corner's" else ""})")
+            return true
+        }
+        private fun ed(): CastBarEditView = anyCastEdit() ?: castEditor
+        /** the edit view's screen origin (the corner's window stands at the screen's: 0, 0 until it is attached) */
+        private fun origin(e: CastBarEditView): IntArray = IntArray(2).also { if (e !== dockEditor || e.isAttachedToWindow) e.getLocationOnScreen(it) }
+        override fun move(rawX: Float, rawY: Float) { val e = ed(); val me = origin(e); e.fingerMove(rawX - me[0], rawY - me[1]) }
+        override fun up(rawX: Float, rawY: Float) { val e = ed(); val me = origin(e); e.fingerUp(rawX - me[0], rawY - me[1]) }
+        override fun cancel() = ed().fingerCancel()
+    }
+    // cb23 (the user on test 1609: "You didn't finish what I asked you to do on editing skills on the tap to cast bar"): the hand is
+    // given to the bars HERE, after it exists. 1609 gave it in homeInitRest (the constructor's first init, ~2,500 lines above this
+    // property), when it was still null - so a held skill never widened the bar on Home: the old lift inside the bar ran instead
+    init { for (st in strips) st.editHand = castEditHand }
+
+    /**
+     * cb23 THE ONE-TIME NOTE (the user's pick 2026-12-08, "One-time hint"): the first + ever shown on the tap-to-cast bar (Home's, or the
+     * corner's in single screen mode) says "Hold a skill to edit" once - Home's short pill over the bar, the corner's on the top screen's
+     * hint plate ([onDockHint]) - and the app's prefs remember it: never again.
+     */
+    private fun castHoldHint(from: CastStripView) {
+        if (!CastBarArrange.holdHintNow(CastBarArrange.Act.Arm(0), HomeSettings.castEditHinted)) return
+        HomeSettings.castEditHinted = true
+        if (docked(from)) onDockHint?.invoke(CastBarArrange.HOLD_HINT, CastBarArrange.HOLD_HINT_MS) else castHint(from, CastBarArrange.HOLD_HINT, CastBarArrange.HOLD_HINT_MS)
+        Log.i(TAG, "cast bar: the one-time hold hint shown")
+    }
+    /** the host: a note on the top screen's hint plate ([ms] long) - the corner's one-time note */
+    var onDockHint: ((String, Long) -> Unit)? = null
+
+    /** cb20: the short hint over the bar that asked ([CastBarArrange.HINT_MS]); the strip itself writes no words */
+    private var hintText: String? = null
+    private var hintAt = 0L
+    private var hintOver: CastStripView? = null
+    private var hintMs = CastBarArrange.HINT_MS
+    fun castHint(over: CastStripView?, words: String, ms: Long = CastBarArrange.HINT_MS) {
+        hintText = words; hintAt = SystemClock.uptimeMillis(); hintOver = over; hintMs = ms
+        invalidate()
+    }
+    /** cb20: the hint's pill, centred over the bar's top edge (the toast's look), fading in and out */
+    private fun drawCastHint(c: Canvas) {
+        val words = hintText ?: return
+        val a = CastBarArrange.hintAlpha(SystemClock.uptimeMillis() - hintAt, hintMs)
+        if (a <= 0f) { hintText = null; hintOver = null; return }
+        val text = Tr.t(words)
+        pToast.textSize = 26f; UiKit.asBody(pToast); pToast.color = Theme.text; pToast.alpha = (255 * a).toInt()
+        val h = 50f
+        val tw = pToast.measureText(text)
+        val me = IntArray(2); getLocationOnScreen(me)
+        val st = hintOver?.takeIf { it.isShown }
+        val o = IntArray(2); st?.getLocationOnScreen(o)
+        val cx = if (st != null) o[0] - me[0] + st.width / 2f else width / 2f
+        val bottom = if (st != null) o[1] - me[1] - 6f else height - 120f
+        val l = (cx - tw / 2f - 24f).coerceIn(UiKit.MODULE_GAP, maxOf(UiKit.MODULE_GAP, width - UiKit.MODULE_GAP - tw - 48f))
+        val box = RectF(l, maxOf(0f, bottom - h), l + tw + 48f, maxOf(h, bottom))
+        pToastEdge.color = Theme.gold; pToastEdge.alpha = (255 * a).toInt()
+        pHintFill.color = Theme.ink; pHintFill.alpha = (235 * a).toInt()
+        c.drawRoundRect(box, h / 2f, h / 2f, pHintFill)
+        c.drawRoundRect(box, h / 2f, h / 2f, pToastEdge)
+        c.drawText(text, box.left + 24f, box.centerY() - (pToast.ascent() + pToast.descent()) / 2f, pToast)
+        postInvalidateOnAnimation()
+    }
+    private val pHintFill = Paint(Paint.ANTI_ALIAS_FLAG)
 
     /** every `castbar` document (the host keeps [CastStripModel.Live]): the slots, and the page again when the strip comes or goes */
     fun onCastBar(b: CastStripModel.Bar) {
         for (st in strips) st.update(b)
+        castEditor.update(b)                                                 // cb22: the wide edit's slots (the add-on's lockdown ends it)
+        if (onDockEdit != null) dockEditor.update(b)                         // cb23: the corner's too
         castStripRelay()
     }
 
@@ -2656,9 +3098,12 @@ class HomeView(
 
     /** the bar's touch gate for Home's fight now (no re-lay: [apply] calls this before it lays the page) */
     private fun castStripGate() {
+        if (fightShown() && castEditor.isOpen) castEditor.fightClose()      // cb22: a fight ends the wide edit at once, nothing half sent
+        if (fightShown() && onDockEdit != null && dockEditor.isOpen) dockEditor.fightClose()     // cb23: the corner's too
         // the vision's corner clusters (lent): the player's In combat setting itself (the user's pick: "Follow the setting")
         if (SingleVision.on && docked(castStrip)) { val h = dockCastHidden(); for (st in strips) st.fight(HomeSettings.castBarCombat, fightShown(), castPartyKeep(), h); return }
-        val h = castHiddenNow(); for (st in strips) st.fight(castCombatNow(), fightShown(), castPartyKeep(), h)
+        val why = CastStripModel.fightWhy(grow.fighting(System.currentTimeMillis()), flow.takeover)    // cb23: the WC log line's reason
+        val h = castHiddenNow(); for (st in strips) { st.fightWhy = why; st.fight(castCombatNow(), fightShown(), castPartyKeep(), h) }
     }
     /** cb15 (Option C, Bar in Party mode): Party mode on and its bar setting on: the bar stays in fights and its Party layer shows */
     private fun castPartyKeep(): Boolean = renderLook?.castSide == null && party.party?.onLive == true && HomeSettings.castBarPartyShow
@@ -2820,7 +3265,20 @@ class HomeView(
         val clock = SystemClock.uptimeMillis()
         val upMs = if (cutUp && cutAt >= 0f && upSlideAt >= 0L) clock - upSlideAt else -1L
         val byB = slideByB || (cutHold > 0L && slideCutByB); slideByB = false; slideCutByB = false
-        val hold = if (sliding) TopSlide.holdMs(slide, away, TopSlide.bandOff(now[Part.BARS]?.bottom), cutUp, cutHold, resumeAt, upMs, byB) else 0L
+        // feat/app-wings (TopWings: the app draws the top screen's half too, on ONE clock): the motion's clock told the way; with the app's
+        // Wings the way down waits for their pieces to come back to the seam (WingsSeam.downHoldMs), then the band comes in at their
+        // speed (TopSlide.appDownK, every part with it) - no edge shift, no channel to wait for
+        // the band's spot read BEFORE the slide starts (the user 2026-12-05: "it doesn't pull up on the first start combat"): the first
+        // fight's slide had no origin yet, so TopWings built no paths and showed nothing; every later fight used the one before's
+        if (slide && away) {
+            val nb = now[Part.BARS]; val tb = to[Part.BARS]
+            if (nb != null && tb != null && nb.top > tb.top) { wingsRestTop = nb.top; wingsAwayTop = tb.top }
+            wingsOrigin()
+        }
+        if (sliding) TopWings.slide(away, clock)
+        val appWings = sliding && TopWings.drawing()
+        val hold = if (appWings && !away) TopWings.downHoldMs(clock)
+            else if (sliding) TopSlide.holdMs(slide, away, TopSlide.bandOff(now[Part.BARS]?.bottom), cutUp, cutHold, resumeAt, upMs, byB) else 0L
         if (slide) upSlideAt = if (away) clock else -1L
         // the down-slide's start (or the band on the page); held, the band stays away above the page - its cast bar given to the rooms'
         // bar - until the hold ends (below), so the player's cast never leaves the bottom screen
@@ -2842,6 +3300,7 @@ class HomeView(
         if (!animate || before == null) {
             partyRideEnd()                                                     // (fix/party-drop-wheels: laid at once, the list's drop too)
             if (lent(castView)) castView.away = away                           // laid at once (no motion): away now
+            TopWings.snap(away)                                                // feat/app-wings: the top screen's pieces at once too
             fightLine(TopCombatBar.lineAt(laidRec, away, false))
             overlayFrom = overlayOf(s); overlayTo = overlayFrom; overlayOut = 1f; overlayIn = 1f
             flightClip(false)
@@ -2851,6 +3310,7 @@ class HomeView(
             for (st in strips) st.sliding = false
             mapScaleEnd()
             settled = true
+            fightMotionDone()
             requestLayout(); invalidate(); return
         }
         // THE ONE MOTION (HARMONY_SPEC section 3; the user picked "As in the clips"): one curve for all that moves (Motion.curve), the
@@ -2874,7 +3334,7 @@ class HomeView(
         for ((p, r) in now) from[p] = RectF(r)
         // THE HAND-BACK (ruling D): a way down from the band wholly above the page starts it from the page's top edge (moved there unseen),
         // so its curve's first, small frames are on the page (TopSlide.edgeShift)
-        if (sliding && !away) from[Part.BARS]?.let { b -> b.offset(0f, TopSlide.edgeShift(b.bottom)) }
+        if (sliding && !away && !appWings) from[Part.BARS]?.let { b -> b.offset(0f, TopSlide.edgeShift(b.bottom)) }
         // ruling C: the party module's rows follow its box while the slide grows / shrinks it (no jump at either end)
         if (sliding) partyView.stretch = true
         val coming = to.keys.filter { !now.containsKey(it) }
@@ -2910,13 +3370,17 @@ class HomeView(
         // P2 (SPEC section 10): an edit glide that changes the map's size or side scales the map's picture along the motion (laid once at
         // its new size, the viewport re-laid at the end), so the map is not drawn again at every frame's size
         mapScaleEnd()
-        if (!morphing && !combat && editGlides() && mapView.parent === mapSlot) {
+        // issue 657: a fight's grow / shrink (not a Top-screen slide, no chat glide, no wheel / pause / class slide on the map's slot) scales
+        // the map's picture the same way (HomeView.mapScaleFrame): the map was laid - and drawn - at a new size every frame of the 200-240 ms
+        val fightScale = combat && !sliding && !gliding && !editGlides() && !(classOpen || wheelOpen || pauseT > 0f || pauseSide > 0f)
+        if (!morphing && ((!combat && editGlides()) || fightScale) && mapView.parent === mapSlot) {
             val mf = from[Part.MAP]; val mt = to[Part.MAP]
             // laid once at the larger of the two sizes, cropped to the gliding box (scaled down only when both sides shrink): no map
             // drawing per frame, no stretch; the viewport re-laid where it lands
             if (mf != null && mt != null && (mf.width() != mt.width() || mf.height() != mt.height()))
                 mapScaleTo = RectF(mt.left, mt.top, mt.left + max(mf.width(), mt.width()), mt.top + max(mf.height(), mt.height()))
         }
+        mapScaleFight = fightScale && mapScaleTo != null
         questPane.cardHidden = card != null
         // the zone band and the clock fade with the page (Map's recording: they vanished at frame 0 on open, popped back at a close's end)
         overlayFrom = overlayOf(before); overlayTo = overlayOf(s); overlayOut = 1f; overlayIn = 0f
@@ -2934,6 +3398,10 @@ class HomeView(
         if (sliding) Log.i("WCLOG", "home: top slide ${if (away) "up" else "down"} ${ms} ms, animator scale $animScale")
         val dur = if (springs) HomeEditMotion.glideMs(ms) else ms          // (a hold waits before start(), on the wall clock: below)
         var cancelled = false
+        fightMotionOn = combat || sliding                                  // issue 657: the host holds heavy documents until its end
+        // issue 657: the boxes of the plain curve / the slide are set in place every frame (one RectF per part for this motion, not a new
+        // one per part per frame); a part's box in [now] is this motion's own until the next motion
+        val frameBox = HashMap<Part, RectF>()
         anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = if (sliding) TopSlide.wallClockMs(dur, animScale) else dur    // (its fraction still over [dur]: the slide's own time)
             // the slide: linear time, every part on the way's curve (TopSlide.partK: ease-in up / ease-out down; the columns ride the band's foot)
@@ -2947,14 +3415,16 @@ class HomeView(
                     val t = to[p] ?: f
                     // (a hold ran before the animator started: every part stood where it was; now the slide's own time)
                     // (the band on its own curve; every other part on the columns' - up: braking into the top gap, ruling D)
-                    val q = TopSlide.resumeK(a.animatedFraction, slideFrom, away, band = p == Part.BARS)
+                    val q = TopSlide.resumeK(a.animatedFraction, slideFrom, away, band = p == Part.BARS, app = appWings)
                     if (hold > 0L && !away && q > 0f && lent(castView)) castView.away = false    // the hold over: the band draws again
-                    now[p] = RectF(lerp(f.left, t.left, q), lerp(f.top, t.top, q), lerp(f.right, t.right, q), lerp(f.bottom, t.bottom, q))
+                    now[p] = frameBox.getOrPut(p) { RectF() }.apply {
+                        set(lerp(f.left, t.left, q), lerp(f.top, t.top, q), lerp(f.right, t.right, q), lerp(f.bottom, t.bottom, q)) }
                 }
                 else for (p in from.keys) {
                     val f = from[p]!!
                     val t = to[p] ?: f
-                    now[p] = RectF(lerp(f.left, t.left, k), lerp(f.top, t.top, k), lerp(f.right, t.right, k), lerp(f.bottom, t.bottom, k))
+                    now[p] = frameBox.getOrPut(p) { RectF() }.apply {
+                        set(lerp(f.left, t.left, k), lerp(f.top, t.top, k), lerp(f.right, t.right, k), lerp(f.bottom, t.bottom, k)) }
                 }
                 val t = a.animatedFraction * dur                      // the time in, linear (the slide's own, past its hold)
                 overlayOut = (1f - t / fadeMs).coerceIn(0f, 1f)
@@ -2970,7 +3440,9 @@ class HomeView(
                 // only parts whose box moved are measured / placed (fix/controller placeFrame); a fade alone touches no layout (fix/rooms)
                 if (moving) placeFrame()
                 // fix/party-drop-wheels: a dropped party list laid again under a held wheel rides the list box's own fraction
-                partyRideFrame(if (sliding) TopSlide.resumeK(a.animatedFraction, slideFrom, away, band = false) else if (springs) a.animatedFraction else k)
+                partyRideFrame(if (sliding) TopSlide.resumeK(a.animatedFraction, slideFrom, away, band = false, app = appWings) else if (springs) a.animatedFraction else k)
+                // feat/app-wings: the band's rise this frame IS the top screen's clock (the same frame: both windows draw on this vsync)
+                if (sliding && !wingsRestTop.isNaN()) now[Part.BARS]?.let { bx -> TopWings.bandFrame(wingsRestTop - bx.top, wingsRestTop - wingsAwayTop) }
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationCancel(a: Animator) {
@@ -3006,6 +3478,7 @@ class HomeView(
                     settled = true
                     requestLayout()                                  // one full pass where it lands
                     invalidate()
+                    fightMotionDone()                                // issue 657: the documents held meanwhile (the host, a moment later)
                 }
             })
             if (hold > 0L) {
@@ -3128,10 +3601,19 @@ class HomeView(
     /** the quest module's height: the card's at Home's scale */
     private fun cardHeight(): Float = when {
         homeCard() == null -> 0f                                                          // b125: no focused quest, no card
-        // b125: minimized (the kit's height); ps7: + its one line; r1556: the name only (QuestCardSize)
-        else -> HomeSettings.questSize.let { z ->
-            UiKit.questCardHeight(homeCard(), UiKit.CARD_HOME_SCALE, collapsed = z.collapsed, keepLine = z.keepLine) }
+        // b125: minimized (the kit's height); ps7: + its one line; ONE S / M / L SETTING: S's one line, M's every objective, L's in a
+        // bigger type (QuestCardSize)
+        else -> cardLook().let { z ->
+            UiKit.questCardHeight(homeCard(), cardHomeScale(), collapsed = z.collapsed, keepLine = z.keepLine) }
     }
+    /** ONE S / M / L SETTING (the user's pick 2026-12-03): the laid page's card size (a record that never chose one: the old fold's) */
+    private fun cardSizeNow(): HomeLayout.ModSize = QuestCardSize.homeSize(placedRec?.cardSize, HomeSettings.questSize)
+    /** the card's look on the laid page (fix/card-three-looks, QuestCardSize.homeLook: the tap's look - the name, the one line or all
+     *  details - L all details; a page never tapped since: S the one line, M all details) */
+    private fun cardLook(): QuestCardSize =
+        QuestCardSize.homeLook(placedRec?.cardSize, placedRec?.cardLook, HomeSettings.questSize)
+    /** the card's type scale on Home at that size (L's bigger) */
+    private fun cardHomeScale(): Float = QuestCardSize.scale(cardSizeNow())
     private var laidCardH = -1f
     /** where the last layout put the card (a Settings change re-lays only when it moved) */
     private var laidOverMap = true
@@ -3227,6 +3709,8 @@ class HomeView(
         }
         editView.measure(MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(wSpec), MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(frameOf(hSpec), MeasureSpec.EXACTLY))
+        castEditor.measure(MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(wSpec), MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(frameOf(hSpec), MeasureSpec.EXACTLY))
     }
 
     /**
@@ -3282,7 +3766,9 @@ class HomeView(
         }
         topBarClip()
         breathBar.layout(0, 0, r - l, b - t - bottomInset)              // hub81: the whole page (it draws under the cast line itself)
+        auraSheet.place(r - l, b - t - bottomInset)                      // AURA SHEET: over the page, under the band
         editView.layout(0, 0, r - l, b - t - bottomInset)
+        castEditor.layout(0, 0, r - l, b - t - bottomInset)                  // cb22: the wide edit spans the page (a skill carried anywhere)
         editDecor()
         if (motion.on) editKick()                                         // Home laid again (back on screen): the edit motion goes on
     }
@@ -3763,6 +4249,7 @@ class HomeView(
         override fun poke() = editKick()
         override fun solve(l: HomeLayout): Map<HomePart, HomeLayoutSolver.Box> = solveFor(l)
         override fun buffsLine(): RectF? = if (now.containsKey(Part.BUFFS)) null else buffsBox()
+        override fun buffsOnMap(): Boolean = buffsOnMapNow()
         override val geo: HomeEditModel.Geo get() = editGeo
         override fun run(fx: List<HomeEditModel.Fx>) = editRun(fx)
         override fun menuRows(s: EditStop): List<MenuRow> = editMenuRows(s)
@@ -3941,11 +4428,12 @@ class HomeView(
         // the 1515 merge: never while the sticky realm's key question is up (shown or waiting for the controller): one owner at a time
         if (editBlocked?.invoke() == true) { Log.i(TAG, "home edit: refused (the key question is up)"); editRefuse(start); return false }
         if (flow.full != null && !flow.takeover && flow.close()) changed()
-        mailCard(false); auraPane.close(); closeTypeTool()
+        mailCard(false); auraPane.close(); closeTypeTool(); bagsLeave("Edit Home")
         if (classOpen) classLayerShow(false)
         val saved = HomeSettings.layout
         chromeModel = null
         val m = HomeEditModel(saved, start, HomeTab.opening(partyOnHere()), PARTY_MODULE)
+        m.cardFold = HomeSettings.questSize
         editBandFeed(m)
         edit = m
         editOwner = HomeLayoutStore.owner()                               // the record this draft was read under (it is saved only there)
@@ -4339,7 +4827,7 @@ class HomeView(
         val c = stopBox(s) ?: return null
         val cx = c.centerX(); val cy = c.centerY()
         val pts = ArrayList<Triple<Int, Float, Float>>()
-        for (k in listOf(EditStop.CHAT, EditStop.MAP, EditStop.QUEST, EditStop.CAST, EditStop.PARTY, EditStop.METER, EditStop.BUFFS))
+        for (k in listOf(EditStop.CHAT, EditStop.MAP, EditStop.QUEST, EditStop.CAST, EditStop.PARTY, EditStop.METER, EditStop.BUFFS, EditStop.BAGS))
             stopBox(k)?.let { pts += Triple(k.key, it.centerX(), it.centerY()) }
         val bar = roomBar
         val xs = bar?.slotCentres().orEmpty()
@@ -4357,6 +4845,7 @@ class HomeView(
         EditStop.CAST -> now[Part.STRIP] ?: now[Part.CAST2]
         EditStop.PARTY -> now[Part.PARTY]
         EditStop.METER -> now[Part.METER]
+        EditStop.BAGS -> now[Part.BAGS]
         EditStop.BUFFS -> buffsBox()
         EditStop.DIVIDER -> editView.dividerBox()
         else -> null
@@ -4364,18 +4853,27 @@ class HomeView(
     /** the part whose pose [s]'s chrome is drawn through (HomeEditView.poseOf's) */
     private fun stopPart(s: EditStop): Part? = when (s) {
         EditStop.CHAT -> Part.CHAT; EditStop.MAP -> Part.MAP; EditStop.QUEST -> Part.QUESTS
-        EditStop.CAST -> Part.STRIP; EditStop.PARTY -> Part.PARTY; EditStop.METER -> Part.METER
-        EditStop.BUFFS -> if (now.containsKey(Part.BUFFS)) Part.BUFFS else Part.PARTY
+        EditStop.CAST -> Part.STRIP; EditStop.PARTY -> Part.PARTY; EditStop.METER -> Part.METER; EditStop.BAGS -> Part.BAGS
+        EditStop.BUFFS -> if (now.containsKey(Part.BUFFS)) Part.BUFFS else if (buffsOnMapNow()) Part.AURAS else Part.PARTY
         else -> null
     }
     /** HOME MODULES: the Buffs module's box now - its own view's, or its line in the party list (Home's px) */
     private fun buffsBox(): RectF? {
         now[Part.BUFFS]?.let { return it }
-        val pb = now[Part.PARTY] ?: return null
-        if (partyView.buffLine <= 0f) return null
-        val z = partyView.module().buffs ?: return null
-        return RectF(pb.left + z.l, pb.top + PartyModuleView.RISE + z.t, pb.left + z.r, pb.top + PartyModuleView.RISE + z.b)
+        val pb = now[Part.PARTY]
+        if (pb != null && partyView.buffLine > 0f) {
+            val z = partyView.module().buffs ?: return null
+            return RectF(pb.left + z.l, pb.top + PartyModuleView.RISE + z.t, pb.left + z.r, pb.top + PartyModuleView.RISE + z.b)
+        }
+        // HOME DOCKS (the user, 2026-12-03: "I want it to be movable out of the map card"): the map's rows ARE the Buffs module - in edit
+        // mode its box is theirs (a placeholder line under the zone band while no aura shows), so it is grabbed on the map card
+        if (!buffsOnMapNow()) return null
+        val m = now[Part.MAP] ?: return null
+        return auraPane.rowsBox().apply { offset(m.left, m.top) }
     }
+    /** HOME DOCKS: the Buffs module is the small map's rows now (on the map by its record, or sent back there by a place with no room)
+     *  while Edit Home is open */
+    private fun buffsOnMapNow(): Boolean = edit != null && placedRec?.buffsDock != null && !buffsElsewhere() && now.containsKey(Part.MAP)
     /** [s]'s whole pose now (HomeEditView draws its chrome through it: the scale, the turn, the move, the finger's carry) into [out];
      *  its scale is the return (1 = none) */
     private fun stopMatrix(s: EditStop?, out: android.graphics.Matrix): Float {
@@ -4501,6 +4999,7 @@ class HomeView(
         Part.FIGHT_CAST -> -1                                             // the fight strip: no widget (the band's line, laid by the fight)
         Part.METER -> HomeEditMotion.METER
         Part.BUFFS -> HomeEditMotion.BUFFS
+        Part.BAGS -> HomeEditMotion.BAGS
     }
     /** the box [p]'s pose turns about (its key's widget: the map for its riders, both halves for a Split bar) into [out] */
     private fun ownerBox(p: Part, out: RectF): Boolean {
@@ -4613,8 +5112,6 @@ class HomeView(
      */
     private fun editPress(key: String, k: Int) {
         when (key) {
-            // r1556: the card's three sizes (-1 = the tap's step, else the size's index: QuestCardSize.WORDS)
-            HomeEditModel.K_FOLD -> { HomeSettings.questSize = HomeEditModel.foldPress(HomeSettings.questSize, k); changed() }
             // the damage meter's fold (its listener lays Home again: homeSettingsChanged)
             HomeEditModel.K_METER_FOLD -> HomeSettings.meterMin = k == 0
             HomeEditModel.K_CAST_FIGHT -> HomeSettings.castBarCombat = if (k == 0) CastStripModel.Combat.STAY else CastStripModel.Combat.HIDE
@@ -4772,7 +5269,8 @@ class HomeView(
     private fun baseOf(s: EditStop): RectF? = when (s) {
         EditStop.CHAT -> now[Part.CHAT]; EditStop.MAP -> now[Part.MAP]; EditStop.QUEST -> now[Part.QUESTS]
         EditStop.CAST -> now[Part.STRIP]; EditStop.PARTY -> now[Part.PARTY]; EditStop.METER -> now[Part.METER]
-        EditStop.BUFFS -> now[Part.BUFFS]; else -> null
+        EditStop.BAGS -> now[Part.BAGS]
+        EditStop.BUFFS -> now[Part.BUFFS] ?: buffsBox(); else -> null
     }
     /** the parts a widget moves with it (the map takes its buffs and the card over it) */
     private fun partOf(s: EditStop, p: Part): Boolean = when (s) {
@@ -4782,7 +5280,8 @@ class HomeView(
         EditStop.CAST -> p == Part.STRIP || p == Part.CAST2
         EditStop.PARTY -> p == Part.PARTY
         EditStop.METER -> p == Part.METER
-        EditStop.BUFFS -> p == Part.BUFFS
+        EditStop.BAGS -> p == Part.BAGS
+        EditStop.BUFFS -> p == Part.BUFFS || (p == Part.AURAS && buffsOnMapNow())     // (HOME DOCKS: the map's rows carried out)
         else -> false
     }
 
@@ -4794,6 +5293,9 @@ class HomeView(
      * so the class / pause slides keep their own translation.
      */
     private fun editDecor() {
+        // issue 657: a fight's map scaling (no edit session, no chrome, no edit motion): the map's slot alone, nothing else touched (the class /
+        // pause / LB slides keep their own transforms)
+        if (mapScaleFight && mapScaleTo != null && edit == null && chromeModel == null && !motion.on) { mapScaleFrame(); return }
         // fix round 1: a session PARKED (a fight, a room) is no session here: one reset pass, then the class / pause / LB slides keep
         // their own translation and depth (they open while parked), never written over on a layout or an apply frame
         val liveEdit = edit?.takeIf { !it.parked }
@@ -4881,14 +5383,39 @@ class HomeView(
 
     /** the map's glide scaling ends: laid at its box, no scale, no clip (one full layout pass where it lands) */
     private fun mapScaleEnd() {
-        if (mapScaleTo == null) return
+        if (mapScaleTo == null) { mapScaleFight = false; return }
         mapScaleTo = null; mapScaleTx = 0f; mapScaleTy = 0f
         mapSlot.clipBounds = null
         mapSlot.scaleX = 1f; mapSlot.scaleY = 1f; mapSlot.rotation = 0f
         mapSlot.pivotX = mapSlot.width / 2f; mapSlot.pivotY = mapSlot.height / 2f
         mapSlot.translationX = 0f; mapSlot.translationY = 0f
-        decorDirty = true
+        if (!mapScaleFight) decorDirty = true                             // issue 657: a fight's scaling touched the map's slot alone
+        mapScaleFight = false
         placeFrame()
+    }
+
+    /**
+     * issue 657: one frame of a fight's map scaling - edit mode's map branch of [editDecor] with no pose: the map laid once at [mapScaleTo]
+     * (the larger of its two boxes), scaled to cover its box now and clipped to it (the same picture as the glide in edit mode)
+     */
+    private fun mapScaleFrame() {
+        val d = mapScaleTo ?: return
+        val v = mapSlot
+        val cur = now[Part.MAP] ?: d
+        val s = max(cur.width() / max(1f, d.width()), cur.height() / max(1f, d.height()))
+        val tx = cur.centerX() - (d.left + d.width() * s / 2f)
+        val ty = cur.centerY() - (d.top + d.height() * s / 2f)
+        HomeEditMotion.composeMapGlide(d.left, d.top, tx, ty, s, cur.centerX(), cur.centerY(), poseOut)
+        mapScaleTx = poseOut[2]; mapScaleTy = poseOut[3]
+        v.pivotX = poseOut[0]; v.pivotY = poseOut[1]
+        v.scaleX = s; v.scaleY = s
+        v.rotation = 0f
+        v.translationX = poseOut[2]; v.translationY = poseOut[3]
+        val l = (cur.left - d.left - tx) / s; val tp = (cur.top - d.top - ty) / s
+        val cb = v.clipBounds ?: android.graphics.Rect()
+        cb.set(kotlin.math.floor(l).toInt(), kotlin.math.floor(tp).toInt(),
+            kotlin.math.ceil(l + cur.width() / s).toInt(), kotlin.math.ceil(tp + cur.height() / s).toInt())
+        v.clipBounds = cb
     }
 
     // ---------------------------------------------------------------- way 1: the long hold on the chat's or the map's BODY
@@ -4905,8 +5432,15 @@ class HomeView(
     private val holdFire = Runnable { holdFired() }
     private val holdRing = object : Runnable { override fun run() { if (holdStop != null) { invalidate(); editUi.postDelayed(this, 16L) } } }
 
-    /** the body of the chat (not its "!") or of the map (not its zone band, the calendar and mail buttons, the zoom, the auras, the
-     *  card), on Home's rest page; null = a hold there is never edit mode's */
+    /**
+     * HOLD TO EDIT HOME ON ANY WIDGET (the user, 2026-12-06: "What about the long hold for moving any widget?"; 2026-11-20: "long holding
+     * on the map or chat"): the widget a hold at ([x], [y]) lifts, on Home's rest page - the topmost first: the quest card (its tap still
+     * cycles its three looks), the tap-to-cast bar (an empty slot's +, its frame or a gap: a set slot's hold is the bar's own hold to
+     * move), the Buffs piece (its own module, its line in the party list, or the map card's buff rows), the damage meter, the party list
+     * out of Party mode (not a member plate whose hold opens its wheel; in Party mode none of it), the chat (not its "!"), the map (not the zoom, the Calendar button or the mail
+     * envelope), and the top bar's plate (not its buttons: their touch-cast; the band never moves - the user's ruling 2026-11-22 - so
+     * that hold opens on the D-pad's pencil with nothing lifted). Null = a hold there is never edit mode's
+     */
     private fun holdBodyAt(x: Float, y: Float): EditStop? {
         if (flow.full != null && !flow.takeover) return null
         // never armed in a fight: a slow touch there stays today's tap (the map / the chat opens, combat-touch); the refusal's red edge
@@ -4915,14 +5449,46 @@ class HomeView(
         if (classOpen || pauseT > 0f || typeWanted || mailOpen || wheelOpen) return null
         // fix round 3: never while hold to talk's pop-up is up (it lies over the chat's and the map's tops; its tabs take a finger)
         if (castView.talkPanel != null) return null
-        now[Part.QUESTS]?.let { if (questPane.visibility == View.VISIBLE && it.contains(x, y)) return null }
-        now[Part.PARTY]?.let { if (partyView.visibility == View.VISIBLE && it.contains(x, y)) return null }
-        now[Part.CHAT]?.let { c -> if (chatPane.visibility == View.VISIBLE && c.contains(x, y) && !chatPane.onBang(x - c.left, y - c.top)) return EditStop.CHAT }
+        fun on(p: Part, v: View): RectF? = now[p]?.takeIf { v.visibility == View.VISIBLE && it.contains(x, y) }
+        fun lx(v: View) = x - v.left - v.translationX
+        fun ly(v: View) = y - v.top - v.translationY
+        on(Part.QUESTS, questPane)?.let { return EditStop.QUEST }
+        for ((p, v) in listOf(Part.STRIP to castStrip, Part.CAST2 to castStrip2)) on(p, v)?.let {
+            // a strip that takes no finger now (slid away, dropped for a radial): the touch is what lies under it
+            if (v.takesTouch) return if (v.holdIsOwn(lx(v), ly(v))) null else EditStop.CAST
+        }
+        on(Part.BUFFS, buffsView)?.let { return EditStop.BUFFS }
+        on(Part.METER, meterView)?.let { return EditStop.METER }
+        on(Part.BAGS, bagsView)?.let { return EditStop.BAGS }
+        on(Part.PARTY, partyView)?.let {
+            val bx = lx(partyView); val by = ly(partyView)
+            // the Buffs piece's line in the list (HOME MODULES): the Buffs piece, not the list (a widget of its own, so in Party mode too)
+            if (partyView.buffLine > 0f) partyView.module().buffs?.let { z ->
+                if (bx >= z.l && bx < z.r && by - PartyModuleView.RISE >= z.t && by - PartyModuleView.RISE < z.b) return EditStop.BUFFS }
+            // PARTY MODE keeps its own holds (the user, 2026-12-06: "the only widet that cant hold to edit would be the party mode and I
+            // think thats fine"); out of Party mode the list is a widget like the others, a member plate's own hold (its wheel) kept
+            if (partyOnHere()) return null
+            if (partyView.holdIsOwn(bx, by)) return null
+            return EditStop.PARTY
+        }
+        now[Part.CHAT]?.let { c -> if (chatPane.visibility == View.VISIBLE && c.contains(x, y)) return if (chatPane.onBang(x - c.left, y - c.top)) null else EditStop.CHAT }
         now[Part.MAP]?.let { m ->
-            if (mapSlot.visibility != View.VISIBLE || !m.contains(x, y)) return null
-            if (y < m.top + ZONE_BAND_BOTTOM) return null
-            if (auraPane.visibility == View.VISIBLE && auraPane.owns(x - auraPane.left, y - auraPane.top)) return null
-            return EditStop.MAP
+            if (mapSlot.visibility == View.VISIBLE && m.contains(x, y)) {
+                if (auraPane.visibility == View.VISIBLE) {
+                    val ax = x - auraPane.left; val ay = y - auraPane.top
+                    if (auraPane.buttonAt(ax, ay)) return null
+                    // the map card's buff rows ARE the Buffs piece (HOME DOCKS) while its record keeps it there
+                    if (auraPane.rowAt(ax, ay)) return if (placedRec?.buffsDock != null && !buffsElsewhere()) EditStop.BUFFS else null
+                }
+                return EditStop.MAP
+            }
+        }
+        now[Part.BARS]?.let { b ->
+            if (barsSlot.visibility != View.VISIBLE || flow.full == HomeModule.BARS || !b.contains(x, y)) return null
+            val cv = castView.takeIf { it.parent === barsSlot } ?: return null
+            if (cv.touchButtonAt(x - barsSlot.left - barsSlot.translationX - cv.left - cv.translationX,
+                    y - barsSlot.top - barsSlot.translationY - cv.top - cv.translationY)) return null
+            return EditStop.PAD_PEN
         }
         return null
     }
@@ -4975,6 +5541,7 @@ class HomeView(
     }
 
     private fun dispatchPage(e: MotionEvent): Boolean {
+        if (bagsTipTouch(e)) return true                                       // a finger on a cut Bags-widget tooltip scrolls it
         // the hold fired: the child that had the touch is cancelled once (no Chat room, no map module), the rest is edit mode's
         if (holdTakes || holdSwallow) {
             if (!holdChildCancelled) {
@@ -4986,8 +5553,15 @@ class HomeView(
             if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) { holdTakes = false; holdSwallow = false }
             return true
         }
+        if (castEditor.isOpen) return super.dispatchTouchEvent(e)          // cb22: the wide edit takes every touch (no Home hold)
+        // cb21: a touch on Home off the bar takes a shown + away (its first tap's)
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) for (st in strips)
+            if (st.armed >= 0 && !(st.visibility == View.VISIBLE && e.x >= st.left && e.x < st.right && e.y >= st.top && e.y < st.bottom)) st.disarm()
         if (edit == null) holdWatch(e)
-        return super.dispatchTouchEvent(e)
+        // HOLD TO EDIT HOME: a hold armed where no child takes the finger (an empty meter, the party list's box between its plates):
+        // Home keeps the gesture, so its lift or its move still ends the hold
+        val took = super.dispatchTouchEvent(e)
+        return took || (e.actionMasked == MotionEvent.ACTION_DOWN && holdStop != null)
     }
 
     private fun holdWatch(e: MotionEvent) {
@@ -5027,9 +5601,17 @@ class HomeView(
             HomeEditModel.HoldFire.LET_GO -> { Log.i(TAG, "home edit: the hold ended unopened (Home left or covered)"); invalidate(); return }
             HomeEditModel.HoldFire.OPEN -> {}
         }
-        if (editOpen(s, lift = true)) { holdTakes = true; editView.carry(s, holdX, holdY) }
+        // (the top bar never moves: its hold opens on the D-pad's pencil, nothing lifted, the rest of the gesture swallowed)
+        if (!s.movable) { editOpen(s); holdSwallow = true }
+        else if (editOpen(s, lift = true)) { holdTakes = true; editView.carry(s, holdX, holdY) }
         else holdSwallow = true                                           // refused there: the lift is swallowed the same way
         invalidate()
+    }
+    /** the box a hold on [s] (or its refusal) lights: the widget's own; the Buffs piece on the map card its rows; the top bar's plate */
+    private fun holdBox(s: EditStop): RectF? = when (s) {
+        EditStop.PAD_PEN -> now[Part.BARS]
+        EditStop.BUFFS -> buffsBox() ?: now[Part.MAP]?.let { m -> auraPane.rowsBox().apply { offset(m.left, m.top) } }
+        else -> stopBox(s)
     }
     /** the hold's widget is still what [holdBodyAt] gives where it came down, on a Home that is on screen and not covered */
     private fun holdStillOk(s: EditStop): Boolean = live && holdBodyAt(holdX, holdY) == s && overlayOpen?.invoke() != true
@@ -5040,8 +5622,7 @@ class HomeView(
         // a request refused in a fight (edit mode not open: its chrome draws its own): the widget's edge red for FLASH_MS
         editFlash?.let { (fs, at) ->
             val t = android.os.SystemClock.uptimeMillis() - at
-            val box = now[when (fs) { EditStop.MAP -> Part.MAP; EditStop.CAST -> Part.STRIP; EditStop.QUEST -> Part.QUESTS
-                else -> Part.CHAT }]
+            val box = holdBox(fs) ?: now[Part.CHAT]
             if (edit == null && chromeModel == null && box != null && t in 0 until HomeEditModel.FLASH_MS) {
                 pRing.strokeWidth = 6f; pRing.color = Color.argb((255 * (1f - t.toFloat() / HomeEditModel.FLASH_MS)).toInt(), 220, 40, 30)
                 c.drawRoundRect(RectF(box).apply { inset(-2f, -2f) }, UiKit.MODULE_R, UiKit.MODULE_R, pRing)
@@ -5052,7 +5633,7 @@ class HomeView(
         val t = android.os.SystemClock.uptimeMillis() - holdAt
         if (t < HomeEditModel.RING_FROM_MS) return
         val k = ((t - HomeEditModel.RING_FROM_MS).toFloat() / (HomeEditModel.HOLD_MS - HomeEditModel.RING_FROM_MS)).coerceIn(0f, 1f)
-        val box = now[if (s == EditStop.CHAT) Part.CHAT else Part.MAP] ?: return
+        val box = holdBox(s) ?: return
         pRing.strokeWidth = 5f; pRing.color = Theme.focusA((200 * k).toInt())
         c.drawRoundRect(RectF(box).apply { inset(2f, 2f) }, UiKit.MODULE_R, UiKit.MODULE_R, pRing)
         val r = RING_R
@@ -5183,6 +5764,12 @@ class HomeView(
 
     /** P2: edit mode's chrome is drawn LAST, over Home's own paint (the zone band, the clock block, the wells' edges) */
     override fun dispatchDraw(c: Canvas) {
+        homeDrawing = true
+        try { dispatchDrawAll(c) } finally { homeDrawing = false }
+    }
+    /** Home is painting itself now: the aura sheet's redraw asks made in this pass (the pane's draw) need no further frame */
+    private var homeDrawing = false
+    private fun dispatchDrawAll(c: Canvas) {
         if (singleLayersOnly) { singleLayersDraw(c); return }                       // single screen mode's class wheel: its layer alone
         // EDIT TABS: the page (and the chrome over it) zoomed out under the tab row while edit mode's chrome shows ([pageMatrix])
         val zoomed = pageMatrix(pageM)
@@ -5193,13 +5780,23 @@ class HomeView(
         if (breathBar.visibility == View.VISIBLE && breathBar.width > 0) {
             val s = c.save(); c.translate(breathBar.left.toFloat(), breathBar.top.toFloat()); breathBar.draw(c); c.restoreToCount(s)
         }
+        // THE AURA SHEET over the whole page's paint (the parts AND Home's own overlay: the map's zone band and well edge drew through it)
+        if (auraSheet.visibility == View.VISIBLE && auraSheet.width > 0) {
+            val s = c.save(); c.translate(auraSheet.left.toFloat(), auraSheet.top.toFloat()); auraSheet.draw(c); c.restoreToCount(s)
+        }
+        // the Bags widget's tooltip (Y) over the whole page, beside the widget
+        // (the shared item tooltip, TipStack: the Bags room's own; its fade asks this page for the next frames)
+        if (bagsView.visibility == View.VISIBLE && bagsView.state.tip)
+            bagsTipDrawn = bagsView.drawTip(c, bagsTips, bagsView.left + bagsView.translationX, bagsView.top + bagsView.translationY, width.toFloat(), height.toFloat())
+        else { bagsTips.forget(); bagsTipDrawn = null }
+        drawChatTabs(c)                                                     // issue 693: the chat tabs' pop-up over the page
         if (editView.visibility == View.VISIBLE && editView.width > 0) {
             val s = c.save(); c.translate(editView.left.toFloat(), editView.top.toFloat()); editView.draw(c); c.restoreToCount(s)
         }
         if (z >= 0) c.restoreToCount(z)
         if (zoomed && editView.visibility == View.VISIBLE) editView.drawTabs(c, width.toFloat(), chromeA.coerceIn(0f, 1f))
     }
-    override fun drawChild(c: Canvas, child: View, drawingTime: Long): Boolean = if (child === editView || child === breathBar || (singleLayersOnly && child !== classLayer)) false else super.drawChild(c, child, drawingTime)
+    override fun drawChild(c: Canvas, child: View, drawingTime: Long): Boolean = if (child === editView || child === breathBar || child === auraSheet || (singleLayersOnly && child !== classLayer)) false else super.drawChild(c, child, drawingTime)
 
     /** fix/menus-fit: the map's own paint follows the map view's real move during the pause / LB slides (Classic too: the user's pick
      *  2026-11-21, "Fix in Classic too") */
@@ -5322,7 +5919,7 @@ class HomeView(
                 clip = lane?.takeIf { castView.castShowing(tNow) })
             if (save >= 0) c.restoreToCount(save)
             // the mm:ss counts (as the auras' times); nothing ticks otherwise
-            if (items.any { it is UiKit.BandItem.Icon && it.value.contains(':') }) postInvalidateDelayed(1000L)
+            if (items.any { it is UiKit.BandItem.Icon && it.value.contains(':') }) redrawIn(1000L)
         }
         // HOLD TO TALK's line (HoldTalk, the user 2026-11-16): under the toolbar's D-pad, over the page (the band is only as tall as its
         // buttons); with the band's own pause slide
@@ -5337,6 +5934,7 @@ class HomeView(
         if (pauseSave >= 0) c.restoreToCount(pauseSave)
         drawToast(c)                                                      // the D-pad toast over the clock block's chips (final_05)
         drawPadNote(c)                                                    // PadLayerNote: a WoW bar setting on LT / RT, once
+        drawCastHint(c)                                                   // cb20: the cast bar's "Not in a fight"
     }
 
     // ================================================================ the bars: a tap opens them full screen
@@ -5349,9 +5947,17 @@ class HomeView(
         if (typeWanted) { barsDown = false; return false }
         // P2: edit mode's chrome (the top child) takes every touch: no touch-cast, no chat / map / bar taps while editing
         if (editLive()) { barsDown = false; return false }
+        if (castEditor.isOpen) { barsDown = false; return false }           // cb22: the wide edit (the top child) takes it all
         // hold to talk's pop-up: a finger on it is its own (a tab picks that chat); nothing under it acts
         if (e.actionMasked == MotionEvent.ACTION_DOWN) talkSwallow = castView.talkPanelTouch(e.x, e.y)
         if (talkSwallow) { barsDown = false; return true }
+        // issue 693: the chat tabs' pop-up open: a finger on a row picks that tab, anywhere else closes it; either way the touch is its own
+        if (e.actionMasked == MotionEvent.ACTION_DOWN && chatTabsOpen) {
+            val i = chatTabRows.indexOfFirst { it.second.contains(e.x, e.y) }
+            if (i >= 0) { chatView.pickTab(chatTabRows[i].first); Log.i(TAG, "home chat: tab ${chatTabRows[i].first}") }
+            if (i >= 0 || !chatTabsBox.contains(e.x, e.y)) chatTabs(false)
+            talkSwallow = true; barsDown = false; return true
+        }
         // THE MAIL CARD (HomeMailButton; the user's pick: "B or tap elsewhere closes"): while it is open a touch anywhere on Home closes
         // it. On the map (the card, the envelope, the Calendar button, the quest card and buffs under it) that touch does nothing else
         // (it is Home's to its end); anywhere else it goes on as always - the controller's buttons still cast, in a fight too (review
@@ -5419,7 +6025,7 @@ class HomeView(
             set(v) { if (field != v) { field = v; invalidate() } }
         /** test 1536 (the user: "Make the font on the active quest smaller so that the quest tab is the same size as the map"): the
          *  card's type in the quest dock at UiKit.CARD_DOCK_SCALE, the dock the map's own size (SinglePlayLayout), never folded there */
-        private val cardScale: Float get() = if (docked) dockCardScale() else UiKit.CARD_HOME_SCALE
+        private val cardScale: Float get() = if (docked) dockCardScale() else cardHomeScale()
 
         private fun state(q: HomeQuest) = if (q.ready) UiKit.Quest.TURN_IN else UiKit.Quest.PROGRESS
 
@@ -5451,21 +6057,24 @@ class HomeView(
             // with the room they have (UI Art), so no half line peeks. r1556: three sizes (QuestCardSize.look: the size's own look at
             // rest, the bigger one while the box is still shrinking to it); the quest dock (single screen mode) is never folded
             val q = homeCard()
-            val look = if (docked) QuestCardSize.FULL else HomeSettings.questSize.look(h,
-                UiKit.questCardHeight(q, UiKit.CARD_HOME_SCALE, collapsed = true, keepLine = true),
-                UiKit.questCardHeight(q, UiKit.CARD_HOME_SCALE, collapsed = true, keepLine = false))
+            // Q4 "A" (the user's pick, int/1602): the quest dock (single screen mode) follows Home's card too - one setting, the
+            // dock's box hugging the card (dockQuestH), the same eased look while it changes. 1609 (the user's pick "A"): the dock draws
+            // the page's own look (dockCardLook), so its tap cycles the same three looks as Home's (the name, one line, all details)
+            val look = (if (docked) dockCardLook() else cardLook()).look(h,
+                UiKit.questCardHeight(q, cardScale, collapsed = true, keepLine = true),
+                UiKit.questCardHeight(q, cardScale, collapsed = true, keepLine = false))
             // q64 (the user, 2026-11-17: "I didnt want the rewards on the quests in the home page ... showing the Icon for if there is a
             // usable quest Item"): no reward line; the quest's item at the card's right edge, redrawn while its cooldown runs
             if (!cardHidden) UiKit.questCard(c, RectF(0f, 0f, w, h), q, scale = cardScale,
                 bgAlpha = if (docked) SinglePlayLayout.CARD_ALPHA
                     else if (cardOverMap()) lerp(UiKit.CARD_OVER_MAP_ALPHA.toFloat(), 255f, plate).toInt() else 255,
                 collapsed = look.collapsed, itemButton = true, keepLine = look.keepLine, glassPlate = docked && SingleVision.on)
-            if (!cardHidden && q?.item?.let { QuestItem.Cd.left(it.id) > 0.0 } == true) postInvalidateDelayed(250L)
+            if (!cardHidden && q?.item?.let { QuestItem.Cd.left(it.id) > 0.0 } == true) redrawIn(250L)
             val n = noteText
             if (n != null && System.currentTimeMillis() < noteUntil) {
                 val p = UiKit.bodyPaint(if (docked) SingleType.SMALL else 24f, Theme.warn)
                 c.drawText(Tr.t(TextUtils.ellipsize(n, p, w - 36f, TextUtils.TruncateAt.END).toString()), 18f, h - 16f, p)
-                postInvalidateDelayed(NOTE_MS)
+                redrawIn(NOTE_MS)
             } else noteText = null
         }
 
@@ -5526,7 +6135,18 @@ class HomeView(
             // and back (the pane's box shrinks; the card's own clip hides the objectives). The old layout still opens the Quests room
             // both places fold (the user 2026-10-09: the Chat placement keeps "its minimize-on-tap")
             // r1556 (the user's pick "Tap cycles all 3"): full -> the name and its one line -> the name only -> full
-            HomeSettings.questSize = HomeSettings.questSize.next(); changed()
+            // ONE S / M / L SETTING (the user's pick 2026-12-03): the tap toggled S <-> M - the name look lost. fix/card-three-looks (the
+            // user, 2026-12-06: "it should have the 3 settings the no line single line or all details on taps"): the tap cycles the name
+            // -> one line -> all details on this tab's page, written to the record (its look and the size beside it, so a restart keeps
+            // it); a picked L stays L (QuestCardSize.tap). The box eases to the new look's height as before
+            val t = tabNow()
+            val rec = HomeSettings.layout
+            val page = rec.forTab(t)
+            val fold = HomeSettings.questSize
+            val to = QuestCardSize.tap(page, fold)
+            if (to == page) return
+            HomeSettings.saveLayout(rec.withTab(t, to))
+            Log.i(TAG, "quest card: ${QuestCardSize.homeLook(page, fold)} -> ${QuestCardSize.homeLook(to, fold)}"); changed()
         }
     }
 
@@ -5555,7 +6175,10 @@ class HomeView(
             val pad = UiKit.MODULE_PAD
             // the game's world notice (the shard transfer's countdown) pinned at the top of the well; the log starts under it
             // chat40: the Battle.net friend notices under it ([drawNotices])
-            val top = pad + drawNotices(c, RectF(pad, pad, w - pad, h - pad), bang, false, this)
+            var top = pad + drawNotices(c, RectF(pad, pad, w - pad, h - pad), bang, false, this)
+            // issue 693: THE TAB BUTTON at the top of the well (two screens; the docks keep round 2's chips): the tab open, its pop-up
+            tabBtn.setEmpty()
+            if (!dockGround && h > 160f) { tabBtn.set(drawTabButton(c, pad, top + 2f)); top = tabBtn.bottom + 6f }
             // the tidy pass: the docks' one body size (SingleType), x the single layout editor's chat text (SingleLayout)
             tp.textSize = if (dockGround) SingleLayout.textPx(SingleLayout.Part.CHAT) else 27f
             val width = (w - 2f * pad).toInt().coerceAtLeast(10)
@@ -5564,7 +6187,8 @@ class HomeView(
             for (l in chat.all.asReversed()) {
                 // the Chat room's checklist (the user, 2026-11-16: "check ... all of the message types that I care about seeing"): the
                 // pane shows the same types the room does
-                if (!ChatFilter.shows(l.ch, l.chan)) continue
+                // issue 693: the chat tab open (the room's, in step): All = the checklist, a specific tab every line of its own
+                if (!chatView.tabShows(l.ch, l.chan, l.who)) continue
                 if (dockGround && sheetChip != 0 && !SingleRound2.chipShows(sheetChip, l.ch, l.chan)) continue      // round 2's chips
                 var lay = layoutOf(l, width)
                 if (y - lay.height < top) {
@@ -5606,6 +6230,23 @@ class HomeView(
 
         /** chat40: the refresh notice's "!" button (empty = none on show) */
         private val bang = RectF()
+        /** issue 693: the tab button's box (the pane's px; empty = not drawn) */
+        val tabBtn = RectF()
+        private var onTabBtn = false
+
+        init { chatView.onTabs = { cache.clear(); invalidate(); this@HomeView.invalidate() } }
+
+        /**
+         * the tab button: the game's hanging tab art (as the Chat room's row), the tab's name in its chat colour, a gold chevron; a gold dot
+         * when another tab has something unread. Returns its box
+         */
+        private fun drawTabButton(c: Canvas, x: Float, y: Float): RectF {
+            // the map's zone band's twin (UiKit.chatTabBand): the same plate, height and square button as the zone name and Calendar
+            val f = chatView.tabFace()
+            val r = RectF(x, y, width - x, y + (ZONE_BAND_BOTTOM - ZONE_BAND_TOP))
+            UiKit.chatTabBand(c, r, Tr.t(f.label), f.colour, chatTabsOpen, chatView.otherTabUnread(), down = onTabBtn)
+            return r
+        }
         /** P2: ([x], [y]) in the pane's px is on the "!" button (a hold there is the button's, never edit mode's) */
         fun onBang(x: Float, y: Float): Boolean = !bang.isEmpty && notice != null && RectF(bang).apply { inset(-10f, -10f) }.contains(x, y)
         private var onBang = false
@@ -5620,12 +6261,99 @@ class HomeView(
                 if (e.actionMasked == MotionEvent.ACTION_CANCEL) onBang = false
                 return true
             }
+            // issue 693: a touch that starts on the tab button opens (or closes) its pop-up, never the Chat room
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                onTabBtn = !tabBtn.isEmpty && RectF(tabBtn).apply { inset(-8f, -8f) }.contains(e.x, e.y)
+                if (onTabBtn) invalidate()                  // the button's pressed look
+            }
+            if (onTabBtn) {
+                if (e.actionMasked == MotionEvent.ACTION_UP) { onTabBtn = false; invalidate(); chatTabs(!chatTabsOpen) }
+                if (e.actionMasked == MotionEvent.ACTION_CANCEL) { onTabBtn = false; invalidate() }
+                return true
+            }
             // a tap opens the full CHAT ROOM (the user, 2026-10-05: "Tap Home's chat panel", now that the Controller room has Chat's
             // spot on the bar). combat-touch (2026-11-13): in a fight too, as the D-pad's "chat" does; show() hands over fight-safe
-            if (e.actionMasked == MotionEvent.ACTION_UP) openRoom(Room.CHAT)
+            // Q3 "A" (the user's pick, int/1602): docked in single screen mode the tap is the host's - the chat sheet with its Type button,
+            // never the bottom screen's Chat room drawn scaled on the stage. Two screens never set the hook (the Chat room as ever)
+            if (e.actionMasked == MotionEvent.ACTION_UP && !(docked(this) && onDockChatTap?.invoke() == true)) openRoom(Room.CHAT)
             return true
         }
     }
+
+    // ================================================================ the chat tabs' pop-up (issue 693)
+
+    /**
+     * THE CHAT TABS' POP-UP (the owner: "make sure that it looks fancy and fits esthetically ... It can open and overlay the other home
+     * elements for space if needed"): the Chat room's tabs (All, Say, Party, Raid, Guild, the joined channels, the whisper partners) as
+     * the game's drop-down list under the pane's tab button, each in its chat colour, the open one lit, a gold dot where something unread
+     * waits. A pick shows that tab on the pane (and the room: one tab, kept per character, [ChatTabKeep]); a touch elsewhere or B closes it.
+     */
+    var chatTabsOpen = false
+        private set
+    private val chatTabsBox = RectF()
+    private val chatTabRows = ArrayList<Pair<String, RectF>>()
+
+    fun chatTabs(open: Boolean) {
+        val o = open && chatPane.visibility == View.VISIBLE && !restElsewhere
+        if (o == chatTabsOpen) return
+        chatTabsOpen = o
+        if (o) { mailCard(false); auraPane.close() }
+        Log.i(TAG, "home chat: tabs ${if (o) "open" else "closed"}")
+        chatPane.invalidate(); invalidate()
+        onStateChanged?.invoke()
+    }
+
+    private fun drawChatTabs(c: Canvas) {
+        chatTabRows.clear(); chatTabsBox.setEmpty()
+        if (!chatTabsOpen) return
+        val pane = now[Part.CHAT]
+        if (pane == null || chatPane.visibility != View.VISIBLE || chatPane.tabBtn.isEmpty) { chatTabsOpen = false; return }
+        val faces = chatView.tabFaces()
+        val open = chatView.tabFace().id
+        val ox = pane.left + chatPane.translationX; val oy = pane.top + chatPane.translationY
+        val btn = RectF(chatPane.tabBtn).apply { offset(ox, oy) }
+        val titleH = 52f
+        // rows as tall as the room under the button allows (58 px, down to 46), so the list hangs from the button and leaves it in sight
+        val roomBelow = height - 8f - (btn.bottom + 4f)
+        val rowH = ((roomBelow - 38f - titleH) / faces.size.coerceAtLeast(1)).coerceIn(46f, 58f)
+        // the band's own width (the list drops from the whole band, as the game's drop-downs do), never narrower than its longest
+        // name needs (the swatch and the dot beside it), never past the page
+        val probe = UiKit.bodyPaint(28f, Color.WHITE)
+        val need = (faces.maxOfOrNull { probe.measureText(Tr.t(it.label)) } ?: 0f) + 130f
+        val w = maxOf(btn.width(), need, 320f).coerceAtMost(width - 16f)
+        val h = 24f + titleH + rowH * faces.size + 14f
+        val left = btn.left.coerceIn(8f, width - w - 8f)
+        // hanging from the button, over the parts below it (the owner: "It can open and overlay the other home elements for space"); a
+        // list too long for the room under it rises only as far as it must, the button kept in sight where it can be
+        val top = minOf(btn.bottom + 4f, height - 8f - h).coerceAtLeast(8f)
+        val box = RectF(left, top, left + w, top + h)
+        chatTabsBox.set(box)
+        // a soft shadow under the list, then the game's drop-down frame
+        chatTabsShade.color = Color.argb(110, 0, 0, 0)
+        c.drawRoundRect(RectF(box.left + 6f, box.top + 10f, box.right + 6f, box.bottom + 12f), 14f, 14f, chatTabsShade)
+        val inner = UiKit.menu(c, box, solid = true)
+        val tp = UiKit.bodyPaint(26f, Theme.gold).apply { textAlign = Paint.Align.LEFT }
+        c.drawText(Tr.t("Chat"), inner.left + 20f, inner.top + titleH / 2f + 4f - (tp.ascent() + tp.descent()) / 2f, tp)
+        UiKit.divider(c, inner.left + 12f, inner.top + titleH + 2f, inner.right - 12f, inner.top + titleH + 2f)
+        for ((i, f) in faces.withIndex()) {
+            val r = RectF(inner.left + 4f, inner.top + titleH + 8f + i * rowH, inner.right - 4f, inner.top + titleH + 8f + (i + 1) * rowH)
+            val lit = f.id == open
+            if (lit) {
+                // the open tab: the game's selected bar, a gold edge at its left
+                chatTabsShade.color = Theme.selected; c.drawRoundRect(RectF(r.left + 4f, r.top + 4f, r.right - 4f, r.bottom - 4f), 8f, 8f, chatTabsShade)
+                chatTabsShade.color = Theme.gold; c.drawRect(r.left + 4f, r.top + 10f, r.left + 9f, r.bottom - 10f, chatTabsShade)
+            }
+            // the tab's colour as a small swatch (the game's Chat Settings swatch), then its name in that colour
+            chatTabsShade.color = f.colour
+            c.drawCircle(r.left + 32f, r.centerY(), 9f, chatTabsShade)
+            val p = UiKit.bodyPaint(minOf(28f, rowH * 0.5f), if (lit) f.colour else Color.argb(220, Color.red(f.colour), Color.green(f.colour), Color.blue(f.colour)))
+            val words = TextUtils.ellipsize(Tr.t(f.label), TextPaint(p), r.width() - 106f, TextUtils.TruncateAt.END).toString()
+            c.drawText(words, r.left + 56f, r.centerY() - (p.ascent() + p.descent()) / 2f, p)
+            if (f.unread && !lit) { chatTabsShade.color = Theme.gold; c.drawCircle(r.right - 24f, r.centerY(), 7f, chatTabsShade) }
+            chatTabRows.add(f.id to r)
+        }
+    }
+    private val chatTabsShade = Paint(Paint.ANTI_ALIAS_FLAG)
 
     // ================================================================ buffs and debuffs over the small map
 
@@ -5659,6 +6387,7 @@ class HomeView(
                 if ((was == null) != (v == null)) onStateChanged?.invoke()      // the Home button's red B follows at once
                 // b128: the quest card makes way while a list is open, and comes back when it closes
                 if ((was == null) != (v == null) && cardOverMap()) post { shown?.let { apply(it, animate = isShown) } }
+                if ((was == null) != (v == null)) auraSheet.sync(v != null)
             }
         private var sel: Int? = null
 
@@ -5672,20 +6401,24 @@ class HomeView(
         // closes the list at any time, and the Home button shows its red state with B meanwhile. A hold the game refuses (a fight)
         // leaves the list to the finger.
         var padHeld = false; private set
-        private var padN = -1
+        // the last press's n, to drop the same press twice; NO_PRESS before any: the host's DirectPad route numbers its presses -1, -2 ...
+        // (CompanionHost's synth), so a -1 here dropped a session's first direct press (2026-12-06)
+        private var padN = NO_PRESS
         private var cur: Int? = null                 // the aura the cursor is on: always the chosen one while the controller holds
 
         private fun guestTap(cells: List<Pair<String, Int>>?): Boolean = cells != null && pad != null && TapBridge.taps(context, pad, cells) { }
 
         private fun holdPad() {
             resetCursor()
-            padN = -1
+            padN = NO_PRESS
             if (guestTap(GuestPad.cells(pad, GUEST_ID, hold = true))) Log.i(TAG, "auras: hold")
         }
 
-        /** the cursor on the chosen aura, else the first, which becomes the chosen one (the highlight follows the cursor) */
+        /** the cursor on the chosen aura, else the first row of the sheet (the debuffs' first), which becomes the chosen one (the
+         *  highlight follows the cursor) */
         private fun resetCursor() {
-            cur = sel ?: shownList().firstOrNull()?.id
+            val all = sheetEntries()
+            cur = sel?.takeIf { id -> all.any { it.aura.id == id } } ?: all.firstOrNull()?.aura?.id
             sel = cur
         }
 
@@ -5695,13 +6428,13 @@ class HomeView(
             castView.quietPresses = false
         }
 
-        private fun shownList(): List<HomeAura> = if (open == true) auras.shownDebuffs else auras.shownBuffs
+        /** the sheet's auras: the debuffs' groups, then the buffs' ([AuraSheet.entries]) */
+        private fun sheetEntries(): List<AuraSheet.Entry> = AuraSheet.entries(auras.shownBuffs, auras.shownDebuffs)
 
         /** the preview harness only: draw the list as if the controller held it (no taps: the preview has no game) */
         fun previewPad() { padHeld = true; if (cur == null) resetCursor(); invalidate() }
 
-        private fun removable(id: Int?): Boolean =
-            open == false && id != null && auras.shownBuffs.firstOrNull { it.id == id }?.enchant == false
+        private fun removable(id: Int?): Boolean = id != null && auras.shownBuffs.firstOrNull { it.id == id }?.enchant == false
 
         fun onGuestAck(msg: JSONObject) {
             when (msg.optString("op")) {
@@ -5724,28 +6457,34 @@ class HomeView(
             padN = n
             if (open == null) return
             padHeld = true
-            val list = shownList()
-            val i = list.indexOfFirst { it.id == cur }
+            val g = sheetGrid
+            // THE ICON GRID (the user's pick 2026-12-03, "the icon grid on top with details below"): the four directions walk the grid
+            // (Left / Right along it, Up / Down the nearest icon of the row above / below) and the details follow the cursor; Down from the
+            // last row goes into the details (their gold box: up / down scroll the text, Up at its top or B back to the grid); A = Remove
+            // from either; B in the grid closes the sheet
+            fun to(id: Int?) { if (id != null) { cur = id; sel = id; tipScroll = 0f } }
             when (msg.optString("k")) {
-                "PADDUP" -> if (i > 0) { cur = list[i - 1].id; sel = cur }
-                "PADDDOWN" -> if (i in 0 until list.size - 1) { cur = list[i + 1].id; sel = cur }
-                // A = Remove the highlighted aura; a debuff or a weapon enchant says why not (the detail shows the same)
+                "PADDUP" -> if (paneFocus) { if (tipScroll > 0f) tipBy(-TIP_STEP) else paneFocus = false } else to(g?.let { AuraSheet.move(it, cur, 0, -1) })
+                "PADDDOWN" -> if (paneFocus) tipBy(TIP_STEP) else {
+                    val id = g?.let { AuraSheet.move(it, cur, 0, 1) }
+                    if (id != null) to(id) else if (sel != null) paneFocus = true
+                }
+                "PADDLEFT" -> if (!paneFocus) to(g?.let { AuraSheet.move(it, cur, -1, 0) })
+                "PADDRIGHT" -> if (!paneFocus) to(g?.let { AuraSheet.move(it, cur, 1, 0) })
+                // A = Remove the chosen aura; a debuff or a weapon enchant says why not (the details show the same)
                 "PAD1" -> sel?.let { id -> if (removable(id)) remove(id)
-                    else note(if (open == true) "Debuffs cannot be removed" else "A weapon enchant cannot be removed here") }
-                "PAD2" -> close()
+                    else note(if (auras.shownDebuffs.any { it.id == id }) "Debuffs cannot be removed" else "A weapon enchant cannot be removed here") }
+                "PAD2" -> if (paneFocus) paneFocus = false else close()
             }
             keepInView()
             invalidate()
         }
 
-        /** the list scrolls so the cursor's row stays whole in view */
-        private fun keepInView() {
-            val i = shownList().indexOfFirst { it.id == cur }
-            if (i < 0) return
-            val top = i * ROW_H; val visible = rowsBottom - rowsTop
-            if (top < scroll) scroll = top
-            else if (top + ROW_H > scroll + visible) scroll = top + ROW_H - visible
-        }
+        /** the grid (when it has more rows than its box: rare) scrolls so the cursor's row stays whole in view */
+        private fun keepInView() { sheetGrid?.let { scroll = AuraSheet.keepInView(it, cur ?: sel, scroll, listVisible) } }
+
+        /** the side pane's tooltip scrolled by [dy] px (the pad's up / down while the cursor is in the pane) */
+        private fun tipBy(dy: Float) { tipScroll = (tipScroll + dy).coerceIn(0f, tipMax) }
 
         /** the A glyph in the Settings' button layout, as the rest of the app draws it */
         private fun aGlyph(): String = when (CastSettings.buttonLayout) {
@@ -5755,31 +6494,56 @@ class HomeView(
         }
         private val buffBox = RectF(); private val debuffBox = RectF()
         private val panel = RectF(); private val removeBox = RectF()
+        // AURA SHEET: its list's and side pane's boxes (the sheet view's px), the Close button, the cursor in the side pane, the scrolls
+        private val listBox = RectF(); private val paneBox = RectF(); private val closeBox = RectF(); private val tipBox = RectF()
+        /** the controller's cursor is in the details (their gold box; up / down scroll the tooltip, A = Remove) */
+        var paneFocus = false; private set
+        private var tipScroll = 0f; private var tipMax = 0f
+        private var listVisible = 600f
         private val zoomIn = RectF(); private val zoomOut = RectF()
         private var zoomTouchAt = 0L
         private var zoomDown = 0                     // the zoom button under the finger: -1 = in (+), +1 = out (-), 0 = none
         private val rows = ArrayList<Pair<RectF, Int>>()
-        private var scroll = 0f; private var rowsTop = 0f; private var rowsBottom = 0f
+        private var scroll = 0f
         private var noteText: String? = null; private var noteUntil = 0L
         private val tp by themed { TextPaint(UiKit.bodyPaint(23f, Theme.textDim)) }
 
         fun note(t: String) { noteText = t; noteUntil = System.currentTimeMillis() + NOTE_MS; invalidate() }
-        fun close() { if (open != null) { open = null; sel = null; scroll = 0f; invalidate() } }
-        /** the preview harness: open a list with row [select] chosen */
+        fun close() { if (open != null) { open = null; sel = null; scroll = 0f; tipScroll = 0f; paneFocus = false; invalidate() } }
+        /** open the sheet with the [select]th aura of the buffs ([debuff] false) or the debuffs chosen (null = the sheet's first row): a
+         *  tap on a row, the Buffs module, the open map's A, the preview harness */
         fun show(debuff: Boolean, select: Int?) {
+            // single screen mode with Home's page not drawn (the play docks, the sheets): the sheet would hold the controller under nothing
+            // seen - never opened there (Q2 "A": the map sheet's column shows the details instead). Two screens never set restElsewhere
+            if (restElsewhere) { Log.i(TAG, "aura sheet: not opened (Home's page is not shown on this screen)"); return }
             sel = select?.let { (if (debuff) auras.shownDebuffs else auras.shownBuffs).getOrNull(it)?.id }
             open = debuff
             resetCursor()
-            scroll = hitScroll(debuff, sel)
+            paneFocus = false; tipScroll = 0f; scroll = 0f
+            // (the grid shows every aura at once: the one opened on is simply the chosen one; the rare scrolling grid brings its row in
+            // at the next draw)
+            sheetGrid = null
             invalidate()
+        }
+
+        /** the preview harness: the controller's cursor into the details */
+        fun previewPane() { previewPad(); if (sel != null) paneFocus = true; invalidate() }
+
+        override fun invalidate() {
+            super.invalidate()
+            if (open != null) auraSheet.invalidate()           // the sheet draws this pane's state
+            if (mapSheetCols > 0) onAuraCursor?.invoke()        // single screen mode's map sheet draws its column from this pane's state
         }
 
         override fun onDraw(c: Canvas) {
             // the open quest panel lies ABOVE the buffs (the user: "when a quest is open the buffs should be behind it"): the pane lies
             // exactly over the map, so the panel's box is the same in both; the pane leaves it out
-            val cover = if (fullMap() && lent(mapView)) mapView.panelCover() else null
+            val cover = coverNow()
             if (cover != null) { c.save(); c.clipOutRect(cover); drawPane(c); c.restore() } else drawPane(c)
-            if (cover != null || coverWas) { coverWas = cover != null; postInvalidateDelayed(100) }   // follows the panel's box
+            // follows the panel's box (fix/bottom-idle: a look every 100 ms, a draw only when the box moved, came or went)
+            coverWatch.drew(cover)
+            removeCallbacks(coverLook)
+            if (cover != null) postDelayed(coverLook, CoverWatch.LOOK_MS)
             // map's quest arrow slides along the small map's edge away from these boxes (map's rimKeepOut; the pane lies exactly
             // over the map, so its coordinates are the map's). An unchanged list costs nothing (map compares). NOT the + / - column
             // (the user on the test build, 2026-10-12: "The quest arrow is getting stuck on the + and - buttons. It should show on
@@ -5792,14 +6556,14 @@ class HomeView(
 
         private fun drawPane(c: Canvas) {
             val w = width.toFloat(); val h = height.toFloat(); val now = System.currentTimeMillis()
-            rows.clear(); buffBox.setEmpty(); debuffBox.setEmpty(); panel.setEmpty(); removeBox.setEmpty()
+            buffBox.setEmpty(); debuffBox.setEmpty(); panel.setEmpty()
             zoomIn.setEmpty(); zoomOut.setEmpty()
             val full = fullMap()
             if (!full && (open == null || !auras.live(now))) zoom(c, w, h, now)      // the open list covers that corner
             if (full) { drawFull(c, w, h, now); return }
             if (!auras.live(now)) { open = null; warning(c, buffTop(), h - 4f); return }
             val nb = auras.shownBuffs.size; val nd = auras.shownDebuffs.size
-            if (open == false && nb == 0 || open == true && nd == 0) { open = null; sel = null }
+            if (nb == 0 && nd == 0) { open = null; sel = null }        // the sheet closes when nothing is left to show
             // THE AURAS LISTED, NOT A BUTTON (the user 2026-09-30, LATER item 6: "I dont want it to show the triangles, I want it to
             // actually list them out and then go to the menus like it does now when I click on them"): the game's buff row, its
             // icons with the time left under each; the buffs from the top left down, the debuffs from the bottom left up, left of
@@ -5812,8 +6576,16 @@ class HomeView(
             if (nb > 0 && open != true && !away) auraRow(c, auras.shownBuffs, false, buffTop(), w - 12f, buffBox, now)
             if (nd > 0 && open != false && !away) auraRow(c, auras.shownDebuffs, true, h - 4f, (if (zoomOut.isEmpty) w - 4f else zoomOut.left) - 12f, debuffBox, now)
             if (open == null) warning(c, if (buffBox.isEmpty) buffTop() else buffBox.bottom, if (debuffBox.isEmpty) h - 4f else debuffBox.top)
-            val which = open ?: return
-            list(c, which, w, h, now)
+            if (open != null) auraSheet.invalidate()
+        }
+
+        /** HOME DOCKS: the rows' box in this pane's (= the map's) px - the buff and the debuff rows as last drawn, else one row's place
+         *  under the zone band / the card (Edit Home's Buffs stop while no aura shows) */
+        fun rowsBox(): RectF {
+            val r = RectF(buffBox)
+            if (!debuffBox.isEmpty) { if (r.isEmpty) r.set(debuffBox) else r.union(debuffBox) }
+            if (r.isEmpty) { val t = buffTop(); r.set(ROW_LEFT, t, ROW_LEFT + 4f * (AURA_ICON + ICON_GAP), t + AURA_ICON + 30f) }
+            return r
         }
 
         /** b129: the pane lies over the OPEN map module (its auras in the top right) */
@@ -5832,22 +6604,59 @@ class HomeView(
         fun sheetSide(): SheetSide {
             val b = auras.shownBuffs.map { it.icon }; val d = auras.shownDebuffs.map { it.icon }
             val cur = fullCur?.let { (deb, i) -> if (deb) b.size + i else i } ?: -1
-            return SheetSide(zoneText, b, d, cur, mailShows(), calShows(), mailCur, calCur)
+            val now = System.currentTimeMillis()
+            return SheetSide(zoneText, b, d, cur, mailShows(), calShows(), mailCur, calCur, sheetDetailNow(now),
+                noteText?.takeIf { now < noteUntil })
         }
 
-        fun leaveFull() { fullCur = null; calCur = false; mailCur = false; mailCard(false); close(); if (lent(mapView)) mapView.hostZoomHidden = false }
+        /** Q2 "A" (single screen mode's map sheet): the column's details now - the chosen aura's card, or the mail's - else null */
+        private fun sheetDetailNow(now: Long): SingleRound2.SideDetail? {
+            if (!sheetDetail || mapSheetCols <= 0) return null
+            if (mailCur) return mail?.takeIf { it.on }?.let { SingleRound2.SideDetail.Mail(it.heading, it.from) }
+            val (deb, i) = fullCur ?: return null
+            val a = (if (deb) auras.shownDebuffs else auras.shownBuffs).getOrNull(i) ?: return null
+            return SingleRound2.SideDetail.Aura(if (a.hidden) Icons.QUESTION_MARK else a.icon, a.name ?: "?", AuraSheet.kindWord(a, deb),
+                AuraSheet.timeText(a, auras.leftAt(a, now)), AuraSheet.tipText(a, deb, auras.greyed).split('\n').filter { it.isNotBlank() },
+                deb, removable(a.id))
+        }
+
+        /** Q2 "A": the map sheet's column shows its details (an aura's card or the mail's) in place of its grid */
+        private var sheetDetail = false
+
+        fun leaveFull() { fullCur = null; calCur = false; mailCur = false; sheetDetail = false; mailCard(false); close(); if (lent(mapView)) mapView.hostZoomHidden = false }
 
         /** the open map's buffs page has somewhere to land: an aura, the mail envelope or the Calendar button */
         fun hasStop(): Boolean = auras.shownBuffs.isNotEmpty() || auras.shownDebuffs.isNotEmpty() || mailShows() || calShows()
 
         /** D-pad Right from the map: onto the buffs' leftmost icon on their first line (the debuffs' when there are no buffs) */
         fun enterFull() {
+            if (mapSheetCols > 0) { sheetDetail = false; sheetAt(SingleRound2.sideEnter(auras.shownBuffs.size, auras.shownDebuffs.size, mailShows(), calShows())); return }
             val nb = minOf(auras.shownBuffs.size, FULL_PER); val nd = minOf(auras.shownDebuffs.size, FULL_PER)
             fullCur = when { nb > 0 -> false to nb - 1; nd > 0 -> true to nd - 1; else -> null }
             // the Calendar button (HomeCalendarButton): with no auras the cursor goes straight onto it - onto the mail envelope first
             // while it shows (HomeMailButton: it stands left of the Calendar's stop)
             mailCur = fullCur == null && mailShows()
             calCur = fullCur == null && !mailCur && calShows()
+            invalidate()
+        }
+
+        /** the map sheet's stop now (SingleRound2.Stop) from the bottom screen's cursor state */
+        private fun sheetStop(): SingleRound2.Stop = when {
+            mailCur -> SingleRound2.Stop(SingleRound2.Stop.Kind.MAIL)
+            calCur -> SingleRound2.Stop(SingleRound2.Stop.Kind.CAL)
+            else -> fullCur?.let { (deb, i) -> SingleRound2.Stop(if (deb) SingleRound2.Stop.Kind.DEBUFF else SingleRound2.Stop.Kind.BUFF, i) }
+                ?: SingleRound2.Stop.MAP
+        }
+
+        /** the cursor onto the map sheet's stop [s] ([SingleRound2.Stop.MAP]: off the column, back on the map) */
+        private fun sheetAt(s: SingleRound2.Stop) {
+            mailCur = s.kind == SingleRound2.Stop.Kind.MAIL
+            calCur = s.kind == SingleRound2.Stop.Kind.CAL
+            fullCur = when (s.kind) {
+                SingleRound2.Stop.Kind.BUFF -> false to s.i
+                SingleRound2.Stop.Kind.DEBUFF -> true to s.i
+                else -> null
+            }
             invalidate()
         }
 
@@ -5868,6 +6677,29 @@ class HomeView(
             // the mail card opened by a touch while the cursor is elsewhere: B closes it first (and does nothing else); any other key
             // closes it and goes on (the card never hangs over a moving cursor)
             if (mailOpen && !mailCur) { mailCard(false); if (k == "PAD2") { invalidate(); return } }
+            // SINGLE SCREEN MODE's map sheet (round 2): the D-pad walks the column as the sheet draws it (SingleRound2.sideStep), not
+            // the bottom screen's mirrored rows; A and B as below
+            // Q2 "A" (the user's pick): A on an aura or on Mail shows its details IN THE COLUMN - never Home's own aura sheet or mail
+            // card, which single screen mode does not draw (and whose hold would keep the controller under nothing seen)
+            if (mapSheetCols > 0) {
+                val at = sheetStop()
+                when (SingleRound2.detailKey(sheetDetail, at, k)) {
+                    SingleRound2.DetailAct.OPEN -> { sheetDetail = true; invalidate(); return }
+                    SingleRound2.DetailAct.CLOSE -> { sheetDetail = false; invalidate(); return }
+                    SingleRound2.DetailAct.REMOVE -> {
+                        val id = fullCur?.let { (deb, i) -> (if (deb) auras.shownDebuffs else auras.shownBuffs).getOrNull(i)?.id }
+                        if (removable(id)) remove(id!!)
+                        else note(if (fullCur?.first == true) "Debuffs cannot be removed" else "A weapon enchant cannot be removed here")
+                        return
+                    }
+                    SingleRound2.DetailAct.PASS -> {}
+                }
+                if (k in SHEET_DPAD) {
+                    val to = SingleRound2.sideStep(at, k, auras.shownBuffs.size, auras.shownDebuffs.size, mapSheetCols, mailShows(), calShows())
+                    if (to != at) { sheetDetail = SingleRound2.detailAfterWalk(sheetDetail, at, to); sheetAt(to) }
+                    return
+                }
+            }
             if (mailCur) {
                 // THE MAIL ENVELOPE's stop (HomeMailButton): A opens / closes its card, B closes the card first, then goes back to the
                 // map; Left / Right leave it (and the card closes)
@@ -5940,8 +6772,7 @@ class HomeView(
                 val b = mailBox()
                 UiKit.mailCard(c, b.right, b.bottom + HomeMailButton.CARD_GAP, 16f, ml.heading, ml.from)
             }
-            val which = open ?: run { keepOut(); return }
-            list(c, which, w, h, now)
+            if (open != null) auraSheet.invalidate()
             keepOut()
         }
 
@@ -6067,13 +6898,7 @@ class HomeView(
             // a finger's height at least, growing away from the map's edge
             if (box.height() < AURA_BTN) { if (debuff) box.top = box.bottom - AURA_BTN else box.bottom = box.top + AURA_BTN }
             if (box.width() < AURA_BTN) { if (fromRight) box.left = box.right - AURA_BTN else box.right = AURA_BTN }
-            if (shown.any { it.left != null }) postInvalidateDelayed(1000L)     // the times count down
-        }
-
-        /** the list's scroll that brings the chosen aura into view */
-        private fun hitScroll(debuff: Boolean, id: Int?): Float {
-            val i = (if (debuff) auras.shownDebuffs else auras.shownBuffs).indexOfFirst { it.id == id }
-            return if (i <= 0) 0f else (i - 1) * ROW_H
+            if (shown.any { it.left != null }) redrawIn(1000L)     // the times count down
         }
 
         /** the game's short time: "1 h", "29 m", "45 s" */
@@ -6106,93 +6931,262 @@ class HomeView(
             if (since < ZOOM_HOLD_MS + ZOOM_FADE_MS.toLong()) postInvalidateOnAnimation()      // the fade runs, then stops
         }
 
-        private fun list(c: Canvas, debuff: Boolean, w: Float, h: Float, now: Long) {
-            // the list opens beside its row, never over it: under the buffs, over the debuffs (the row closes it again)
-            if (fullMap()) {
-                // b129: in the open map the list hangs under the auras in the right column, the map left of it in view
-                val under = maxOf(buffBox.bottom, debuffBox.bottom, FULL_TOP) + 10f
-                panel.set(w - FULL_LIST_W, under, w - 16f, h - 16f)
-            } else
-            panel.set(4f, if (debuff) BTN_TOP else if (buffBox.isEmpty) buffTop() else buffBox.bottom + 6f, w - 4f,
-                if (debuff && !debuffBox.isEmpty) debuffBox.top - 6f else h - 4f)     // (HOME MODULES: no debuff row on the map - the list to the foot)
-            if (panel.height() < MIN_PANEL) { if (debuff) panel.top = panel.bottom - MIN_PANEL else panel.bottom = panel.top + MIN_PANEL }
-            val inner = UiKit.menu(c, panel, solid = fullMap())        // b129 (UI Art): nothing of the map shows through in the open module
-            val shown = if (debuff) auras.shownDebuffs else auras.shownBuffs
-            val greyed = auras.greyed
-            val pt = UiKit.titlePaint(30f)
-            c.drawText(Tr.t(if (debuff) "Debuffs" else "Buffs"), inner.left + 12f, inner.top + 36f, pt)
-            if (greyed) {
-                val pn = UiKit.bodyPaint(21f, Theme.dim).apply { textAlign = Paint.Align.RIGHT }
-                c.drawText(Tr.t("Before the fight"), inner.right - 12f, inner.top + 34f, pn)
-            }
-            val selected = shown.firstOrNull { it.id == sel }
-            if (selected == null) sel = null
-            val detailH = if (selected != null) DETAIL_H else 0f
-            rowsTop = inner.top + 50f; rowsBottom = inner.bottom - detailH
-            scroll = scroll.coerceIn(0f, maxOf(0f, shown.size * ROW_H - (rowsBottom - rowsTop)))
-            c.save(); c.clipRect(inner.left, rowsTop, inner.right, rowsBottom)
-            var y = rowsTop - scroll
-            for (a in shown) {
-                val r = RectF(inner.left, y, inner.right, y + ROW_H)
-                if (r.bottom > rowsTop && r.top < rowsBottom) {
-                    // UI Art's aura row; the shared icon pack (Icons, bags session), a hidden aura with the game's own "?" icon;
-                    // the list from before the fight drawn grey
-                    val icon = Icons.get(if (a.hidden) Icons.QUESTION_MARK else a.icon)
-                    val name = when { a.enchant -> "Weapon enchant"; a.name == null -> "?"; else -> a.name }
-                    val left = auras.leftAt(a, now)?.toInt() ?: -1
-                    // the controller's cursor: the kit's golden box UNDER the row and UI Art's up / down arrows centred on its top and
-                    // bottom edges (art-kit 490f9ca, `around`; none up on the first aura, none down on the last)
-                    val pointed = padHeld && a.id == cur
-                    // UI Art (b129 / b131 frame checks): the box sits 12 px inside the list's clip on BOTH sides, so all four edges show
-                    val box = RectF(r.left + 12f, r.top, r.right - 12f, r.bottom)
-                    if (pointed) UiKit.focus(c, box)
-                    if (greyed) c.saveLayer(r, pGreyRow)
-                    UiKit.auraRow(c, r, icon, name, a.stacks, left, debuff, a.dispel, a.id == sel, cursor = pointed)
-                    if (greyed) c.restore()
-                    if (pointed) { val k = shown.indexOf(a); UiKit.moveArrowsUpDown(c, box, up = k > 0, down = k < shown.size - 1, size = 34f, around = true) }
-                }
-                rows.add(RectF(r.left, maxOf(r.top, rowsTop), r.right, minOf(r.bottom, rowsBottom)) to a.id)
-                y += ROW_H
-            }
-            c.restore()
-            if (selected != null) detail(c, selected, debuff, greyed, RectF(inner.left, rowsBottom, inner.right, inner.bottom), now)
-            val n = noteText
-            if (n != null && System.currentTimeMillis() < noteUntil) {
-                val p = UiKit.bodyPaint(22f, Theme.warn)
-                c.drawText(Tr.t(TextUtils.ellipsize(n, p, inner.width() - 24f, TextUtils.TruncateAt.END).toString()),
-                    inner.left + 12f, rowsBottom - 10f, p)
-                postInvalidateDelayed(NOTE_MS)
-            } else noteText = null
+        // ================================================================ THE AURA SHEET
+        // The user, 2026-12-03: "I also want to rework the buffs pop up list, its really hard to see what im doing in it and get a good
+        // basis of what I am looking at." Their picks: a BIG SOLID SHEET over most of Home (nothing of the map shows through), big rows
+        // and a SIDE PANE with the chosen aura's full text; the buffs and debuffs TOGETHER (the Debuffs first, in red, then the Buffs),
+        // GROUPED BY KIND ([AuraSheet]); each row a big icon, the name, the stacks and a TIME-LEFT BAR that drains, with the time as
+        // text ("No limit" for a permanent aura); the tooltip never cut off (the pane scrolls). Kept from the old list: Remove for a
+        // removable buff (the A inside the button, no gold box), the greyed "Before the fight" state, B closes it, the pad's cursor,
+        // the open map's A onto an aura. This pane holds the state; [AuraSheetView] is the sheet's place over the page.
+        // THE ICON GRID (the user's follow-up the same day: "when opening it I do want to be able to see them all at once. maybe a list
+        // at the top that I can cursor through and then the name just shows with the description"; the pick "go with A, the icon grid
+        // on top with details below"): every aura an icon with its time under it across the sheet's top (AuraSheet.grid: the groups
+        // inline under their small coloured labels, a smaller icon before it would scroll), the chosen aura's details under it.
+        private val sheetRows = ArrayList<Pair<RectF, Int>>()
+        /** the grid as last laid (the pad walks it); null = lay it again and bring the chosen icon's row into view (a sheet opening) */
+        private var sheetGrid: AuraSheet.Grid? = null
+        private var sheetDownY = 0f; private var sheetDrag = 0; private var sheetStart = 0f; private var sheetMoved = false
+        private val pSheet = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val tipPaint by themed { TextPaint(UiKit.bodyPaint(26f, Theme.text)) }
+
+        /** the B glyph in the Settings' button layout (the sheet's Close while the controller holds it) */
+        private fun bGlyph(): String = when (CastSettings.buttonLayout) {
+            CastSettings.ButtonLayout.XBOX -> "ltr_b"
+            CastSettings.ButtonLayout.PLAYSTATION -> "shp_circle"
+            else -> "rev_b"
         }
 
-        /** the selected aura: its tooltip lines, and ONE action (Remove) for a buff */
-        private fun detail(c: Canvas, a: HomeAura, debuff: Boolean, greyed: Boolean, r: RectF, now: Long) {
-            UiKit.divider(c, r.left + 8f, r.top + 2f, r.right - 8f, r.top + 2f)
+        /** a dark type colour made readable as words on the sheet's black (the bars and frames keep the true colour) */
+        private fun lift(c: Int): Int = Color.rgb((Color.red(c) + 255) / 2, (Color.green(c) + 255) / 2, (Color.blue(c) + 255) / 2)
+
+        /** a group heading's colour: the debuffs' in the game's dispel colours, the buffs' each their own */
+        private fun groupColour(g: AuraSheet.Group): Int = when {
+            g.debuff -> lift(UiKit.debuffColour(g.dispel))
+            g == AuraSheet.Group.MINE -> Theme.gold
+            g == AuraSheet.Group.ENCHANTS -> lift(ENCHANT_PURPLE)
+            g == AuraSheet.Group.CONSUMABLES -> Color.rgb(150, 215, 120)
+            g == AuraSheet.Group.OTHERS -> Color.rgb(140, 190, 240)
+            else -> Theme.textDim
+        }
+
+        /** the whole sheet in the sheet view's px ([w] x [h]): its header (the title, "Before the fight", Close), the icon grid across
+         *  the top, the chosen aura's details under it */
+        fun drawSheet(c: Canvas, w: Float, h: Float) {
+            val now = System.currentTimeMillis()
+            sheetRows.clear(); removeBox.setEmpty(); closeBox.setEmpty(); listBox.setEmpty(); paneBox.setEmpty(); tipBox.setEmpty()
+            if (open == null || w < 10f || h < 10f) return
+            // nothing left to show (the last aura went, a fight began: a8 hides them all): the sheet closes, as the old list did
+            if (auras.shownBuffs.isEmpty() && auras.shownDebuffs.isEmpty()) { post { if (auras.shownBuffs.isEmpty() && auras.shownDebuffs.isEmpty()) close() }; return }
+            val inner = UiKit.menu(c, RectF(0f, 0f, w, h), solid = true)         // solid: nothing of Home shows through
+            val greyed = auras.greyed
+            closeBox.set(inner.right - SHEET_CLOSE_W - 8f, inner.top + 8f, inner.right - 8f, inner.top + SHEET_HEAD - 10f)
+            if (padHeld) UiKit.button(c, closeBox, "Close", bGlyph()) else UiKit.button(c, closeBox, "Close")
+            val pt = UiKit.titlePaint(36f)
+            c.drawText(Tr.t("Buffs and debuffs"), inner.left + 18f, inner.top + 48f, pt)
+            if (greyed) {
+                val pn = UiKit.bodyPaint(24f, Theme.dim).apply { textAlign = Paint.Align.RIGHT }
+                c.drawText(Tr.t("Before the fight"), closeBox.left - 20f, inner.top + 46f, pn)
+            }
+            UiKit.divider(c, inner.left + 8f, inner.top + SHEET_HEAD, inner.right - 8f, inner.top + SHEET_HEAD)
+            val bodyTop = inner.top + SHEET_HEAD + 8f
+            val all = sheetEntries()
+            if (sel != null && all.none { it.aura.id == sel }) { sel = null; paneFocus = false; tipScroll = 0f }
+            if (cur != null && all.none { it.aura.id == cur }) cur = sel
+            // the grid: the largest icons that show every aura in at most [SHEET_GRID_SHARE] of the body (the rest: the details)
+            val gx0 = inner.left + SHEET_GRID_PAD; val gx1 = inner.right - SHEET_GRID_PAD - SHEET_SCROLL_W
+            val maxGrid = (inner.bottom - bodyTop) * SHEET_GRID_SHARE
+            val opening = sheetGrid == null
+            val g = AuraSheet.grid(all, gx1 - gx0, maxGrid) { grp -> labelPaint.measureText(Tr.t(grp.word)) }
+            sheetGrid = g
+            listBox.set(inner.left, bodyTop, inner.right, bodyTop + minOf(g.height, maxGrid) + 6f)
+            listVisible = listBox.height() - 6f
+            if (opening) { scroll = 0f; scroll = AuraSheet.keepInView(g, sel, 0f, listVisible) }
+            paneBox.set(inner.left + 8f, listBox.bottom + 12f, inner.right - 8f, inner.bottom)
+            UiKit.divider(c, inner.left + 8f, listBox.bottom + 4f, inner.right - 8f, listBox.bottom + 4f)
+            sheetGridDraw(c, g, gx0, greyed, now)
+            sheetPane(c, all.firstOrNull { it.aura.id == sel }, greyed, now)
+            val n = noteText
+            if (n != null && now < noteUntil) {
+                val p = UiKit.bodyPaint(24f, Theme.warn)
+                val band = RectF(paneBox.left + 6f, paneBox.bottom - 52f, paneBox.right - REMOVE_W - 40f, paneBox.bottom - 4f)
+                pSheet.style = Paint.Style.FILL; pSheet.color = Color.argb(240, 9, 8, 8); c.drawRect(band, pSheet)
+                c.drawText(TextUtils.ellipsize(Tr.t(n), p, band.width() - 24f, TextUtils.TruncateAt.END).toString(), band.left + 12f, band.bottom - 16f, p)
+                auraSheet.redrawIn(NOTE_MS)
+            } else noteText = null
+            if (all.any { it.aura.left != null }) auraSheet.redrawIn(1000L)        // the times and bars count down
+        }
+
+        private val labelPaint by themed { UiKit.bodyPaint(SHEET_LABEL_TYPE, Theme.textDim) }
+
+        /** the icon grid: each group's small coloured label, each aura's icon (its dispel / enchant frame, its stacks) with its time under
+         *  it; the chosen one boxed (the pad's cursor: the gold box); scrolled only when even the smallest icons do not fit (rare) */
+        private fun sheetGridDraw(c: Canvas, g: AuraSheet.Grid, gx0: Float, greyed: Boolean, now: Long) {
+            val top = listBox.top
+            scroll = scroll.coerceIn(0f, maxOf(0f, g.height - listVisible))
+            val scrolls = g.height > listVisible + 0.5f
+            c.save(); c.clipRect(listBox)
+            val oy = top - scroll
+            for (l in g.labels) {
+                val p = UiKit.bodyPaint(SHEET_LABEL_TYPE, groupColour(l.group))
+                c.drawText(Tr.t(l.group.word), gx0 + l.x, oy + l.y + AuraSheet.LABEL_H - 7f, p)
+            }
+            // the chosen one's frame under its icon (the pad's gold box goes over it, below)
+            g.cell(sel)?.let { cell ->
+                val x = gx0 + cell.x; val y = oy + cell.y
+                if (!(padHeld && !paneFocus && cur == sel)) UiKit.selectedRow(c, RectF(x - 6f, y - 3f, x + cell.size + 6f, y + cell.size + AuraSheet.TIME_H))
+            }
+            if (greyed) c.saveLayer(listBox, pGreyRow)
+            val tPaint = UiKit.numberPaint(if (g.size >= 60f) 19f else 16f, Theme.gold).apply { textAlign = Paint.Align.CENTER }
+            val dPaint = UiKit.bodyPaint(if (g.size >= 60f) 17f else 15f, Theme.dim).apply { textAlign = Paint.Align.CENTER }
+            for (cell in g.cells) {
+                val a = cell.entry.aura
+                val x = gx0 + cell.x; val y = oy + cell.y
+                val icon = Icons.get(if (a.hidden) Icons.QUESTION_MARK else a.icon)
+                val edge = when { cell.entry.debuff -> UiKit.debuffColour(a.dispel); a.enchant -> ENCHANT_PURPLE; else -> 0 }
+                UiKit.slot(c, icon, x, y, cell.size, edge, a.stacks)
+                val left = auras.leftAt(a, now)
+                val time = AuraSheet.timeText(a, left)
+                if (time.isNotEmpty()) c.drawText(Tr.t(time), x + cell.size / 2f, y + cell.size + AuraSheet.TIME_H - 5f,
+                    if (left == null) dPaint else tPaint.apply { color = if (left < 60) Color.WHITE else Theme.gold })
+                val box = RectF(x - 6f, y - 3f, x + cell.size + 6f, y + cell.size + AuraSheet.TIME_H)
+                sheetRows.add(RectF(box.left, maxOf(box.top, listBox.top), box.right, minOf(box.bottom, listBox.bottom)) to a.id)
+            }
+            if (greyed) c.restore()
+            // the pad's gold box round the chosen icon while the cursor is in the grid
+            if (padHeld && !paneFocus && cur == sel) g.cell(sel)?.let { cell ->
+                val x = gx0 + cell.x; val y = oy + cell.y
+                UiKit.focus(c, RectF(x - 6f, y - 3f, x + cell.size + 6f, y + cell.size + AuraSheet.TIME_H))
+            }
+            c.restore()
+            if (scrolls) UiKit.scrollBar(c, RectF(listBox.right - SHEET_SCROLL_W - 4f, top + 4f, listBox.right - 8f, listBox.bottom - 4f),
+                scroll / g.height, (scroll + listVisible) / g.height)
+        }
+
+        /** THE TIME-LEFT BAR (the user's pick): full when the aura is new, draining to nothing at its end; a permanent aura's bar stays
+         *  full and faint (its words say "No limit"); an aura whose time the game hid has an empty track */
+        private fun timeBar(c: Canvas, r: RectF, a: HomeAura, left: Double?, colour: Int) {
+            pSheet.style = Paint.Style.FILL
+            pSheet.color = Color.argb(255, 34, 29, 24)
+            c.drawRoundRect(r, r.height() / 2f, r.height() / 2f, pSheet)
+            val f = AuraSheet.fraction(a, left) ?: if (AuraSheet.permanent(a)) 1f else 0f
+            if (f <= 0f) return
+            pSheet.color = colour
+            pSheet.alpha = if (AuraSheet.fraction(a, left) == null) 80 else 230
+            val fill = RectF(r.left, r.top, r.left + maxOf(r.height(), r.width() * f), r.bottom)
+            c.drawRoundRect(fill, r.height() / 2f, r.height() / 2f, pSheet)
+            pSheet.alpha = 255
+        }
+
+        /** THE DETAILS under the grid: the chosen aura's big icon, its name (gold) and kind, its time as text over the bar that drains, the
+         *  game's whole tooltip (scrolled, never cut) and, for a removable buff, Remove at the bottom right (the A inside the button while
+         *  the controller holds the sheet); the pad's gold box round them while its cursor is in them */
+        private fun sheetPane(c: Canvas, row: AuraSheet.Entry?, greyed: Boolean, now: Long) {
+            if (paneFocus && padHeld) UiKit.focus(c, RectF(paneBox.left + 2f, paneBox.top + 2f, paneBox.right - 4f, paneBox.bottom - 4f))
+            if (row == null) {
+                tipMax = 0f
+                val p = UiKit.bodyPaint(26f, Theme.dim).apply { textAlign = Paint.Align.CENTER }
+                c.drawText(Tr.t("Choose an aura"), paneBox.centerX(), paneBox.centerY(), p)
+                return
+            }
+            val a = row.aura; val debuff = row.debuff
+            val x0 = paneBox.left + 18f; val x1 = paneBox.right - 22f
             val removable = !debuff && !a.enchant
-            val textRight = if (removable) r.right - REMOVE_W - 20f else r.right - 12f
-            val text = when {
-                a.tip.isNotEmpty() -> a.tip.joinToString("\n")
-                greyed -> "Hidden by the game in combat"
-                debuff -> "Debuffs cannot be removed"
-                else -> ""
-            }
-            if (text.isNotEmpty()) {
-                val lay = StaticLayout.Builder.obtain(Tr.span(text), 0, Tr.span(text).length, tp, (textRight - r.left - 24f).toInt().coerceAtLeast(10))
-                    .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false).setLineSpacing(0f, 1.08f)
-                    .setMaxLines(((r.height() - 20f) / 27f).toInt().coerceAtLeast(1)).setEllipsize(TextUtils.TruncateAt.END).build()
-                c.save(); c.translate(r.left + 12f, r.top + 12f); lay.draw(c); c.restore()
-            }
+            if (removable) removeBox.set(x1 - REMOVE_W, paneBox.bottom - SHEET_REMOVE_H - 14f, x1, paneBox.bottom - 14f)
+            if (greyed) c.saveLayer(paneBox, pGreyRow)
+            val ic = SHEET_PANE_ICON
+            val iy = paneBox.top + 16f
+            val icon = Icons.get(if (a.hidden) Icons.QUESTION_MARK else a.icon)
+            UiKit.slot(c, icon, x0 + 8f, iy, ic, when { debuff -> UiKit.debuffColour(a.dispel); a.enchant -> ENCHANT_PURPLE; else -> 0 }, a.stacks)
+            val nx = x0 + 8f + ic + 28f
+            // the name (gold; a debuff in its type's colour) and, at the right, the time as text
+            val left = auras.leftAt(a, now)
+            val time = AuraSheet.timeText(a, left)
+            val pTime = (if (left == null) UiKit.bodyPaint(26f, Theme.dim) else UiKit.numberPaint(30f, Theme.gold)).apply { textAlign = Paint.Align.RIGHT }
+            val tw = if (time.isEmpty()) 0f else pTime.measureText(Tr.t(time)) + 24f
+            if (time.isNotEmpty()) c.drawText(Tr.t(time), x1, iy + 34f, pTime)
+            val name = when { a.enchant -> "Weapon enchant"; a.name == null -> "?"; else -> a.name }
+            val np = UiKit.titlePaint(32f, if (debuff) lift(UiKit.debuffColour(a.dispel)) else Theme.gold)
+            c.drawText(TextUtils.ellipsize(Tr.t(name), TextPaint(np), maxOf(10f, x1 - tw - nx), TextUtils.TruncateAt.END).toString(), nx, iy + 34f, np)
+            val kind = Tr.t(AuraSheet.kindWord(a, debuff)) + if (a.stacks > 1) "   x${a.stacks}" else ""
+            c.drawText(kind, nx, iy + 72f, UiKit.bodyPaint(24f, groupColour(row.group)))
+            timeBar(c, RectF(nx, iy + ic - 20f, x1, iy + ic - 4f), a, left, if (debuff) UiKit.debuffColour(a.dispel) else Theme.gold)
+            val y = iy + ic + 14f
+            UiKit.divider(c, x0, y, x1, y)
+            // the game's tooltip, whole: it scrolls in its box (the pad's up / down in the details, or a drag); Remove at its right foot
+            tipBox.set(x0, y + 10f, if (removable) removeBox.left - 24f else x1, paneBox.bottom - 14f)
+            val text = Tr.t(AuraSheet.tipText(a, debuff, greyed))
+            if (text.isNotEmpty() && tipBox.height() > 10f) {
+                val span = Tr.span(text)
+                val lay = StaticLayout.Builder.obtain(span, 0, span.length, tipPaint, (tipBox.width() - SHEET_SCROLL_W - 6f).toInt().coerceAtLeast(10))
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false).setLineSpacing(0f, 1.12f).build()
+                tipMax = maxOf(0f, lay.height - tipBox.height())
+                tipScroll = tipScroll.coerceIn(0f, tipMax)
+                c.save(); c.clipRect(tipBox); c.translate(tipBox.left, tipBox.top - tipScroll); lay.draw(c); c.restore()
+                if (tipMax > 0f) {
+                    val total = lay.height.toFloat()
+                    UiKit.scrollBar(c, RectF(tipBox.right - SHEET_SCROLL_W + 2f, tipBox.top, tipBox.right, tipBox.bottom),
+                        tipScroll / total, (tipScroll + tipBox.height()) / total)
+                    if (paneFocus && padHeld) UiKit.moveArrowsUpDown(c, tipBox, up = tipScroll > 0f, down = tipScroll < tipMax, size = 30f, around = true)
+                }
+            } else tipMax = 0f
+            if (greyed) c.restore()
             if (removable) {
-                removeBox.set(r.right - REMOVE_W - 6f, r.bottom - REMOVE_H - 6f, r.right - 6f, r.bottom - 6f)
                 val waiting = auras.pending(now) == a.id
                 val can = !greyed && a.slot != null && auras.pending(now) == null
-                // A = Remove while the controller holds the list: the A INSIDE the button, as the kit's Accept / Buy / Train carry
-                // their glyph (UI Art), and NO gold box (the user: "remover the highlight on the remove button and keep the a there")
+                // the A INSIDE the button while the controller holds the sheet, as the kit's Accept / Buy / Train carry their glyph (UI
+                // Art), and NO gold box (the user: "remover the highlight on the remove button and keep the a there")
                 val label = if (waiting) "Removing" else "Remove"
                 val state = if (can) UiKit.Button.UP else UiKit.Button.DISABLED
                 if (padHeld) UiKit.button(c, removeBox, label, aGlyph(), state) else UiKit.button(c, removeBox, label, state)
             }
         }
+
+        /** the sheet's touch (the sheet view's px): a drag scrolls the list or the tooltip; a tap chooses a row, presses Remove or Close */
+        fun sheetTouch(e: MotionEvent): Boolean {
+            if (open == null) return false
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    sheetDownY = e.y; sheetMoved = false
+                    sheetDrag = when { listBox.contains(e.x, e.y) -> 1; tipBox.contains(e.x, e.y) && tipMax > 0f -> 2; else -> 0 }
+                    sheetStart = if (sheetDrag == 2) tipScroll else scroll
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!sheetMoved && abs(e.y - sheetDownY) > SLOP) sheetMoved = true
+                    if (sheetMoved && sheetDrag == 1) {
+                        scroll = (sheetStart + sheetDownY - e.y).coerceIn(0f, maxOf(0f, (sheetGrid?.height ?: 0f) - listVisible))
+                        auraSheet.invalidate()
+                    } else if (sheetMoved && sheetDrag == 2) { tipScroll = (sheetStart + sheetDownY - e.y).coerceIn(0f, tipMax); auraSheet.invalidate() }
+                }
+                MotionEvent.ACTION_UP -> if (!sheetMoved) sheetTap(e.x, e.y)
+            }
+            return true
+        }
+
+        /** a tap on the sheet: Close, Remove, an icon (the controller's cursor moves with the finger's choice, back in the grid),
+         *  nothing on the details */
+        fun sheetTap(x: Float, y: Float) {
+            when {
+                closeBox.contains(x, y) -> close()
+                removeBox.contains(x, y) -> sel?.let { remove(it) }
+                listBox.contains(x, y) -> sheetRows.firstOrNull { it.first.contains(x, y) }?.let {
+                    sel = it.second; cur = it.second; paneFocus = false; tipScroll = 0f
+                }
+                paneBox.contains(x, y) -> {}
+                else -> close()
+            }
+            invalidate()
+        }
+
+        /** the test harness: the sheet's boxes as last drawn (the sheet view's px) */
+        fun sheetBoxes(): Map<String, RectF> = mapOf("grid" to RectF(listBox), "pane" to RectF(paneBox), "remove" to RectF(removeBox),
+            "close" to RectF(closeBox), "tip" to RectF(tipBox))
+        /** the test harness: each icon's box (the sheet view's px, its time under it) and its aura, as last drawn */
+        fun sheetRowBoxes(): List<Pair<RectF, Int>> = sheetRows.map { RectF(it.first) to it.second }
+        /** the test harness: the chosen aura ("sel"), the cursor's ("cur"), the cursor in the side pane ("pane"), the tooltip's scroll
+         *  and its most ("tip", "tipMax"), the list's scroll ("scroll") */
+        fun sheetState(): Map<String, Any?> = mapOf("sel" to sel, "cur" to cur, "pane" to paneFocus, "tip" to tipScroll, "tipMax" to tipMax,
+            "scroll" to scroll, "open" to open, "size" to sheetGrid?.size, "gridH" to sheetGrid?.height)
 
         private fun remove(id: Int) {
             val now = System.currentTimeMillis()
@@ -6209,7 +7203,14 @@ class HomeView(
 
         private var downX = 0f; private var downY = 0f; private var dragging = false; private var startScroll = 0f
 
-        private var coverWas = false
+        private val coverWatch = CoverWatch()
+        private fun coverNow(): RectF? = if (fullMap() && lent(mapView)) mapView.panelCover() else null
+        private val coverLook = object : Runnable {
+            override fun run() {
+                val now = coverNow()
+                if (coverWatch.changed(now)) invalidate() else if (now != null) postDelayed(this, CoverWatch.LOOK_MS)
+            }
+        }
 
         // ---- THE CALENDAR BUTTON (HomeCalendarButton): its touch box here (the pane lies exactly over the map), its stop on the open
         // map's cursor
@@ -6314,6 +7315,11 @@ class HomeView(
         /** P2: ([x], [y]) in the pane's px is one of its own touch areas (a hold there is never edit mode's) */
         fun owns(x: Float, y: Float): Boolean = open != null || zoomIn.contains(x, y) || zoomOut.contains(x, y) ||
             buffBox.contains(x, y) || debuffBox.contains(x, y)
+        /** HOLD TO EDIT HOME: ([x], [y]) in the pane's px is one of its buttons (the zoom, the Calendar button, the mail envelope) or its
+         *  open list - their own touch, never Home's hold */
+        fun buttonAt(x: Float, y: Float): Boolean = open != null || zoomIn.contains(x, y) || zoomOut.contains(x, y) || calHit(x, y) || mailHit(x, y)
+        /** HOLD TO EDIT HOME: ([x], [y]) in the pane's px is on its buff or debuff row (the Buffs piece while it is on the map card) */
+        fun rowAt(x: Float, y: Float): Boolean = buffBox.contains(x, y) || debuffBox.contains(x, y)
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
             // a touch on the open quest panel is the panel's (the map below takes it), never a buff's
@@ -6329,14 +7335,6 @@ class HomeView(
                     if (!mine) return false                                // the map's own touch
                     downX = e.x; downY = e.y; dragging = false; startScroll = scroll
                     if (zoomDown != 0) { zoomTouchAt = System.currentTimeMillis(); invalidate() }
-                }
-                MotionEvent.ACTION_MOVE -> if (open != null && panel.contains(downX, downY)) {
-                    if (!dragging && abs(e.y - downY) > SLOP) dragging = true
-                    if (dragging) {
-                        val list = if (open == true) auras.shownDebuffs else auras.shownBuffs
-                        val max = maxOf(0f, list.size * ROW_H - (rowsBottom - rowsTop))
-                        scroll = (startScroll + downY - e.y).coerceIn(0f, max); invalidate()
-                    }
                 }
                 MotionEvent.ACTION_UP -> {
                     val z = zoomDown; zoomDown = 0
@@ -6358,12 +7356,9 @@ class HomeView(
                     val debuff = debuffBox.contains(x, y)
                     val hit = cells.firstOrNull { it.first.contains(x, y) }?.second
                     if (open == debuff && (hit == null || hit == sel)) close()
-                    else { sel = hit; open = debuff; resetCursor(); scroll = hitScroll(debuff, hit); invalidate() }
+                    else { sel = hit; open = debuff; resetCursor(); paneFocus = false; tipScroll = 0f; scroll = 0f; sheetGrid = null; invalidate() }
                 }
-                removeBox.contains(x, y) -> sel?.let { remove(it) }
-                // a finger's choice moves the controller's cursor with it (the A goes to Remove, as A would)
-                panel.contains(x, y) -> rows.firstOrNull { it.first.contains(x, y) }?.let { sel = it.second; cur = it.second; invalidate() }
-                else -> close()                                             // outside the open list: close it
+                else -> close()                                             // outside the rows: an open sheet closes
             }
         }
 
@@ -6372,6 +7367,31 @@ class HomeView(
             colorFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(0f) })
             alpha = 170
         }
+    }
+
+    /**
+     * THE AURA SHEET's place over the page ([AuraSheet]; the user's pick 2026-12-03: "a solid panel over most of Home"): from the band's
+     * foot to the page's foot, the page's width less a small margin, over every module (the party menu's layer and one more). [auraPane]
+     * holds the state and draws it; this view is shown only while a list is open, and every touch on it is the sheet's.
+     */
+    inner class AuraSheetView(c: Context) : View(c) {
+        /** Home paints this view itself (dispatchDraw; drawChild skips it), so on the device's hardware-drawn screen only HOME's
+         *  invalidate shows a change: this view's own re-records a node nothing draws (2026-12-06, test 1603: the D-pad moved the
+         *  cursor and the screen never showed it; the times did not count down either). Not from inside Home's own paint (the pane's
+         *  draw asks too): that would ask a frame every frame. HomeEditView does the same for its chrome */
+        override fun invalidate() { super.invalidate(); if (!homeDrawing) this@HomeView.invalidate() }
+        fun sync(on: Boolean) {
+            visibility = if (on) View.VISIBLE else View.GONE
+            if (on) { place(this@HomeView.width, frameHi); invalidate() }
+        }
+        fun place(w: Int, h: Int) {
+            if (w <= 0 || h <= 0) return
+            val top = (barsBottom() + UiKit.MODULE_GAP).toInt().coerceIn(0, maxOf(0, h - SHEET_MIN_H))
+            layout(SHEET_SIDE, top, maxOf(SHEET_SIDE + 1, w - SHEET_SIDE), maxOf(top + 1, h - SHEET_SIDE))
+        }
+        override fun onDraw(c: Canvas) = auraPane.drawSheet(c, width.toFloat(), height.toFloat())
+        @android.annotation.SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean = auraPane.sheetTouch(e)
     }
 
     // ================================================================ chat formatting
@@ -6478,8 +7498,21 @@ class HomeView(
 
     /** round 2's map sheet: what its side column shows (Home's open map's own auras, mail and Calendar stops, and its cursor) */
     data class SheetSide(val zone: String, val buffs: List<Int?>, val debuffs: List<Int?>, val cursor: Int, val mail: Boolean, val cal: Boolean,
-                         val mailLit: Boolean, val calLit: Boolean)
+                         val mailLit: Boolean, val calLit: Boolean, val detail: SingleRound2.SideDetail? = null, val note: String? = null)
     fun sheetSide(): SheetSide = auraPane.sheetSide()
+    /** SINGLE SCREEN MODE's map sheet (round 2) is up: its column's icons a line (SingleRound2.sideCols), the D-pad walking the column as
+     *  the sheet draws it; 0 = no sheet (the bottom screen's open map: its own rows, every key as ever). The host sets it */
+    var mapSheetCols = 0
+    /** the open map's aura cursor / stops changed (the host redraws the map sheet's column: it is drawn in the docks' window) */
+    var onAuraCursor: (() -> Unit)? = null
+
+    /** the docks pass: a tap on the DOCKED minimap while a pod room is up (single screen mode) - the host's; true = taken (else Home's
+     *  map module, as ever) */
+    var onDockMapTap: (() -> Boolean)? = null
+
+    /** Q3 "A": a tap on the DOCKED chat (single screen mode) - the host opens its chat sheet; true = taken (else the Chat room) */
+    var onDockChatTap: (() -> Boolean)? = null
+
     /** round 2's chat sheet: the docked chat's chip (SingleRound2.CHIPS; 0 = All) */
     var sheetChip = 0
         set(v) { if (field != v) { field = v; chatPane.invalidate() } }
@@ -6493,8 +7526,16 @@ class HomeView(
     fun dockQuestH(fold: Boolean): Int? {
         val q = homeCard() ?: return null
         questPane.dockFold = fold
-        return kotlin.math.ceil(UiKit.questCardHeight(q, dockCardScale())).toInt()
+        // Q4 "A" / 1609 "A": the card in Home's own look (the name, one line or every objective), the dock hugging it
+        val look = dockCardLook()
+        return kotlin.math.ceil(UiKit.questCardHeight(q, dockCardScale(), collapsed = look.collapsed, keepLine = look.keepLine)).toInt()
     }
+
+    /** Q4 "A" / 1609 "A" (the user's pick: "the dock draws the page's own look and cycles the same three looks as Home"): the quest
+     *  dock's look - Home's card look on Home's tab now (QuestCardSize.homeLook: its size and its tapped look), read from the saved
+     *  record itself (Home's page is not laid while single screen mode docks its views, so its placed record can be a step behind a tap) */
+    private fun dockCardLook(): QuestCardSize =
+        QuestCardSize.homeLook(HomeSettings.layout.forTab(tabNow()), HomeSettings.questSize)
 
     /** the quest card's scale in its dock: UiKit.CARD_DOCK_SCALE x the single layout editor's quest text (SingleLayout) */
     fun dockCardScale(): Float = UiKit.CARD_DOCK_SCALE * SingleLayout.text(SingleLayout.Part.QUEST)
@@ -6562,6 +7603,7 @@ class HomeView(
 
     /** every lent view back where it came from (last lent first), as it was; Home lays its page again */
     fun reclaimFromDocks(keepCast: Boolean = false) {
+        if (!keepCast) dockEditEnd("the docks gave the bar back")
         if (keepCast) { reclaimExcept(setOf(castStrip, castStrip2)); return }
         chatPane.dockGround = false; partyView.dockGround = false; questPane.docked = false; questPane.dockFold = false
         castLoanSide?.let { castStrip.side = it; castStrip.splitHalf = castLoanHalf; castLoanSide = null }
@@ -6661,6 +7703,10 @@ class HomeView(
     }
 
     companion object {
+        /** Y's full tooltip ask (bags-htip1): after the press, the look again, the most tries */
+        const val TIP_SETTLE_MS = 350L
+        const val TIP_CHECK_MS = 1500L
+        const val TIP_TRIES = 3
         /** chat40: the refresh notice's "!" waits this long for the game's answer before it can be pressed again */
         private const val GO_GUARD_MS = 2_000L
         /** one pick + act pair at a time: the add-on's pick serves one action (CompanionHost's restore uses the same gap) */
@@ -6677,7 +7723,9 @@ class HomeView(
         private const val CARD_Z = 2f
         /** the focused quest over the minimap (Settings > Home, HomeSettings.questOverMap; was the constant QUEST_ABOVE_MAP) */
         fun cardOverMap(): Boolean = renderLook?.let { l -> l.layout?.let { it.card == HomeLayout.CardDock.ON_MAP } ?: l.overMap }
-            ?: ((liveDraft ?: HomeSettings.layout).card == HomeLayout.CardDock.ON_MAP)
+            ?: ((liveDraft ?: HomeSettings.layout).card == HomeLayout.CardDock.ON_MAP || cardFellBack)
+        /** HOME DOCKS: the live page's card was laid on the map by the solver's fallback (its new dock had no room: HomeLayoutSolver.withCard) */
+        @Volatile internal var cardFellBack = false
         /** P2: the live Home's edit draft while edit mode lays the page with it (null = the active record) */
         @Volatile internal var liveDraft: HomeLayout? = null
 
@@ -6745,8 +7793,6 @@ class HomeView(
         const val REST_ALPHA = 255
         /** the game's temporary-enchant frame (a weapon oil, poison or stone) */
         val ENCHANT_PURPLE = Color.rgb(140, 60, 220)
-        /** the open list is never shorter than this, even beside two full rows */
-        const val MIN_PANEL = 330f
         /** the small map's zone bar: from 4 px to 68 px down the map (64 px tall, so its name is 32 px) */
         const val ZONE_BAND_TOP = 8f
         const val ZONE_BAND_BOTTOM = 72f
@@ -6757,19 +7803,32 @@ class HomeView(
         /** the buff button, below the small map's zone bar */
         const val BTN_TOP = ZONE_BAND_BOTTOM + 8f
         /** b129, UI Art: the open map's auras - right-aligned at w - FULL_RIGHT (left of the filter corner and its Start glyph),
-         *  from FULL_TOP, 8 a line; the list under them FULL_LIST_W wide */
+         *  from FULL_TOP, 8 a line (A on one opens the aura sheet over the page) */
         const val FULL_RIGHT = 150f
         const val FULL_TOP = 16f
         const val FULL_PER = 8
-        const val FULL_LIST_W = 600f
-        /** UI Art's aura rows: 88 px or taller */
-        const val ROW_H = 88f
-        const val DETAIL_H = 190f
+        /** the D-pad's keys the map sheet's column walks itself (SingleRound2.sideStep) */
+        val SHEET_DPAD = setOf("PADDLEFT", "PADDRIGHT", "PADDUP", "PADDDOWN")
+        // THE AURA SHEET (the user 2026-12-03): its header, its Close, the list's share of the width, the scroll bar, the side pane's icon,
+        // Remove's height, one pad step of the tooltip (three lines), the sheet's margin from the page's sides and its least height
+        const val SHEET_HEAD = 76f
+        const val SHEET_CLOSE_W = 220f
+        /** the icon grid's most of the sheet's body (the rest: the details); its side margin; its labels' type */
+        const val SHEET_GRID_SHARE = 0.52f
+        const val SHEET_GRID_PAD = 22f
+        const val SHEET_LABEL_TYPE = 21f
+        const val SHEET_SCROLL_W = 22f
+        const val SHEET_PANE_ICON = 104f
+        const val SHEET_REMOVE_H = 88f
+        const val TIP_STEP = 87f
+        const val SHEET_SIDE = 8
+        const val SHEET_MIN_H = 480
         const val REMOVE_W = 260f       // room for the A glyph and the word (UI Art)
         /** the buff list's guest of the quests addon's facility (q9: qact 18 / 19), and the room for the A glyph on a pointed row */
         const val GUEST_ID = "home"
+        /** a press counter's "no press yet": no press is numbered so (the relayed ones count up from 1, DirectPad's down from -1) */
+        const val NO_PRESS = Int.MIN_VALUE
         const val A_W = 60f
-        const val REMOVE_H = 112f
         /**
          * The bars' band: the small diamonds at rest, and the grown controller a bit bigger than the spec's 354 (user 16:37),
          * brought back from 410 (1.16x) to 380 (about 1.07x): "when in combat the buttons are a little too large now" (17:44)

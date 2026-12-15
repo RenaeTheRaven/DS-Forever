@@ -222,7 +222,7 @@ class PartyModuleView(context: Context, private val live: PartyModel.State) : Vi
         c.drawRoundRect(r.of(z), 6f, 6f, pFill)
         val a = auras ?: run { lineNow = null; return }
         lineNow = BuffDraw.strip(c, RectF(z.l + 8f, z.t, z.r - 8f, z.b), a, 1)
-        if (BuffDraw.lastCounting) postInvalidateDelayed(1000L)            // the times count down
+        if (BuffDraw.lastCounting) redrawIn(1000L)            // the times count down
     }
 
     /** the aura under ([x], [y]) on the line: (debuff, index); the line's empty part: the buffs' list (false, 0); null = off the line */
@@ -407,6 +407,19 @@ class PartyModuleView(context: Context, private val live: PartyModel.State) : Vi
             MotionEvent.ACTION_CANCEL -> { removeCallbacks(longPress); downCell = -1; downTag = false; downBuff = null; pressEnd() }
         }
         return true
+    }
+
+    /** HOLD TO EDIT HOME: a finger held at ([x], [y]) in this view's px is the list's own - a member plate whose hold opens its wheel
+     *  (the plate fills; the user: "a hold on a member that already does something keeps doing it"). Anywhere else on the list (the tab,
+     *  a plate whose hold does nothing, the buff line, the rest of the box) the hold is Home's: Edit Home with the list lifted */
+    fun holdIsOwn(x: Float, y: Float): Boolean {
+        val p = live.party ?: return false
+        val m = module()
+        if (PartyLayout.hitTag(m, x, y)) return false
+        val k = PartyLayout.hit(m, x, y)
+        if (k < 0) return false
+        val mem = p.view.getOrNull(k)
+        return PartyLayout.holdOpens(mem?.i, mem?.dead == true, live.cfg?.pad?.pmenu != null)
     }
 
     /** the tab is under ([x], [y]) in this view's px (Home keeps its bars' touch off it) */

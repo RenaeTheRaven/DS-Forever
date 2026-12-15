@@ -44,14 +44,19 @@ object PerformanceTileModel {
      * as pressed at once ([Sg.modeOn])
      */
     const val SG = "smart_graphics"
+    /**
+     * SLEEP (the user's ruling 2026-12-05, [LidSleep]): what a closed lid does - Off / Gentle / Standard (the default) / Strict / Custom,
+     * Custom's two timers (the rested area's logout, elsewhere's safe close) as steppers under it. Always shown, after Stream settings
+     */
+    const val SLEEP = "sleep"
 
     /** a slot: [wide] spans two columns (the design's three wide tiles: Theme, Smart Y, Frame generation) */
     data class Slot(val id: String, val wide: Boolean = false)
 
     /** the tab's first row, fixed: 1 + 2 + 1 + 1 = the room's five columns */
     val SLOTS = listOf(Slot(LIMIT), Slot(FG, wide = true), Slot(MEM), Slot(INDOOR))
-    /** every slot: the first row, then Stream settings (the second row's first tile) */
-    val ALL = SLOTS + Slot(STREAM)
+    /** every slot: the first row, then Stream settings (the second row's first tile) and Sleep (2026-12-05) */
+    val ALL = SLOTS + Slot(STREAM) + Slot(SLEEP)
 
     /** the slots shown for [s]: every slot, always (the user's ruling 2026-11-17: Stream settings shows in Local too, dimmed); Smart
      *  Graphics after them while it is installed and on ([State.sg]) */
@@ -62,7 +67,7 @@ object PerformanceTileModel {
 
     /** a tile's name (display: Tr.t by the drawer) */
     val NAMES = mapOf(LIMIT to "Frame limit", FG to "Frame generation", MEM to "Memory", INDOOR to "Indoor maps", STREAM to "Stream settings",
-        SG to "Smart Graphics")
+        SG to "Smart Graphics", SLEEP to "Sleep")
 
     /**
      * the Smart Graphics tile's state ([SG]): [doc] the add-on's last document (null = none yet), [live] it is fresh (the game runs, the
@@ -108,6 +113,8 @@ object PerformanceTileModel {
         val vramCap: Boolean = true, val vramChanged: Boolean = false,
         /** 2026-11-23: Compress idle memory (Settings.pageOut, PageOut) and whether it was changed in this visit */
         val pageOut: Boolean = false, val pageOutChanged: Boolean = false,
+        /** 2026-12-05: Sound path (Settings.soundPath, SoundPath): Direct chosen, changed in this visit, the running game started the other way */
+        val soundDirect: Boolean = false, val soundChanged: Boolean = false, val soundWaits: Boolean = false,
         /** [progress] the bake's phase only (the count is the tile's value and the ring, the deferred count its own line) */
         val indoorOn: Boolean = true, val ready: Int = 0, val total: Int = 0, val deferred: Int = 0, val progress: String = "",
         val terrain: String? = null,
@@ -126,7 +133,15 @@ object PerformanceTileModel {
         val limitAside: Boolean = false,
         /** the Smart Graphics tile ([SG]); null = not shown (Forever Smart Graphics not installed, or switched off) */
         val sg: Sg? = null,
+        /**
+         * feat/recommended-settings ([RecommendedSettings]): the confirm line's parts while the last Use recommended settings still
+         * stands (its Undo offered); null = none
+         */
+        val rec: List<String>? = null,
         val streamOn: Boolean = false,
+        /** Sleep (2026-12-05): the level, and Custom's minutes (the rested area's logout, elsewhere's safe close) */
+        val sleep: LidSleep.Level = LidSleep.DEFAULT, val sleepRestMin: Int = LidSleep.CUSTOM_REST_DEFAULT,
+        val sleepElseMin: Int = LidSleep.CUSTOM_ELSE_DEFAULT,
         /** the stream's settings now (SetupBridge.streamSettings), null = Local */
         val stream: Stream? = null,
     ) {
@@ -152,12 +167,28 @@ object PerformanceTileModel {
     const val L_LIMIT = "limit"; const val L_RESTART = "restart"; const val L_RENDER = "render"
     const val L_FG = "fg"; const val L_MULT = "mult"; const val L_FLOW = "flow"; const val L_PERF = "perf"; const val L_DLL = "dll"
     const val L_LIGHTER = "lighter"; const val L_LOWGFX = "lowgfx"; const val L_MAP = "homemap"; const val L_STYLE = "homestyle"
-    const val L_VRAM = "vram"; const val L_PAGEOUT = "pageout"
+    const val L_VRAM = "vram"; const val L_PAGEOUT = "pageout"; const val L_SOUNDPATH = "soundpath"
     const val L_BUILD = "build"; const val L_DEFERRED = "deferred"; const val L_NOW = "buildnow"
     const val L_CODEC = "codec"; const val L_RES = "res"; const val L_FPS = "fps"; const val L_RATE = "rate"; const val L_SOUND = "sound"
     const val L_TOOLS = "tools"
+    /** the stream band's third tool (issue 688): the top screen's code entry for another PC */
+    const val PAIR_ANOTHER = "Pair another PC"
     const val L_SG_MODE = "sgmode"; const val L_SG_OW = "sgow"; const val L_SG_CITY = "sgcity"
     const val L_SG_DEFAULT = "sgdefault"
+    const val L_SLEEP = "sleep"; const val L_SLEEP_REST = "sleeprest"; const val L_SLEEP_ELSE = "sleepelse"
+    /** feat/recommended-settings: the Frame limit band's first line, Use recommended settings and its Undo */
+    const val L_REC = "recommended"
+    // Sleep's words (terse; es / fr in the app's i18n)
+    const val SLEEP_REST = "Rested area"
+    const val SLEEP_ELSE = "Elsewhere"
+    const val SLEEP_AT_ONCE = "At once"
+    const val SLEEP_OFF = "The lid does nothing"
+    const val SLEEP_HEAT = "Past 90 C: close"
+    /** a timer's words in the band's status line ("Rested area: log out after 1 min", "Elsewhere: close after 10 min") */
+    fun sleepRestWords(ms: Long): String = if (ms <= 0L) "Rested area: log out at once" else "Rested area: log out after ${ms / LidSleep.MIN} min"
+    fun sleepElseWords(ms: Long): String = "Elsewhere: close after ${ms / LidSleep.MIN} min"
+    /** a Custom stepper's value */
+    fun sleepMinWord(min: Int): String = if (min <= 0) SLEEP_AT_ONCE else "$min min"
     /** the Smart Graphics lines (their own band: [sgBand]) */
     val SG_KEYS = setOf(L_SG_MODE, L_SG_OW, L_SG_CITY, L_SG_DEFAULT)
     /** the step rows and the notice (across the band's width, under the picture) */
@@ -195,6 +226,9 @@ object PerformanceTileModel {
     /** [id]'s band lines now, for [s] (no dead stops: a line that cannot act is not there) */
     fun lines(id: String, s: State, deferredOpen: Boolean = false): List<Line> = when (id) {
         LIMIT -> buildList {
+            // feat/recommended-settings (the user, 2026-12-06): one press sets the user's own setup; Undo only while that set stands
+            add(Line(L_REC, null, null, listOf(RecommendedSettings.BUTTON, RecommendedSettings.UNDO), -1, Kind.STEPPER,
+                off = if (s.rec == null) setOf(1) else emptySet()))
             val limits = FrameGen.LIMITS.map { FrameGen.limitLabel(it) }
             add(Line(L_LIMIT, null, null, limits, FrameGen.LIMITS.indexOf(s.limit), Kind.CHOICE))
             // 2026-11-27 (the user's rulings on PR 615, based on a pull request by RenaeTheRaven): the size the game draws at, 720p by
@@ -230,6 +264,8 @@ object PerformanceTileModel {
             // 2026-11-23 (the user's picks: the Wine helpers' and our own idle memory into zram when memory runs low, PageOut; and the
             // game's cold memory at character select and when critically low, GamePageOut)
             add(Line(L_PAGEOUT, "Compress idle memory", null, ON_OFF, if (s.pageOut) 0 else 1, Kind.CHOICE))
+            // 2026-12-05 (the user's pick "Lighter sound path"): Standard (PulseAudio, the default) / Direct (GNAudio to AAudio), the last line
+            add(Line(L_SOUNDPATH, SoundPath.ROW_ID, null, SoundPath.SEGMENTS, if (s.soundDirect) 1 else 0, Kind.CHOICE))
         }
         INDOOR -> buildList {
             add(Line(L_BUILD, "Build in the background", null, ON_OFF, if (s.indoorOn) 0 else 1, Kind.CHOICE))
@@ -247,11 +283,13 @@ object PerformanceTileModel {
                 off = setOfNotNull(0.takeIf { q.bitrateKbps <= StreamQuality.BITRATES_KBPS.first() },
                     1.takeIf { q.bitrateKbps >= StreamQuality.BITRATES_KBPS.last() })),
             Line(L_SOUND, "Sound", null, listOf("Thor", "PC"), if (q.audioOnThor) 0 else 1, Kind.CHOICE),
-            // presses, not states (quiet plates); Test connection waits while a test runs
-            Line(L_TOOLS, null, null, listOf("Defaults", "Test connection"), -1, Kind.STEPPER,
+            // presses, not states (quiet plates); Test connection waits while a test runs. Pair another PC (issue 688: "it cannot find
+            // my PC and gives no option to put in a code") opens the top screen's code entry whatever the remembered PC does
+            Line(L_TOOLS, null, null, listOf("Defaults", "Test connection", PAIR_ANOTHER), -1, Kind.STEPPER,
                 off = if (st.test?.running == true) setOf(1) else emptySet()),
         ) } ?: emptyList()
         SG -> s.sg?.let { sgLines(it) } ?: emptyList()
+        SLEEP -> sleepLines(s)
         else -> emptyList()
     }
 
@@ -274,6 +312,24 @@ object PerformanceTileModel {
         g.notice?.let { add(Line(L_SG_DEFAULT, it, null, listOf(SG_DEFAULT_HERE), -1, Kind.ACTION, off = if (dead) setOf(0) else emptySet())) }
     }
 
+    /** Sleep's band: the level's five buttons; with Custom its two steppers (each disabled at its end) */
+    fun sleepLines(s: State): List<Line> = buildList {
+        add(Line(L_SLEEP, null, null, LidSleep.Level.values().map { it.label }, s.sleep.ordinal, Kind.CHOICE))
+        if (s.sleep == LidSleep.Level.CUSTOM) {
+            val r = LidSleep.snap(s.sleepRestMin, LidSleep.REST_STEPS); val e = LidSleep.snap(s.sleepElseMin, LidSleep.ELSE_STEPS)
+            add(Line(L_SLEEP_REST, SLEEP_REST, sleepMinWord(r), listOf("Shorter", "Longer"), -1, Kind.STEPPER,
+                off = setOfNotNull(0.takeIf { r == LidSleep.REST_STEPS.first() }, 1.takeIf { r == LidSleep.REST_STEPS.last() })))
+            add(Line(L_SLEEP_ELSE, SLEEP_ELSE, sleepMinWord(e), listOf("Shorter", "Longer"), -1, Kind.STEPPER,
+                off = setOfNotNull(0.takeIf { e == LidSleep.ELSE_STEPS.first() }, 1.takeIf { e == LidSleep.ELSE_STEPS.last() })))
+        }
+    }
+
+    /** Sleep's status parts: Off says so; every other level its two timers and the heat guard */
+    fun sleepStatus(s: State): List<String> {
+        val t = LidSleep.timers(s.sleep, s.sleepRestMin, s.sleepElseMin) ?: return listOf(SLEEP_OFF)
+        return listOf(sleepRestWords(t.restMs), sleepElseWords(t.elseMs), SLEEP_HEAT)
+    }
+
     /** the test's list under the stream band's lines: its rows, then the first failure's reason and fix (0 = no test this visit) */
     fun testLines(t: StreamTest?): Int = if (t == null) 0 else t.rows.size + (if (t.reason.isNotEmpty()) 1 else 0) + (if (t.fix.isNotEmpty()) 1 else 0)
 
@@ -292,6 +348,7 @@ object PerformanceTileModel {
         INDOOR -> when { !s.indoorOn -> "Off"; s.total > 0 -> "${s.ready} / ${s.total}"; else -> "On" }
         STREAM -> if (!s.streamOn) "Local" else s.stream?.q?.let { "${it.height}p ${it.fps}" } ?: "Open"
         SG -> s.sg?.let { g -> g.doc?.let { if (g.modeOn == true) SmartPresets.NAMES[g.owStep.coerceIn(0, SmartPresets.STEPS - 1)] else "Off" } } ?: "Installed"
+        SLEEP -> s.sleep.label
         else -> ""
     }
 
@@ -302,17 +359,19 @@ object PerformanceTileModel {
     fun badge(id: String, s: State): GameUiTiles.Badge? = when (id) {
         LIMIT -> if (s.limitWaits || s.renderWaits) GameUiTiles.Badge.SENT else null
         FG -> if (s.fgWaits) GameUiTiles.Badge.SENT else null
+        MEM -> if (s.soundWaits) GameUiTiles.Badge.SENT else null
         else -> null
     }
 
     /** the picture dimmed: the choice is Off (frame generation, the indoor build), Stream settings in Local (streaming not set up) */
     fun dimmed(id: String, s: State): Boolean = when (id) { FG -> !s.generating; INDOOR -> !s.indoorOn; STREAM -> !s.streamOn
-        SG -> s.sg?.modeOn != true; else -> false }
+        SG -> s.sg?.modeOn != true; SLEEP -> s.sleep == LidSleep.Level.OFF; else -> false }
 
     /** the band's one status line: state only (never an explanation) */
     fun status(id: String, s: State): String = when (id) {
         // a waiting change: the Restart line and the hourglass say it, no line under them
         LIMIT -> when {
+            s.rec != null -> s.rec.joinToString(" · ")
             s.limitWaits || s.fgWaits || s.renderWaits -> ""
             s.limitAside -> SG_LIMIT
             s.limit > 0 && s.limit !in FrameGen.LIMITS -> "${s.limit} fps, set in the launcher's menu"
@@ -327,6 +386,7 @@ object PerformanceTileModel {
             s.lighterFixed -> "Lighter mode: always on for this Thor"
             s.lowGfxChanged -> "Low-memory graphics: from the next game start"
             s.vramChanged -> "Video memory cap: from the next game start"
+            s.soundChanged || s.soundWaits -> SoundPath.NEXT_START
             s.pageOutChanged -> if (GamePageOut.on) "Compress idle memory, the game's too: from the next game start"
                 else "Compress idle memory: from the next game start"
             else -> ""
@@ -334,6 +394,7 @@ object PerformanceTileModel {
         INDOOR -> listOfNotNull(s.progress.takeIf { it.isNotEmpty() }, s.terrain).joinToString(" · ")
         STREAM -> streamStatus(s).joinToString(" · ")
         SG -> sgStatus(s).joinToString(" · ")
+        SLEEP -> sleepStatus(s).joinToString(" · ")
         else -> ""
     }
 
@@ -364,6 +425,8 @@ object PerformanceTileModel {
         INDOOR -> listOfNotNull(s.progress.takeIf { it.isNotEmpty() }, s.terrain)
         STREAM -> streamStatus(s)
         SG -> sgStatus(s)
+        SLEEP -> sleepStatus(s)
+        LIMIT -> s.rec ?: listOf(status(id, s)).filter { it.isNotEmpty() }
         else -> listOf(status(id, s)).filter { it.isNotEmpty() }
     }
 
@@ -452,10 +515,10 @@ object PerformanceTileModel {
      *  [ACTION_W] wide after its label) */
     fun band(left: Float, top: Float, width: Float, lines: List<Line>): GameUiTiles.Band {
         // #56 G1: Memory's five with the Video memory cap stack too (Frame generation's five keep Top's layout); 2026-11-23: and its
-        // six with Compress idle memory
+        // six with Compress idle memory; 2026-12-05: seven with Sound path
         // feat/fsg-presets: Smart Graphics' band, its own layout (the step rows need the band's whole width)
         if (lines.any { it.key in SG_KEYS }) return sgBand(left, top, width, lines)
-        val b = if (lines.size == STACK || lines.size == STACK + 1 || (lines.size in STACK + 2..STACK + 3 && lines.any { it.key == L_VRAM }))
+        val b = if (lines.size == STACK || lines.size == STACK + 1 || (lines.size in STACK + 2..STACK + 4 && lines.any { it.key == L_VRAM }))
             stacked(left, top, width, lines)
             else GameUiTiles.band(left, top, width, lines.map { GameUiTiles.Line(it.key, it.words.size, it.label != null) })
         val out = b.lines.mapIndexed { i, lb ->
@@ -596,6 +659,8 @@ class PerformanceTiles(context: Context, private val host: SettingsView) : View(
     private var vramChanged = false
     /** Compress idle memory pressed this visit (PageOut) */
     private var pageOutChanged = false
+    /** Sound path pressed this visit (2026-12-05, SoundPath) */
+    private var soundChanged = false
     private var progress: IndoorScheduler.Status? = null
     private var downX = 0f
     private var downY = 0f
@@ -663,18 +728,22 @@ class PerformanceTiles(context: Context, private val host: SettingsView) : View(
             renderWaits = up && !restarting && RenderSize.needsRestart(RenderSize.launched, Settings.renderSize),
             limitAside = aside,
             sg = sgTile(),
+            rec = RecommendedSettings.shown()?.let { RecommendedSettings.confirm(it.plan, up) },
             fgWaits = FrameGen.showRestart(up, restarting, FrameGen.launched, FrameGen.current()),
             hasDll = FrameGen.hasDll(), fgOn = FrameGen.enabled, multiplier = FrameGen.multiplier, flow = FrameGen.flowScale,
             perfMode = FrameGen.performance, lastPick = FrameGen.lastPick,
             lighter = Settings.lighterMode, lighterFixed = DeviceTier.smallModel(), lowGfx = Settings.lowMemGraphics,
             mapFull = Settings.homeMapFull, mapTerrain = Settings.homeMapTerrain, lowGfxChanged = lowGfxChanged,
             vramCap = Settings.vramCap, vramChanged = vramChanged, pageOut = Settings.pageOut, pageOutChanged = pageOutChanged,
+            soundDirect = Settings.soundPath == SoundPath.Choice.DIRECT, soundChanged = soundChanged,
+            soundWaits = SoundPath.waits(up, restarting, SoundPath.launched, Settings.soundPath),
             indoorOn = Settings.indoorBuild, ready = p?.ready ?: 0, total = p?.total ?: 0,
             buildNow = M.buildNowLine(Settings.indoorBuild, p?.phase == IndoorScheduler.Phase.DONE, up, IndoorSchedulerStep.armed),
             deferred = if (p == null || p.list.isEmpty()) 0 else maxOf(p.deferred, p.list.size),
             progress = phase(p, Settings.indoorBuild),
             terrain = Terrain.coverageNow()?.let { c -> val z = c.optInt("zones"); val t = c.optInt("total")
                 if (z < t) "Route data $z / $t" else null },
+            sleep = Settings.sleepLevel, sleepRestMin = Settings.sleepRestMin, sleepElseMin = Settings.sleepElseMin,
             streamOn = SetupBridge.streamSettings != null,
             stream = SetupBridge.streamSettings?.let { l -> val q = l.quality()
                 PerformanceTileModel.Stream(q, StreamQuality.offeredFps(l.can120(q.copy(fps = 120))), l.restartsOnClose(), l.tested()) })
@@ -842,6 +911,7 @@ class PerformanceTiles(context: Context, private val host: SettingsView) : View(
     /** button [k] of [line]: one player-pressed write, the old rows' own */
     private fun press(line: PerformanceTileModel.Line, k: Int) {
         when (line.key) {
+            M.L_REC -> if (k == 0) RecommendedSettings.apply() else RecommendedSettings.undo()
             M.L_LIMIT -> FrameGen.askLimit(FrameGen.LIMITS[k])
             M.L_RENDER -> Settings.renderSize = RenderSize.choices()[k]
             M.L_FG -> if (k == 0) { if (FrameGen.hasDll()) FrameGen.enabled = true } else FrameGen.enabled = false
@@ -856,6 +926,7 @@ class PerformanceTiles(context: Context, private val host: SettingsView) : View(
             M.L_STYLE -> Settings.homeMapTerrain = k == 0
             M.L_VRAM -> { Settings.vramCap = k == 0; vramChanged = true }
             M.L_PAGEOUT -> { Settings.pageOut = k == 0; pageOutChanged = true }
+            M.L_SOUNDPATH -> SoundPath.Choice.values().getOrNull(k)?.let { Settings.soundPath = it; soundChanged = true }
             M.L_BUILD -> if (k == 0) { Settings.indoorBuild = true; IndoorSchedulerStep.settingChanged() } else {
                 Settings.indoorBuild = false
                 IndoorKeepAlive.update(context, why = "off in Settings")         // issue 568: the quiet service goes at once
@@ -871,6 +942,10 @@ class PerformanceTiles(context: Context, private val host: SettingsView) : View(
             M.L_SG_CITY -> SmartGraphicsMenu.pick(SmartPresets.Place.CITY, k)
             // feat/city-cpu: the leftover profile here back to Default, by Smart Graphics' own functions (the add-on; never in a fight)
             M.L_SG_DEFAULT -> SmartGraphicsMenu.useDefaultHere()
+            // Sleep (2026-12-05): the level at once (the next lid close uses it); Custom's minutes one step at a time
+            M.L_SLEEP -> LidSleep.Level.values().getOrNull(k)?.let { Settings.sleepLevel = it }
+            M.L_SLEEP_REST -> Settings.sleepRestMin = LidSleep.step(Settings.sleepRestMin, LidSleep.REST_STEPS, if (k == 0) -1 else 1)
+            M.L_SLEEP_ELSE -> Settings.sleepElseMin = LidSleep.step(Settings.sleepElseMin, LidSleep.ELSE_STEPS, if (k == 0) -1 else 1)
         }
     }
 
@@ -886,7 +961,7 @@ class PerformanceTiles(context: Context, private val host: SettingsView) : View(
             M.L_RATE -> StreamQuality.BITRATES_KBPS.let { b -> val i = b.indexOf(q.bitrateKbps).coerceAtLeast(0)
                 q.copy(bitrateKbps = b[(i + if (k == 0) -1 else 1).coerceIn(0, b.size - 1)]) }
             M.L_SOUND -> q.copy(audioOnThor = k == 0)
-            else -> if (k == 0) StreamQuality() else { link.test(); null }
+            else -> when (k) { 0 -> StreamQuality(); 1 -> { link.test(); null }; else -> { closeSelection(); link.pairAnother(); null } }
         } ?: return
         if (n != q) link.change(n)
     }
@@ -910,7 +985,7 @@ class PerformanceTiles(context: Context, private val host: SettingsView) : View(
         if (open >= 0 && band != null) {
             drawBand(c, l.grid.band!!, band, l.grid.tiles[open], selected!!, l.lines, l.s)
             // the open band's picture moves (up to 30 fps), only while the room shows it
-            if (M.animated(selected!!) && isShown) postInvalidateDelayed(FRAME_MS)
+            if (M.animated(selected!!) && isShown) redrawIn(FRAME_MS)
         }
     }
 
@@ -982,7 +1057,14 @@ class PerformanceTiles(context: Context, private val host: SettingsView) : View(
         val say = M.statusParts(id, s).joinToString(" · ") { cap(Tr.t(it)) }
         if (say.isNotEmpty()) {
             pSub.color = Theme.textDim
-            c.drawText(fitText(pSub, say, st.w - 8f, 22f, 18f), st.l + 4f, st.cy + 8f, pSub)
+            // feat/recommended-settings: the confirm line runs long (es / fr more): two rows in the status line's height before a cut
+            val two = s.rec != null && id == M.LIMIT && fitSize(pSub, say, st.w - 8f, 22f, 18f).let { pSub.measureText(say) > st.w - 8f }
+            if (two) {
+                pSub.textSize = 18f
+                val rows = wrap(pSub, say, st.w - 8f).let { if (it.size <= 2) it else listOf(it[0], it.drop(1).joinToString(" ")) }
+                c.drawText(fitText(pSub, rows[0], st.w - 8f, 18f, 16f), st.l + 4f, st.cy - 2f, pSub)
+                rows.getOrNull(1)?.let { c.drawText(fitText(pSub, it, st.w - 8f, 18f, 16f), st.l + 4f, st.cy + 18f, pSub) }
+            } else c.drawText(fitText(pSub, say, st.w - 8f, 22f, 18f), st.l + 4f, st.cy + 8f, pSub)
         }
         if (id == M.INDOOR) deferredList(c, rect)
         if (id == M.STREAM) testList(c, rect, s.stream?.test)

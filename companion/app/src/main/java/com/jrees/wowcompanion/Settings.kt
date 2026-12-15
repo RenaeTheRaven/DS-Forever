@@ -187,6 +187,18 @@ object Settings {
         set(v) { if (v != lighterMode) { prefs?.edit()?.putBoolean("lighterMode", v)?.apply(); changed() } }
 
     /**
+     * TOOLTIP AT THE RETICLE (issue 566; the user's pick 2026-12-09, "Option, default ON"): the game drops its pointer on camera-stick
+     * input (GamePadCursorAutoDisableSticks), so a unit's tooltip closed and none showed under the camera. On, the game's own
+     * GamePadCursorCentering 1 is written into Config.wtf at the next start (GameConfigWtf.ensure's reticleTooltip): with the controller
+     * the pointer sits at the screen's centre, so the unit under the reticle gets its tooltip as in the game's own controller mode. Off,
+     * the line goes. Default on, for players who never touched it too; their choice wins. Never GamePadCursorCenteredEmulation (clicks).
+     * No add-on writes it.
+     */
+    var reticleTooltip: Boolean
+        get() = prefs?.getBoolean("reticleTooltip", true) ?: true
+        set(v) { if (v != reticleTooltip) { prefs?.edit()?.putBoolean("reticleTooltip", v)?.apply(); changed() } }
+
+    /**
      * HOME MAP: FULL DETAIL (the user, 2026-11-17: "turn this into a Thor based toggle"): Home's open map zooms out past its zone onto the
      * Map room's art, down to the whole world. Unset = DeviceTier.homeMapFullDetail (on for the 16 GB Thor Max, off for the smaller
      * Thors and an unknown RAM). Off = today's lighter map (the zone's minimap tiles, no zoom past the zone); the map controls stay.
@@ -227,6 +239,20 @@ object Settings {
     /** the player chose it (the report says "this Thor's default" otherwise) */
     val pageOutSet: Boolean get() = prefs?.contains("pageOut") ?: false
 
+    /** SLEEP (the user's ruling 2026-12-05; Settings > Performance > Sleep, [LidSleep]): what a closed lid does; Standard by default */
+    var sleepLevel: LidSleep.Level
+        get() = LidSleep.fromSaved(prefs?.getString("sleepLevel", null))
+        set(v) { if (v != sleepLevel) { prefs?.edit()?.putString("sleepLevel", v.name)?.apply(); changed() } }
+    /** Sleep's Custom level: the rested area's minutes before the logout (0 = at once) and elsewhere's before the safe close */
+    var sleepRestMin: Int
+        get() = LidSleep.snap(prefs?.getInt("sleepRestMin", LidSleep.CUSTOM_REST_DEFAULT) ?: LidSleep.CUSTOM_REST_DEFAULT, LidSleep.REST_STEPS)
+        set(v) { if (v != sleepRestMin) { prefs?.edit()?.putInt("sleepRestMin", LidSleep.snap(v, LidSleep.REST_STEPS))?.apply(); changed() } }
+    var sleepElseMin: Int
+        get() = LidSleep.snap(prefs?.getInt("sleepElseMin", LidSleep.CUSTOM_ELSE_DEFAULT) ?: LidSleep.CUSTOM_ELSE_DEFAULT, LidSleep.ELSE_STEPS)
+        set(v) { if (v != sleepElseMin) { prefs?.edit()?.putInt("sleepElseMin", LidSleep.snap(v, LidSleep.ELSE_STEPS))?.apply(); changed() } }
+    /** the timers the saved level gives (null = Off) */
+    fun sleepTimers(): LidSleep.Timers? = LidSleep.timers(sleepLevel, sleepRestMin, sleepElseMin)
+
     /**
      * VIDEO MEMORY CAP (#56 G1, the user's approval 2026-11-19; Settings > Performance > Memory): our container tells the game a
      * smaller video memory, by the Thor's RAM (GameVideoMemory.capMb). Our emulator's config, not a game setting. On by default;
@@ -235,6 +261,15 @@ object Settings {
     var vramCap: Boolean
         get() = prefs?.getBoolean("vramCap", true) ?: true
         set(v) { if (v != vramCap) { prefs?.edit()?.putBoolean("vramCap", v)?.apply(); changed() } }
+
+    /**
+     * SOUND PATH (the user's pick 2026-12-05, "Lighter sound path"; Settings > Performance > Memory): Standard (the PulseAudio daemon,
+     * the default) or Direct (GNAudio straight to AAudio from the game's process: [SoundPath]). From the next game start; Reset settings
+     * puts it back to Standard (ResetPlan).
+     */
+    var soundPath: SoundPath.Choice
+        get() = SoundPath.resolve(prefs?.getString(SoundPath.KEY, null))
+        set(v) { if (v != soundPath) { prefs?.edit()?.putString(SoundPath.KEY, v.id)?.apply(); changed() } }
 
     /**
      * GAME ACCOUNT (GitHub #47, 1.0.16 report: "i have more than1 account linked to my battle netaccount and cannot change which one to
@@ -305,6 +340,27 @@ object Settings {
         set(v) { val s = VoiceLanguage.sanitize(v); if (s != voiceLanguage) { prefs?.edit()?.putString(VoiceLanguage.PREF, s)?.apply(); changed() } }
 
     /**
+     * AUTOCORRECT (feat/text-input, the user 2026-12-07: "I want to implement auto correct and suggestions as typing options as well"):
+     * our keyboard corrects a finished word (Space, a comma, "!", "?", Send): a missing space put back ("higuys" -> "hi guys"), a word
+     * Android's spell checker calls a typo, a slip the app's own list knows (Back right after puts the word back);
+     * never a slash command, a link or a name (Typing.guarded). App-wide. ON by default (the user's pick, 2026-12-07); Settings >
+     * General > Typing turns it off.
+     */
+    var autocorrect: Boolean
+        get() = prefs?.getBoolean(KEY_AUTOCORRECT, AUTOCORRECT_DEFAULT) ?: AUTOCORRECT_DEFAULT
+        set(v) { if (v != autocorrect) { prefs?.edit()?.putBoolean(KEY_AUTOCORRECT, v)?.apply(); changed() } }
+
+    /** THE SUGGESTION STRIP over our keyboard's keys (feat/text-input): on by default; off = the keys as before */
+    var typingSuggestions: Boolean
+        get() = prefs?.getBoolean(KEY_SUGGESTIONS, true) ?: true
+        set(v) { if (v != typingSuggestions) { prefs?.edit()?.putBoolean(KEY_SUGGESTIONS, v)?.apply(); changed() } }
+
+    const val KEY_AUTOCORRECT = "autocorrect"
+    const val KEY_SUGGESTIONS = "typingSuggestions"
+    /** autocorrect for a new player (and after Reset settings): ON, the user's pick 2026-12-07 */
+    const val AUTOCORRECT_DEFAULT = true
+
+    /**
      * WINDOWS ID (the user, 2026-11-14: "build it"; the BLZ51914400 wave): which Windows machine identity the game's container shows,
      * from the next game start - "per_install" (the default, 1.0.25's own identity per install) or "original" (v2.3.3's shared prebuilt
      * one). See [WindowsId]; the launcher reads it at each start (MachineIdentityApply).
@@ -354,6 +410,38 @@ object Settings {
 
     /** the player picked a render size (else the default applies) */
     val renderSizePicked: Boolean get() = prefs?.contains(RenderSize.KEY) == true
+
+    /**
+     * feat/recommended-settings: Render size and Low-memory graphics AS STORED (null = never picked: the default applies), so the
+     * recommended settings' Undo puts back exactly what the player had, a default included
+     */
+    var renderSizeStored: Int?
+        get() = prefs?.takeIf { it.contains(RenderSize.KEY) }?.getInt(RenderSize.KEY, RenderSize.DEFAULT)
+        set(v) { prefs?.edit()?.apply { if (v == null) remove(RenderSize.KEY) else putInt(RenderSize.KEY, v) }?.apply(); changed() }
+    /**
+     * RESAMPLE QUALITY FIDELITYFX (feat/recommended-settings; the user's pick 2026-12-06, "Add the write path"): Use recommended settings
+     * asks for the game's ResampleQuality 3 (FidelityFX), its Undo for the value before it back ([GameConfigWtf.Resample]). The ask is
+     * written into Config.wtf by the launcher at the next game start (GameConfigWtf.ensure, the game closed), then taken
+     * ([resampleTaken]); null = nothing asked. [resampleOurs]: the last start wrote FidelityFX for the recommended settings (its Undo then
+     * asks for the restore)
+     */
+    var resampleAsk: GameConfigWtf.Resample?
+        get() = prefs?.getString("resampleAsk", null)?.let { s -> GameConfigWtf.Resample.values().firstOrNull { it.name == s } }
+        set(v) { prefs?.edit()?.apply { if (v == null) remove("resampleAsk") else putString("resampleAsk", v.name) }?.apply(); changed() }
+    var resampleOurs: Boolean
+        get() = prefs?.getBoolean("resampleOurs", false) ?: false
+        set(v) { prefs?.edit()?.apply { if (v) putBoolean("resampleOurs", true) else remove("resampleOurs") }?.apply(); changed() }
+    /** the launcher: this start's Config.wtf took the ask */
+    fun resampleTaken(ask: GameConfigWtf.Resample) {
+        prefs?.edit()?.apply {
+            remove("resampleAsk")
+            if (ask == GameConfigWtf.Resample.FSR) putBoolean("resampleOurs", true) else remove("resampleOurs")
+        }?.apply()
+        changed()
+    }
+    var lowMemGraphicsStored: Boolean?
+        get() = prefs?.takeIf { it.contains("lowMemGraphics") }?.getBoolean("lowMemGraphics", false)
+        set(v) { prefs?.edit()?.apply { if (v == null) remove("lowMemGraphics") else putBoolean("lowMemGraphics", v) }?.apply(); changed() }
 
     /** the last game start's driver line (the launcher's watch writes it; the report reads it when no game started in this run) */
     var graphicsDriverRan: String?

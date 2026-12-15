@@ -238,11 +238,22 @@ object ThirdPartyAddons {
      * ModuleWelcomeOpen / DismissModuleWelcome and profile.moduleWelcome1125).
      * v1.15.14 since test 1573 (2026-12-03): the same five modules and saved variables, every name above still there; a cast at somebody
      * outside the group is now "/cast [help] <spell>" (PadMap's OV.mannersRead drops the conditional).
+     * v1.15.21 since test 1604 (2026-12-06): the same six folders and saved variables (MannersDB; MannersAchievementsDB), every name
+     * above still there (its module chooser now opens MannersOptions on its General page, still once per profile under
+     * profile.moduleWelcome1125), no new CVar or binding writes; a worn trinket of your own is "/use 13" or "/use 14", a bare /use
+     * that Smart Y never takes (OV.mannersOk: your own). Its Manners folder adds Fonts/ (four SIL OFL 1.1 fonts, each licence beside it).
+     * v1.15.23 since test 1606 (2026-12-07): the same six folders and saved variables, every name above still there, no new CVar or
+     * binding writes; in a fight Manners_Combat's cure button gains a secure spell button per party member who needs the cure (its own
+     * option, prompt.cureFightPeople), nothing PadMap reads.
+     * v1.15.25 since test 1610 (2026-12-08): the same six folders and saved variables, every name above still there (MannersPrompt,
+     * macrotext, MannersOptions, ModuleWelcomeOpen / DismissModuleWelcome, moduleWelcome1125 untouched), no new CVar or binding writes;
+     * the cure-in-a-fight person row's line and placement, the thank / companion emote echo counts, an options-window switch fix, and
+     * a battleground debug line (the game hides the team's buffs there), nothing PadMap reads.
      */
     val MANNERS = Addon(
         id = "manners", title = "Manners", what = "On Smart Y: buffs other players back, and those missing your buff",
-        by = "Sacha", license = "MIT", repo = "fpsacha/Manners", version = "1.15.14",
-        core = Pkg("v1.15.14", "Manners-v1.15.14.zip", 17_751_136L, "3f00e62a7bb93a34088b4c7a4b0bf12117c8fd48c3cb0137a75fa842a3945889",
+        by = "Sacha", license = "MIT", repo = "fpsacha/Manners", version = "1.15.25",
+        core = Pkg("v1.15.25", "Manners-v1.15.25.zip", 20_661_874L, "212bc5e01c5baa97f912b3a338b33bcdf034535d83caba4c4cab42ab4b3470a5",
             listOf("Manners", "Manners_Achievements", "Manners_Combat", "Manners_MyBuffs", "Manners_Pets", "Manners_Services"),
             follow = follow("v", "Manners-v")),
         space = Regex("""Manners(_\w+)?"""), scan = listOf("Manners"), needs = quoted("MannersPrompt", "macrotext"))
@@ -259,12 +270,15 @@ object ThirdPartyAddons {
      * Optional and OFF: nothing downloads until the player's Install. v2.1.0 from its own GitHub release (GitHub's size and digest; the
      * zip's one folder, ForeverLootSparkles, its .toc Interface 16001 and X-Curse-Project-ID 1729017); never inside our APK
      * (GPL-3.0: we do not redistribute it; its LICENSE goes in with its folder).
+     * v2.2.0 since test 1604 (2026-12-06; newer third-party versions go into a test build first): a French translation only (a new
+     * Locales.lua, loaded first, and the .toc's Notes-frFR); the same one folder, the same one CVar and the same 2.x SoftTarget
+     * put-back, no new CVar write, nothing about targeting or the interact key.
      */
     val SPARKLES = Addon(
         id = "foreverlootsparkles", title = "Loot Sparkles",
         what = "Keeps the loot sparkle on quest items, even after a graphics preset turns it off",
-        by = "Sven (conoar)", license = "GPL-3.0-or-later", repo = "svengabr/ForeverLootSparkles", version = "2.1.0",
-        core = Pkg("v2.1.0", "ForeverLootSparkles-v2.1.0-forever.zip", 27_113L, "84feef6c7096fce387880bad14c3ba8ede5b8882e4d90de076bd2287629d06af",
+        by = "Sven (conoar)", license = "GPL-3.0-or-later", repo = "svengabr/ForeverLootSparkles", version = "2.2.0",
+        core = Pkg("v2.2.0", "ForeverLootSparkles-v2.2.0-forever.zip", 28_288L, "b546e46b0bc1c70c6bfd506678f1ac7e82fe1be8814e0aeba9d06d7fac437aec",
             listOf("ForeverLootSparkles"), follow = follow("v", "ForeverLootSparkles-v", "-forever.zip")),
         space = Regex("""ForeverLootSparkles"""), scan = listOf("ForeverLootSparkles"),
         note = "Keeps the loot sparkle on quest items, even after a graphics preset turns it off. It turns on a game setting (loot " +
@@ -295,8 +309,24 @@ object ThirdPartyAddons {
         note = "While its smart mode is on it sets the game's frame rate: DS Forever's frame limit steps aside. Render size " +
             "and low-memory graphics stay yours. Type /fsg in the game to open it.")
 
+    /**
+     * LEVELSMITH (tsnider92/LevelSmith; all rights reserved, by Pythagorean): a step-by-step 1-300 leveling guide for the eight crafting
+     * professions, and its LevelSmith_DSForever bridge, which feeds the Professions room's guide card (its `lsguide` document). One
+     * package with both folders, LevelSmith-DSForever-<version>.zip, from its own GitHub releases (GitHub's size and digest); never
+     * inside our APK. Optional and OFF until the player's Install. What DS Forever reads from it (the bridge's "lsguide" document type)
+     * is checked in every package before it goes in. Its tags are the plain version ("1.4.0").
+     */
+    val LEVELSMITH = Addon(
+        id = "levelsmith", title = "LevelSmith",
+        what = "Step-by-step profession leveling, 1 to 300, in the Professions room's Guide tab; track it on Home",
+        by = "Pythagorean", license = "All rights reserved", repo = "tsnider92/LevelSmith", version = "1.13.0",
+        // 1.13.0 (2026-12-09, ours: the PR pinned 1.4.0): GitHub's size and digest; a TEST build first (the owner's rule)
+        core = Pkg("1.13.0", "LevelSmith-DSForever-1.13.0.zip", 144_548L, "aa8f5d9d1891ff42824314a9e50d5c06de364b0eefab50c5b159158d64b3968b",
+            listOf("LevelSmith", "LevelSmith_DSForever"), follow = follow("", "LevelSmith-DSForever-")),
+        space = Regex("""LevelSmith(_DSForever)?"""), scan = listOf("LevelSmith_DSForever"), needs = quoted("lsguide"))
+
     /** the registry as it ships (the off-device tests put [ALL] back to it) */
-    internal val PINNED: List<Addon> = listOf(SPOKEN, POLESTAR, QUESTTRAIL, MANNERS, SPARKLES, SMART_GRAPHICS)
+    internal val PINNED: List<Addon> = listOf(SPOKEN, POLESTAR, QUESTTRAIL, MANNERS, SPARKLES, SMART_GRAPHICS, LEVELSMITH)
     var ALL: List<Addon> = PINNED
         internal set                                            // the off-device test swaps in its own
 

@@ -29,6 +29,19 @@ object TalentsModel {
     const val PAD_SCHOOL_1 = 6       // 6, 7, 8 = school 1, 2, 3
     const val PAD_RESET = 9          // staged, like the game's own Reset "All"
     const val PAD_CLOSE_BOX = 10     // a touch on Cancel in a box the CONTROLLER opened: closes it (no game action)
+
+    /** issue 694: the line the room shows after A on a spec tab ([id] = the spec group asked for: 1 Primary, 2 Secondary) */
+    fun specNote(ok: Boolean, why: String?, id: Int?): String {
+        val name = if (id == 2) "Secondary" else "Primary"
+        if (ok) return "Switching to your $name spec"
+        return when (why) {
+            "combat" -> "Can't switch specs in combat"
+            "staged" -> "Apply or Undo your talent changes first"
+            "already" -> "Your $name spec is already active"
+            "not learned" -> "Learn a second spec first"
+            else -> "The game didn't switch specs"
+        }
+    }
     const val CELL_COLS = 4
     const val CELLS = 36
 
@@ -68,7 +81,7 @@ object TalentsModel {
         return Ctl(
             focus = c.optString("focus", "grid").ifEmpty { "grid" },
             tab = c.optInt("tab", 1).coerceIn(1, 3),
-            spec = c.optInt("spec", 1).coerceIn(1, 2),
+            spec = c.optInt("spec", 1).coerceIn(1, 3),     // 3 = the Legacy door (TalentsCtl c5)
             foot = c.optInt("foot", 1).coerceIn(1, 3),
             box = c.optString("box", "").takeIf { it == "apply" || it == "undo" },
             busy = c.optBoolean("busy", false),

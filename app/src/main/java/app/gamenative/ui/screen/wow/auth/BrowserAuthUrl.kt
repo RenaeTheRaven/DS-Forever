@@ -9,13 +9,25 @@ import java.util.Locale
 internal object BrowserAuthUrl {
     private const val MAX_URL_LENGTH = 16_384
     private const val MAX_TICKET_LENGTH = 2_048
-    private val navigationDomains = listOf("battle.net", "blizzard.com", "battlenet.com.cn", "blizzard.cn")
+    // "China only" (the user's ruling 2026-12-05): upstream's battlenet.com.cn and blizzard.cn are gone from every other region's list;
+    // only a China attempt shows China's pages, and only its exact hosts (ChinaSignIn.PAGE_HOSTS)
+    private val navigationDomains = listOf("battle.net", "blizzard.com")
 
-    fun isInitialUrl(value: String): Boolean = httpsHost(value)?.let { belongsTo(it, "battle.net") } == true
+    /**
+     * [china]: China (mainland) is this attempt's region (ChinaSignIn, opt-in): the challenge must be one of its EXACT hosts instead.
+     * Every other region: as before, byte for byte.
+     */
+    fun isInitialUrl(value: String, china: Boolean = false): Boolean =
+        if (china) httpsHost(value)?.let { it in ChinaSignIn.CHALLENGE_HOSTS } == true
+        else httpsHost(value)?.let { belongsTo(it, "battle.net") } == true
 
-    fun isNavigationUrl(value: String): Boolean = httpsHost(value)?.let { host ->
-        navigationDomains.any { belongsTo(host, it) }
+    /** [china]: China (mainland)'s attempt shows its exact page hosts only (ChinaSignIn.PAGE_HOSTS); every other region battle.net / blizzard.com */
+    fun isNavigationUrl(value: String, china: Boolean = false): Boolean = httpsHost(value)?.let { host ->
+        if (china) host in ChinaSignIn.PAGE_HOSTS else navigationDomains.any { belongsTo(host, it) }
     } == true
+
+    /** an https address's host alone (lowercase), for an error that names it; never the path or query. null = not one */
+    fun hostOf(value: String): String? = httpsHost(value)
 
     /** Only the main-frame callback may call this. Other URLs, including lookalike hosts, return null. */
     fun ticket(value: String): ByteArray? {

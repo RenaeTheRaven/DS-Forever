@@ -79,10 +79,14 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     private val pace: FramePace.Gate? = FramePace.gate(this) { vsyncFrame() }
     private fun vsyncFrame() = super.postInvalidateOnAnimation()
     override fun postInvalidateOnAnimation() { pace?.frame() ?: super.postInvalidateOnAnimation() }
+    /** fix/bottom-idle: the lab's split of the bottom screen's frames (BottomFrames: an event's redraw, not an animation's) */
+    override fun invalidate() { BottomFrames.poke("CastView"); super.invalidate(); TopWings.poke() }  // feat/app-wings: the top layer redraws with the band
 
     // =================================================================== model
 
     private class Btn {
+        /** m232 B BOUND: this is B's binding (its hold is Back): "Hold B Back" under it */
+        var holdBack = false
         var p = 0                  // 1..8: D-pad left/up/right/down, face left/top/right/bottom
         var s = 0                  // storage slot (0 = reserved / scripted)
         var k = ""                 // spell | item | macro | flyout | pet | fixed | "" (empty)
@@ -379,7 +383,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             PartyStrip.Kind.SPELL, PartyStrip.Kind.SMART -> {
                 val s = pic.spell!!
                 val b = partyBtns.getOrPut("s$src:${s.i}:${pic.lit}") {
-                    Btn().apply { p = src + 1; k = "spell"; id = s.id; icon = s.i; e = true; classify(this); unable = !pic.lit }
+                    Btn().apply { p = src + 1; k = "spell"; id = s.id; icon = s.i; e = true; classify(this); unable = !pic.lit; holdBack = src == 6 }
                 }
                 if (b.icon > 0 && b.shader == null) resolve(b, true)
                 b
@@ -393,9 +397,13 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
 
     /** the ZL / ZR plates (v13): 126 x 78 in Home's well look, the trigger's glyph 50 px 34 in, the chord spells 30 px round, 33 apart */
     private fun drawPartyPlates(c: Canvas) {
+        for (left in booleanArrayOf(true, false)) drawPartyPlate(c, left)
+    }
+    /** one of Party mode's ZL / ZR trigger plates ([drawPartyPlates]; feat/app-wings: the top screen's chip piece in Party mode) */
+    private fun drawPartyPlate(c: Canvas, left: Boolean) {
         val ps = width / FRAME_W
         val cfg = PartyModel.live.cfg
-        for (left in booleanArrayOf(true, false)) {
+        run {
             val l = if (left) 14f * ps else width - 140f * ps
             plateRect.set(l, partyPlateTop, l + 126f * ps, partyPlateTop + 78f * ps)
             val lit = PartyStrip.plateLit(left, padLt, padRt)
@@ -440,6 +448,16 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         set(v) { if (field != v) { roomMotionStart(field, v); field = v; roomBtns.fill(null); invalidate() } }
     var roomBarOn = false
         set(v) { if (field != v) { field = v; invalidate() } }
+    /**
+     * fix/loot-dpad-bar (the user on test 1603, 2026-12-06: "When looting the dpad shows the default buttons under the toolbar which should
+     * basically never show at all when ds toolbar is on"): the toolbar's want (the padmap's dpad.want). A loot window (any game window)
+     * makes the router step aside for it - dpad.on false, aside = the window - so [roomBarOn] fell and the game's D-pad slots 1-4 showed;
+     * while a window owns the pad ([barsUsable] false) the game's D-pad never fires those slots, so the toolbar keeps the D-pad then
+     */
+    var roomBarWant = false
+        set(v) { if (field != v) { field = v; invalidate() } }
+    /** the toolbar's pictures on the bare D-pad: the router holds it, or it is wanted and a window owns the pad (never the slots under it) */
+    fun roomBarLive(): Boolean = roomBarOn || (roomBarWant && !barsUsable)
     private val roomBtns = arrayOfNulls<Btn>(4)
 
     /**
@@ -457,7 +475,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     fun roomBarFade(v: Map<Int, String>?) { roomFadeNext = true; try { roomBar = v } finally { roomFadeNext = false } }
     private fun roomMotionStart(old: Map<Int, String>?, new: Map<Int, String>?) {
         roomMotionMs = 0L
-        if (!roomBarOn || old == null || new == null || layout == Layout.FULL) return
+        if (!roomBarLive() || old == null || new == null || layout == Layout.FULL) return
         if (old[1] == new[1] && old[3] == new[3]) return
         roomSwap = !roomFadeNext && old[1] == new[3] && old[3] == new[1]
         for (i in 0 until 4) roomPrev[i] = roomBtns[i]
@@ -557,14 +575,17 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         val box = RectF(14f, bot + 10f, maxRight - 14f, bot + 10f + TALK_PANEL_H)
         talkPanelBox.set(box)
         val layer = if (p.alpha < 255) c.saveLayerAlpha(RectF(box.left - 4f, box.top - 4f, box.right + 4f, box.bottom + 4f), p.alpha) else -1
-        UiKit.module(c, box)
+        // SINGLE SCREEN MODE's vision (docs/SINGLE_SCREEN_VISION.md: "SHEET 200 - short-lived plates (the hint plate, hold to talk's
+        // pop-up)"): over the game the panel is the SHEET glass with the ink edge, not the bottom screen's opaque well
+        if (SingleVision.on) UiKit.glass(c, box, SingleVision.Surface.SHEET) else UiKit.module(c, box)
         // the tabs: the Chat room's row (TabGaps, the hanging tabs, one label size that fits, each in its chat's colour)
         val sel = p.sel.coerceIn(0, p.tabs.size - 1)
         val rects = talkGaps.row(p.tabs.size, box.left + 10f, box.right - 10f, box.top + 14f, 68f, 210f, sel, host)
         val fitW = (rects.minOfOrNull { it.width() } ?: 0f) - 44f
-        val probe = UiKit.bodyPaint(28f, Color.WHITE)
+        // the vision's type scale: one size (SMALL 22) over the game, a long label cut with an ellipsis below - no shrink-to-fit
+        val probe = UiKit.bodyPaint(if (SingleVision.on) SingleType.SMALL else 28f, Color.WHITE)
         val labels = p.tabs.filter { it.key != "WHISPER" }.map { Tr.t(it.label) }
-        while (labels.any { probe.measureText(it) > fitW } && probe.textSize > 18f) probe.textSize -= 1f
+        if (!SingleVision.on) while (labels.any { probe.measureText(it) > fitW } && probe.textSize > 18f) probe.textSize -= 1f
         val hits = ArrayList<Pair<String, RectF>>(p.tabs.size)
         for ((i, t) in p.tabs.withIndex()) {
             val r = rects[i]
@@ -574,7 +595,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             val label = android.text.TextUtils.ellipsize(Tr.t(t.label), android.text.TextPaint(tp), fitW,
                 android.text.TextUtils.TruncateAt.END).toString()
             c.drawText(label, r.centerX(), r.centerY() + 10f, tp)
-            hits += t.key to RectF(r)
+            hits += t.id to RectF(r)                 // a whisper by its person (TalkTabs.Tab.id)
         }
         talkTabBoxes = hits
         UiKit.moveArrows(c, rects[sel], left = p.tabs.size > 1, right = p.tabs.size > 1, words = false)     // "Wrap around" (2026-11-17)
@@ -605,7 +626,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             UiKit.pad(c, UiKit.backGlyph(), tx + 8f + glyph * 1.5f + 10f, gy, glyph)
         }
         if (layer >= 0) c.restoreToCount(layer)
-        if (p.face.mode == TalkFace.Mode.LISTEN) host?.postInvalidateDelayed(33L)
+        if (p.face.mode == TalkFace.Mode.LISTEN) host?.redrawIn(33L)
     }
 
     private val pTalk by lazy { UiKit.bodyPaint(26f) }
@@ -674,9 +695,12 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         talkLineBox.set(box)
         val layer = l.alpha < 255
         if (layer) c.saveLayerAlpha(RectF(box.left - 4f, box.top - 4f, box.right + 4f, box.bottom + 4f), l.alpha)
-        pTalkDisc.style = Paint.Style.FILL; pTalkDisc.color = Color.argb(245, 6, 6, 10)
-        c.drawRect(box.left + 4f, box.top + 4f, box.right - 4f, box.bottom - 4f, pTalkDisc)
-        UiKit.border(c, box, "border_tooltip", 18f, Color.rgb(120, 120, 120))
+        if (SingleVision.on) UiKit.glass(c, box, SingleVision.Surface.SHEET)      // the vision: the SHEET glass over the game
+        else {
+            pTalkDisc.style = Paint.Style.FILL; pTalkDisc.color = Color.argb(245, 6, 6, 10)
+            c.drawRect(box.left + 4f, box.top + 4f, box.right - 4f, box.bottom - 4f, pTalkDisc)
+            UiKit.border(c, box, "border_tooltip", 18f, Color.rgb(120, 120, 120))
+        }
         VoiceUi.mic(c, box.left + pad + icon / 2f, box.centerY(), icon, l.colour, alpha = if (l.note) 170 else 255)
         val base = box.centerY() - (pTalk.ascent() + pTalk.descent()) / 2f
         var tx = box.left + pad + icon + 10f
@@ -701,7 +725,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             return barBtns[i] ?: Btn().apply { p = src + 1; k = "fixed"; e = true; special = if (i == 0) SP_ARROW_L else SP_ARROW_R }
                 .also { barBtns[i] = it }
         }
-        if (!roomBarOn || li != N || src > 3) return null
+        if (!roomBarLive() || li != N || src > 3) return null
         val what = roomBar?.get(src + 1) ?: return null
         roomBtns[src]?.let { if (it.icon > 0 && it.shader == null) resolve(it, false); return it }
         val b = Btn().apply {
@@ -760,11 +784,21 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     }
     /** remaining fraction of trigger place [key]'s cooldown, or -1 (none, or not a trigger layer's) */
     private fun trigCdLeft(key: Int, now: Long): Float {
-        val d = trigCdDur.getOrNull(key) ?: return -1f
-        if (d <= 0L) return -1f
+        val d = trigCdDur.getOrNull(key) ?: return fcNone()
+        if (d <= 0L) return fcNone()
         val left = trigCdStart[key] + d - now
-        return if (left > 0L) (left.toFloat() / d).coerceIn(0f, 1f) else -1f
+        return if (left > 0L) fcSaid(left, d, (left.toFloat() / d).coerceIn(0f, 1f)) else fcNone()
     }
+    /**
+     * COOLDOWN NUMBERS ([CdNumbers]; the user, 2026-12-05): a fight cooldown is handed to [drawSlot] as a fraction ([fightCd]); each helper
+     * that answers one ([trigCdLeft], [radialCmdCd], [holdCdLeft], [fightCdLeft]) also says its milliseconds left and in all here, so the
+     * slot can write its seconds. Plain fields (nothing made per frame); read by [drawSlot] only when its fightCd came from one of them
+     */
+    private var fcLeftMs = -1L
+    private var fcDurMs = -1L
+    private fun fcSaid(leftMs: Long, durMs: Long, frac: Float): Float { fcLeftMs = leftMs; fcDurMs = durMs; return frac }
+    private fun fcSaidS(leftS: Double, lenS: Double, frac: Float): Float = fcSaid((leftS * 1000.0).toLong(), (lenS * 1000.0).toLong(), frac)
+    private fun fcNone(): Float { fcLeftMs = -1L; fcDurMs = -1L; return -1f }
     /** tcd1: the fight-cooldown fraction for the slot drawn at layer [li], position [src] with override [fb]: the bare layer's fight
      *  faces (facecd), else a trigger layer's own slot or In-combat spell (trigcd); nothing for a command / Party mode / toolbar picture */
     private fun slotFightCd(li: Int, src: Int, fb: Btn?, now: Long): Float = when {
@@ -780,19 +814,19 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
      *  cast from the wheel), else a trigger layer's own (trigcd: ActionBar nbar37 resolves the place to the same spell) */
     private fun radialCmdCd(id: Int, li: Int, src: Int, now: Long): Float {
         val len = RadialModel.Cd.len(id)
-        if (len > 0.0) return (RadialModel.Cd.left(id) / len).toFloat().coerceIn(0f, 1f)
-        return if (li in 1 until STATE_LAYERS) trigCdLeft(li * 8 + src, now) else -1f
+        if (len > 0.0) RadialModel.Cd.left(id).let { l -> return fcSaidS(l, len, (l / len).toFloat().coerceIn(0f, 1f)) }
+        return if (li in 1 until STATE_LAYERS) trigCdLeft(li * 8 + src, now) else fcNone()
     }
 
     private fun holdCdLeft(key: Int, now: Long): Float {
-        val d = holdCdDur.getOrNull(key) ?: return -1f
+        val d = holdCdDur.getOrNull(key) ?: return fcNone()
         if (d <= 0L) {
-            val item = holdRefs?.get(key)?.takeIf { it.layer == "item" }?.key?.removePrefix("i:")?.toIntOrNull() ?: return -1f
+            val item = holdRefs?.get(key)?.takeIf { it.layer == "item" }?.key?.removePrefix("i:")?.toIntOrNull() ?: return fcNone()
             val len = ItemCd.len(item); val l = ItemCd.left(item)                // a bag item's hold: the item's own cooldown
-            return if (len > 0.0 && l > 0.0) (l / len).toFloat().coerceIn(0f, 1f) else -1f
+            return if (len > 0.0 && l > 0.0) fcSaidS(l, len, (l / len).toFloat().coerceIn(0f, 1f)) else fcNone()
         }
         val left = holdCdStart[key] + d - now
-        return if (left > 0L) (left.toFloat() / d).coerceIn(0f, 1f) else -1f
+        return if (left > 0L) fcSaid(left, d, (left.toFloat() / d).coerceIn(0f, 1f)) else fcNone()
     }
 
     /**
@@ -840,8 +874,16 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         val icon = Icons.get(ref.icon)
         val hst = ref.stateId?.let { fightStates[it] }
         val sw = holdCdLeft(key, now)
+        // THE ALTERNATE'S ALERT (the user on test 1636: "I set one up on my alternate for my y button ... the small circle for my Y
+        // button did not [light]"): the hold's own look (its place and side, SkillAlert.forPlace alt) round this small circle, sized for
+        // it, under the badge - while the hold spell is ready (its state's usable bit, off its own cooldown) or its buff check is missing
+        val alk = if (ba > 0.004f) SkillAlert.forPlace(li + 1, pos, alt = true, id = ref.stateId ?: 0,
+            usable = hst == null || hst.u == 1, cooling = (hst != null && hst.cd == 1) || sw > 0f) else null
+        if (alk != null) next = min(next, 33L)
         if (ba > 0.004f) {
-            val bs = if (ba < 1f) c.saveLayerAlpha(bx - 2f * r, by - 2f * r, bx + 2f * r, by + 2f * r, (255 * ba).toInt()) else -1
+            val lr = if (alk != null) SkillAlert.SMALL_GLOW * r else 2f * r
+            val bs = if (ba < 1f) c.saveLayerAlpha(bx - lr, by - lr, bx + lr, by + lr, (255 * ba).toInt()) else -1
+            alk?.let { SkillAlert.draw(c, bx, by, r, true, it, now, small = true) }
             HoldArt.badge(c, bx, by, r, icon, sw, lit = ch >= 0f, filter = hst?.let { HoldArt.stateFilter(it.u, it.m, it.r) })
             if (bs >= 0) c.restoreToCount(bs)
         }
@@ -1036,12 +1078,12 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     private fun fightCdLeft(src: Int, now: Long): Float {
         val d = fightCdDur[src]
         if (d <= 0L) {
-            val item = fightItems?.get(src + 1) ?: return -1f
+            val item = fightItems?.get(src + 1) ?: return fcNone()
             val len = ItemCd.len(item); val l = ItemCd.left(item)
-            return if (len > 0.0 && l > 0.0) (l / len).toFloat().coerceIn(0f, 1f) else -1f
+            return if (len > 0.0 && l > 0.0) fcSaidS(l, len, (l / len).toFloat().coerceIn(0f, 1f)) else fcNone()
         }
         val left = fightCdStart[src] + d - now
-        return if (left > 0L) (left.toFloat() / d).coerceIn(0f, 1f) else -1f
+        return if (left > 0L) fcSaid(left, d, (left.toFloat() / d).coerceIn(0f, 1f)) else fcNone()
     }
 
     /**
@@ -1234,12 +1276,12 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
 
     /** the fight spell drawn over base-layer face slot [src] (0-based), or null to draw the game's own button */
     private fun fightOverride(li: Int, src: Int): Btn? {
-        if (!fightFaceOn || li != N || src < 4 || src == 6) return null
+        if (!fightFaceOn || li != N || src < 4) return null                  // m232: B (src 6) too, while its binding is live
         val icon = fightFace?.get(src + 1) ?: return null
         if (icon <= 0) return null
         val cached = fightBtns[src]
         if (cached != null && cached.icon == icon) { if (cached.shader == null) resolve(cached, true); cached.rk = fightRanks?.get(src + 1) ?: 0; return cached }
-        val b = Btn().apply { p = src + 1; k = "spell"; this.icon = icon; e = true }
+        val b = Btn().apply { p = src + 1; k = "spell"; this.icon = icon; e = true; holdBack = src == 6 }
         classify(b)
         resolve(b, true)
         b.rk = fightRanks?.get(src + 1) ?: 0
@@ -1459,6 +1501,16 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         textAlign = Paint.Align.RIGHT; color = Color.BLACK
         style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND
     }
+    /** cooldown numbers ([CdNumbers]): the count's look, centred - white over a black edge */
+    private val pCdn = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER; color = Color.WHITE
+    }
+    private val pCdnEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER; color = Color.BLACK
+        style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND
+    }
     /** stale stream or inactive gamepad HUD: the whole bar goes grey */
     private val greyFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
     private val pGrey = Paint().apply {
@@ -1495,7 +1547,8 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     private val pathBadgeR = Path()
     private val pathPad = Path()
 
-    private val tick = Runnable { invalidate() }
+    /** the next timed frame (a sweep, a flash): an animation's frame for the lab's split (BottomFrames) */
+    private val tick = Runnable { BottomFrames.ask("CastView"); invalidate() }
     private val staleTick = Runnable { invalidate() }
     private val iconRetry = Runnable { resolveIcons(); invalidate() }
 
@@ -1533,11 +1586,38 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         else if (legacy.isNotEmpty()) { legacy = emptyArray(); legacyState = emptyArray() }
         if (fresh) {
             lastRxMs = now
+            beatKeptSaid = false
             removeCallbacks(staleTick)
             postDelayed(staleTick, STALE_MS + 50)
         }
         invalidate()
     }
+
+    /**
+     * b-face-away-grey (build 1587, the user: "when I stand there in combat and turn away it turns gray when I dont input anything"):
+     * the add-on's in-fight heartbeat (Core.lua core2: `{"type":"beat"}` every 15 s instead of the full snapshot, which is owed until
+     * the fight ends) says the stream is LIVE. In a fight the bar's state document goes out only when something on the bar changes; a
+     * player standing still facing away (the swings fail with "You are facing the wrong way!": no PLAYER_SWING, no new swing in hudS,
+     * no press, no GCD) changes nothing for 20 s and [STALE_MS] greyed the whole bar - both Wings and the band - as a dead stream.
+     * A beat keeps it live for [CastStale.BEAT_LIVE_MS]; a stream that really stops (no beat either) still greys. Main thread.
+     */
+    fun beat() {
+        if (Looper.myLooper() != Looper.getMainLooper()) { post { beat() }; return }
+        val now = SystemClock.elapsedRealtime()
+        // the probe for the next Thor read: once a stretch, the beat that kept a bar which would have greyed before (no bar document
+        // for over STALE_MS) - our own clock only
+        if (!beatKeptSaid && lastRxMs != 0L && now - lastRxMs > STALE_MS) {
+            beatKeptSaid = true
+            android.util.Log.i("WCLOG", "bar live: fight beat, no bar document ${now - lastRxMs} ms (was grey before 1588)")
+        }
+        val was = CastStale.stale(now, lastRxMs, lastBeatMs)
+        lastBeatMs = now
+        removeCallbacks(staleTick)
+        postDelayed(staleTick, CastStale.BEAT_LIVE_MS + 50)
+        if (was) invalidate()
+    }
+    private var lastBeatMs = 0L         // elapsedRealtime of the add-on's last in-fight beat (0 = none)
+    private var beatKeptSaid = false
 
     private fun parseHud(o: JSONObject, now: Long) {
         val h = Hud()
@@ -2512,6 +2592,10 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         return h.layers[li][src]?.c ?: -1
     }
 
+    /** HOLD TO EDIT HOME: ([x], [y]) in this view's px is one of the band's buttons (its touch-cast, at the release, a slow one too) -
+     *  never Home's hold */
+    fun touchButtonAt(x: Float, y: Float): Boolean = hitTest(x, y) >= 0
+
     private fun hitTest(x: Float, y: Float): Int {
         if (k <= 0f) return -1
         if (layout != Layout.FULL && hud != null) {
@@ -2652,7 +2736,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         val now = SystemClock.elapsedRealtime()
         var next = Long.MAX_VALUE
         val h = hud
-        val stale = lastRxMs != 0L && now - lastRxMs > STALE_MS
+        val stale = CastStale.stale(now, lastRxMs, lastBeatMs)
 
         if (h == null) {
             if (legacy.isEmpty()) {
@@ -2736,9 +2820,11 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             if (flash > 0f) flashing = true
             val px = if (drawCollapsed) COL_POS_X[pos] else POS_X[pos]
             val py = if (drawCollapsed) COL_POS_Y[pos] else POS_Y[pos]
+            alertSet = if (li < STATE_LAYERS) li + 1 else 0; pos0 = src          // m231: the place drawn (its own alert)
             next = min(next, drawSlot(c, pos, ox + px * k, oy - py * k, pos >= 4,
                 b, st, if (li < STATE_LAYERS) li * 8 + src else -1, now, pressed, flash, null,
                 if (li in 1 until STATE_LAYERS || (fb != null && isRadialCmd(fb))) slotFightCd(li, src, fb, now) else -1f))      // tcd1: the trigger layers' cooldowns; q9 a radial's
+            alertSet = 0
         }
         if (trig) drawTriggers(c, li, now, false)
         drawLegend(c, h)
@@ -2870,7 +2956,17 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
      * ring swaps to *-border-pressed; an expanded button keeps its size. [flash] (1 -> 0) is the
      * short bright flash right after a physical press.
      */
+    /** m231: the controller place the band's slot being drawn is ([alertSet] 1-4, 0 = not a place; [pos0] its Blizzard position 0-7) */
+    private var alertSet = 0
+    private var pos0 = 0
     private fun drawSlot(c: Canvas, pos: Int, cx: Float, cyIn: Float, circle: Boolean, b: Btn?,
+                         st: St?, memKey: Int, now: Long, pressed: Boolean, flash: Float,
+                         keyText: String?, fightCd: Float = -1f): Long {
+        val next = drawSlot0(c, pos, cx, cyIn, circle, b, st, memKey, now, pressed, flash, keyText, fightCd)
+        if (b?.holdBack == true && !drawCollapsed && keyText == null) drawHoldBack(c, cx, cyIn, b.p)  // m232: B's hold badge: the red Home swirl
+        return next
+    }
+    private fun drawSlot0(c: Canvas, pos: Int, cx: Float, cyIn: Float, circle: Boolean, b: Btn?,
                          st: St?, memKey: Int, now: Long, pressed: Boolean, flash: Float,
                          keyText: String?, fightCd: Float = -1f): Long {
         var next = Long.MAX_VALUE
@@ -2905,6 +3001,22 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             drawMask(c, if (circle) maskCiWide else maskSqWide, cx, cy, Color.argb((pulse * 230f).toInt(), 255, 214, 60))
             next = 33L
         }
+        // m230 THE SKILL ALERT (feat/ctl-skill-gear; the user, 2026-12-09: "visually alerts the player when the skill is ready, and
+        // usable"): in a fight, the button's spell (a fight face's own override, else its spell) with an alert set in the Controller
+        // room's In combat page wears its look while usable and off its cooldown (the add-on's plain flags; not the GCD), or - a buff's
+        // check - while the buff was missing at the fight's start (SkillAlert)
+        if (!empty && b != null) {
+            val sid = if (b.rk > 0) b.rk else if (b.k == "spell") b.id else 0
+            val usable = st == null || st.u == 1; val cooling = st != null && st.cd == 1
+            // m231 each button its own: a controller place's own look (the band's layer and position). The side (test 1636): the big
+            // face wears its PRESS's look only - a hold's look is its small circle's ([drawHold]); not a place (a takeover's face, a legacy
+            // key): none - never by spell (another button with the same spell is not this one)
+            val lkNow = if (alertSet > 0) SkillAlert.forPlace(alertSet, pos0 + 1, alt = false, id = sid, usable = usable, cooling = cooling) else null
+            lkNow?.let { lk ->
+                SkillAlert.draw(c, cx, cy, half, circle, lk, now)
+                next = min(next, 33L)
+            }
+        }
         // fix/cast-glow (the user: "on the not hold to cast buttons they don't glow at all when casting either and I want them to"): the
         // button whose spell is the cast running now wears hold to cast's casting gold - the checked ring (below) - over a steady soft
         // gold glow behind it, until the cast ends
@@ -2927,6 +3039,8 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         var sweep = -1f           // remaining fraction of a REAL sweep
         var est = -1f             // remaining fraction of the ESTIMATE
         var dim = false
+        var cdLeftS = -1.0        // cooldown numbers: the seconds left and in all of what the sweep shows (the GCD's: none)
+        var cdTotS = 0.0
         if (st != null && st.cd == 1 && !empty) {
             val nowS = now / 1000.0
             if (memKey >= 0) {
@@ -2934,6 +3048,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
                 if (!es.isNaN() && ed > 0.0 && nowS < es + ed) {
                     sweep = ((es + ed - nowS) / ed).toFloat().coerceIn(0f, 1f)
                     next = min(next, sweepFrameMs(ed))
+                    cdLeftS = es + ed - nowS; cdTotS = ed
                 }
             }
             if (sweep < 0f) {
@@ -2943,6 +3058,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
                     if (!s0.isNaN() && !d0.isNaN() && d0 > 0.0 && nowS < s0 + d0) {
                         est = ((s0 + d0 - nowS) / d0).toFloat().coerceIn(0f, 1f)
                         next = min(next, sweepFrameMs(d0))
+                        cdLeftS = s0 + d0 - nowS; cdTotS = d0
                     }
                 }
             }
@@ -2962,7 +3078,11 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             if (fightCdDashed) est = fightCd else sweep = fightCd
             dim = fightCdDashed
             next = min(next, 33L)
+            cdLeftS = fcLeftMs / 1000.0; cdTotS = fcDurMs / 1000.0                    // its helper said them as it answered
         }
+        // COOLDOWN NUMBERS (CastSettings.cdNumbers, off by default): the seconds over a cooling button - not the GCD's, not an empty or
+        // unusable one; the words kept by CdNumbers, the redraws the sweep's own
+        val cdWords = if (cdLeftS > 0.0 && !empty && (st == null || st.u == 1) && CastSettings.cdNumbers) CdNumbers.words(cdLeftS, cdTotS) else null
 
         // ---- content
         if (empty) {
@@ -3036,6 +3156,15 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
                 val r = iconHalf * 0.74f
                 rect.set(cx - r, cy - r, cx + r, cy + r)
                 c.drawArc(rect, -90f + 360f * (1f - est), 360f * est, false, pDash)
+            }
+            // cooldown numbers: the seconds in the middle of the icon, white over a dark edge, sized from the icon
+            if (cdWords != null) {
+                pCdn.textSize = iconHalf * 0.9f
+                pCdnEdge.textSize = pCdn.textSize
+                pCdnEdge.strokeWidth = iconHalf * 0.16f
+                val y = cy - (pCdn.ascent() + pCdn.descent()) / 2f
+                c.drawText(cdWords, cx, y, pCdnEdge)
+                c.drawText(cdWords, cx, y, pCdn)
             }
         }
 
@@ -3698,6 +3827,72 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     private val bandBox = FloatArray(3)
     private val roomFromBox = FloatArray(3)
 
+    /** feat/app-wings: one of the band's 8 slots ([drawBand]'s own body, shared with the top screen's Wings: [drawWing]); the next
+     *  redraw delay; [slotFlashing] set when its press flash runs */
+    private var slotFlashing = false
+    private fun drawBandSlot(c: Canvas, h: Hud, pos: Int, li: Int, now: Long): Long {
+        var next = Long.MAX_VALUE
+        val src = srcOf[pos]
+        // in a fight a D-pad In-combat spell beats DS Forever's layout picture (that press casts it)
+        // PARTY MODE first (PARTY_BUILD.md 4.3): its pictures beat every other override while it is on
+        val fb = partyOverride(h, src) ?: dpadFightOverride(li, src) ?: roomOverride(li, src) ?: fightOverride(li, src) ?: trigFightOverride(li, src) ?: commandOverride(li, src) ?: fishOverride(li, src)
+        if (fb != null && fb.icon > 0 && fb.shader == null) resolve(fb, pos >= 4)   // built now, at this frame's scale
+        val b = fb ?: h.layers[li][src]
+        val st = if (fb == null && li < STATE_LAYERS && hasState) state[li][h.indexOfPos[li][src]] else fightStateOf(fb, src)
+        // round 1533 (D3): a hold fired at its fill is UP for the game while still held - drawn as the game has it (popped up)
+        val pressed = !quietPresses && ((pos == pressedPos && now < pressedUntilMs) || ((held and (1 shl src)) != 0 && !HoldCast.forced(src + 1)))
+        val since = now - pressAtMs[src]
+        val flash = if (!quietPresses && since >= 0L && since < PRESS_FLASH_MS) 1f - since.toFloat() / PRESS_FLASH_MS else 0f
+        if (flash > 0f) slotFlashing = true
+        bandSlot(pos, bandBox)
+        val circle = pos >= 4
+        val scale = bandBox[2] / ((if (circle) 38f else 40f) * k)
+        // fix round 1: the toolbar's Left / Right picture in motion (a swap slides it in from the other slot, a change cross-fades)
+        val rk = if (fb != null && fb === roomBtns.getOrNull(src) && (src == 0 || src == 2)) roomMotionK(now) else null
+        var cx = bandBox[0]; var cy = bandBox[1]
+        if (rk != null) {
+            next = 0L
+            if (roomSwap) { bandSlot(2 - pos, roomFromBox); cx = lerp(roomFromBox[0], cx, rk); cy = lerp(roomFromBox[1], cy, rk) }
+            else roomPrev[src]?.let { pb ->
+                val ps = c.save(); c.translate(cx, cy); c.scale(scale, scale)
+                c.saveLayerAlpha(-60f * k, -60f * k, 60f * k, 60f * k, (255 * (1f - rk)).toInt())
+                drawSlot(c, pos, 0f, 0f, circle, pb, fightStateOf(pb, src), -1, now, false, 0f, null, -1f)
+                c.restoreToCount(ps)
+            }
+        }
+        val slotSave = c.save()
+        c.translate(cx, cy)
+        c.scale(scale, scale)
+        if (rk != null && !roomSwap) c.saveLayerAlpha(-60f * k, -60f * k, 60f * k, 60f * k, (255 * rk).toInt())
+        if (fb != null && fb.drawAlpha < 255) c.saveLayerAlpha(-60f * k, -60f * k, 60f * k, 60f * k, fb.drawAlpha)
+        // round 1533 (the user on test 1532: "When using hold to cast it will show the button glyph as red if the original spell was not
+        // usable, I want that to also shift with the ability that its showing casting so its not confusing"): under a takeover the tap's
+        // slot says nothing of its own - no proc halo round the hold's face, no count, its glyph in the HOLD spell's range (the takeover's
+        // face drawn over it has the rest: the hold spell's icon, shade and glyph)
+        val over = takeoverStateOver(src, li, now)
+        val stDraw = if (over != null) tapUnder.also { it.copyFrom(st); it.gl = 0; it.r = over.r; it.countText = null } else st
+        // feat/hold-morph: the TAP spell's art shrinks and fades as the hold spell's grows into the big face, and comes back with it
+        val tm = tapMorph(src, li, now)
+        val tapSave = if (tm > 0.001f) c.save() else -1
+        if (tm > 0.001f) {
+            val ts = HoldMorph.tapScale(tm); c.scale(ts, ts)
+            if (tm >= 0.999f) c.clipRect(0f, 0f, 0f, 0f)                                       // all gone: drawn into nothing
+            else c.saveLayerAlpha(-60f * k, -60f * k, 60f * k, 60f * k, (255 * HoldMorph.tapAlpha(tm)).toInt())
+        }
+        // the 1636 fix: Home's band is a place too (its own alert by place and side; it used to fall back to the by-spell list, which
+        // lit every button showing a spell some other place's hold had an alert on)
+        alertSet = if (li < STATE_LAYERS) li + 1 else 0; pos0 = src
+        next = min(next, drawSlot(c, pos, 0f, 0f, circle, b, stDraw,
+            if (li < STATE_LAYERS) li * 8 + src else -1, now, pressed, flash, null,
+            slotFightCd(li, src, fb, now)))                               // tcd1: a trigger layer's own (trigcd) too
+        alertSet = 0
+        if (tapSave >= 0) c.restoreToCount(tapSave)
+        next = min(next, drawTakeover(c, pos, src, li, circle, now))     // m195: a fired hold has the big face until its GCD ends
+        next = min(next, drawHold(c, pos, src, li, circle, b, now))         // m190 / m195: the hold spell's badge, its charge ring
+        c.restoreToCount(slotSave)
+        return next
+    }
+
     /**
      * SPEC part 5: the 8 slots at their table positions, each drawn by [drawSlot] at the fixed [BAND_K]
      * scale with the canvas scaled to its box, and the LB / RB plates. No label, page chips, legend or
@@ -3707,78 +3902,13 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         var next = Long.MAX_VALUE
         val li = layer
         var flashing = false
-        for (pos in 0 until 8) {
-            val src = srcOf[pos]
-            // in a fight a D-pad In-combat spell beats DS Forever's layout picture (that press casts it)
-            // PARTY MODE first (PARTY_BUILD.md 4.3): its pictures beat every other override while it is on
-            val fb = partyOverride(h, src) ?: dpadFightOverride(li, src) ?: roomOverride(li, src) ?: fightOverride(li, src) ?: trigFightOverride(li, src) ?: commandOverride(li, src) ?: fishOverride(li, src)
-            if (fb != null && fb.icon > 0 && fb.shader == null) resolve(fb, pos >= 4)   // built now, at this frame's scale
-            val b = fb ?: h.layers[li][src]
-            val st = if (fb == null && li < STATE_LAYERS && hasState) state[li][h.indexOfPos[li][src]] else fightStateOf(fb, src)
-            // round 1533 (D3): a hold fired at its fill is UP for the game while still held - drawn as the game has it (popped up)
-            val pressed = !quietPresses && ((pos == pressedPos && now < pressedUntilMs) || ((held and (1 shl src)) != 0 && !HoldCast.forced(src + 1)))
-            val since = now - pressAtMs[src]
-            val flash = if (!quietPresses && since >= 0L && since < PRESS_FLASH_MS) 1f - since.toFloat() / PRESS_FLASH_MS else 0f
-            if (flash > 0f) flashing = true
-            bandSlot(pos, bandBox)
-            val circle = pos >= 4
-            val scale = bandBox[2] / ((if (circle) 38f else 40f) * k)
-            // fix round 1: the toolbar's Left / Right picture in motion (a swap slides it in from the other slot, a change cross-fades)
-            val rk = if (fb != null && fb === roomBtns.getOrNull(src) && (src == 0 || src == 2)) roomMotionK(now) else null
-            var cx = bandBox[0]; var cy = bandBox[1]
-            if (rk != null) {
-                next = 0L
-                if (roomSwap) { bandSlot(2 - pos, roomFromBox); cx = lerp(roomFromBox[0], cx, rk); cy = lerp(roomFromBox[1], cy, rk) }
-                else roomPrev[src]?.let { pb ->
-                    val ps = c.save(); c.translate(cx, cy); c.scale(scale, scale)
-                    c.saveLayerAlpha(-60f * k, -60f * k, 60f * k, 60f * k, (255 * (1f - rk)).toInt())
-                    drawSlot(c, pos, 0f, 0f, circle, pb, fightStateOf(pb, src), -1, now, false, 0f, null, -1f)
-                    c.restoreToCount(ps)
-                }
-            }
-            val slotSave = c.save()
-            c.translate(cx, cy)
-            c.scale(scale, scale)
-            if (rk != null && !roomSwap) c.saveLayerAlpha(-60f * k, -60f * k, 60f * k, 60f * k, (255 * rk).toInt())
-            if (fb != null && fb.drawAlpha < 255) c.saveLayerAlpha(-60f * k, -60f * k, 60f * k, 60f * k, fb.drawAlpha)
-            // round 1533 (the user on test 1532: "When using hold to cast it will show the button glyph as red if the original spell was not
-            // usable, I want that to also shift with the ability that its showing casting so its not confusing"): under a takeover the tap's
-            // slot says nothing of its own - no proc halo round the hold's face, no count, its glyph in the HOLD spell's range (the takeover's
-            // face drawn over it has the rest: the hold spell's icon, shade and glyph)
-            val over = takeoverStateOver(src, li, now)
-            val stDraw = if (over != null) tapUnder.also { it.copyFrom(st); it.gl = 0; it.r = over.r; it.countText = null } else st
-            // feat/hold-morph: the TAP spell's art shrinks and fades as the hold spell's grows into the big face, and comes back with it
-            val tm = tapMorph(src, li, now)
-            val tapSave = if (tm > 0.001f) c.save() else -1
-            if (tm > 0.001f) {
-                val ts = HoldMorph.tapScale(tm); c.scale(ts, ts)
-                if (tm >= 0.999f) c.clipRect(0f, 0f, 0f, 0f)                                       // all gone: drawn into nothing
-                else c.saveLayerAlpha(-60f * k, -60f * k, 60f * k, 60f * k, (255 * HoldMorph.tapAlpha(tm)).toInt())
-            }
-            next = min(next, drawSlot(c, pos, 0f, 0f, circle, b, stDraw,
-                if (li < STATE_LAYERS) li * 8 + src else -1, now, pressed, flash, null,
-                slotFightCd(li, src, fb, now)))                               // tcd1: a trigger layer's own (trigcd) too
-            if (tapSave >= 0) c.restoreToCount(tapSave)
-            next = min(next, drawTakeover(c, pos, src, li, circle, now))     // m195: a fired hold has the big face until its GCD ends
-            next = min(next, drawHold(c, pos, src, li, circle, b, now))         // m190 / m195: the hold spell's badge, its charge ring
-            c.restoreToCount(slotSave)
-        }
+        slotFlashing = false
+        for (pos in 0 until 8) next = min(next, drawBandSlot(c, h, pos, li, now))
+        if (slotFlashing) flashing = true
         // Edit Home: the L / R plates (and their bumper glyphs) and the ZL / ZR chips fade out with the chrome, at 0 not drawn at all
         val plateA = (platesAlpha * 255f + 0.5f).toInt()
         val plateSave = if (plateA in 1..254) c.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), plateA) else c.save()
-        if (plateA > 0) for (side in 0..1) {
-            plateAt(side, plateBuf)
-            val px = plateBuf[0]; val py = plateBuf[1]; val unit = plateBuf[2]
-            drawPlate(c, h, side, px, py, unit)
-            if (layout == Layout.DIAMONDS && triggerStrip) {
-                // the bumper's own glyph at the plate's inner bottom corner (section 5): LB (right - 10, bottom - 9)
-                val ps = width / FRAME_W
-                val half = 19.5f * unit
-                val pb = py + 15.5f * unit
-                val gx = if (side == 0) px + half - 10f * ps else px - half + 10f * ps
-                UiKit.pad(c, if (side == 0) "${padSet()}_lshoulder" else "${padSet()}_rshoulder", gx, pb - 9f * ps, BUMPER_GLYPH * ps)
-            }
-        }
+        if (plateA > 0) for (side in 0..1) drawBandPlate(c, h, side)
         // Party mode: the ZL / ZR trigger PLATES (v13) in place of today's trigger words
         if (plateA > 0) {
             if (partyStrip && layout == Layout.DIAMONDS) drawPartyPlates(c)
@@ -3791,6 +3921,118 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         if (pressedPos >= 0 && now < pressedUntilMs) next = min(next, pressedUntilMs - now)
         return next
     }
+
+    /** the band's L / R plate [side] (0 = L) and (Diamonds' trigger strip) its bumper glyph ([drawBand]'s, shared with [drawWing]) */
+    private fun drawBandPlate(c: Canvas, h: Hud, side: Int) {
+        plateAt(side, plateBuf)
+        val px = plateBuf[0]; val py = plateBuf[1]; val unit = plateBuf[2]
+        drawPlate(c, h, side, px, py, unit)
+        if (layout == Layout.DIAMONDS && triggerStrip) {
+            // the bumper's own glyph at the plate's inner bottom corner (section 5): LB (right - 10, bottom - 9)
+            val ps = width / FRAME_W
+            val half = 19.5f * unit
+            val pb = py + 15.5f * unit
+            val gx = if (side == 0) px + half - 10f * ps else px - half + 10f * ps
+            UiKit.pad(c, if (side == 0) "${padSet()}_lshoulder" else "${padSet()}_rshoulder", gx, pb - 9f * ps, BUMPER_GLYPH * ps)
+        }
+    }
+
+    // ================================================================ feat/app-wings: THE BAND'S PIECES ON THE TOP SCREEN (TopWings)
+    /**
+     * THE APP DRAWS BOTH HALVES (the user, 2026-12-05: "I want the icons to literally look like they shift from the exact spots and size
+     * of the bottom screen to the top"; the pick "App draws both"): the top screen's Wings are THIS view's pieces - the D-pad's and the
+     * faces' diamonds (slots 0-3 / 4-7, [drawBandSlot]), the L / R plates ([drawBandPlate]) and the ZL / ZR chips (Party mode: its trigger
+     * plates) - painted into the top layer's canvas by the same code, bitmaps and state as the band itself (the cooldown sweeps and
+     * numbers, the proc glow, range red, the charge ring, the hold-cast takeover, the badges, usable / dim, presses). [wingSrc] = a
+     * piece's box on the band at rest (this view's px, the room its glow and badges draw into); [drawWing] maps that box onto [dst] at
+     * ONE scale (no stretch) and paints it. Draw only, main thread; the next redraw's delay as [drawBand]'s (0 = every frame,
+     * Long.MAX_VALUE = nothing runs)
+     */
+    fun wingSrc(p: WingsPlan.Piece, out: RectF): Boolean {
+        if (hud == null || layout == Layout.FULL || width <= 0 || height <= 0) { out.setEmpty(); return false }
+        when (p) {
+            WingsPlan.Piece.DPAD, WingsPlan.Piece.FACE -> {
+                val from = if (p == WingsPlan.Piece.DPAD) 0 else 4
+                out.setEmpty()
+                for (pos in from until from + 4) {
+                    bandSlot(pos, bandBox)
+                    // a slot's focus glow, its badges and the hold's big face reach past its box: 0.75 of its side each way
+                    val r = bandBox[2] * WING_SLOT_REACH
+                    if (out.isEmpty) out.set(bandBox[0] - r, bandBox[1] - r, bandBox[0] + r, bandBox[1] + r)
+                    else out.union(bandBox[0] - r, bandBox[1] - r, bandBox[0] + r, bandBox[1] + r)
+                }
+            }
+            WingsPlan.Piece.PLATE_L -> shoulderPlateRect(0, out)
+            WingsPlan.Piece.PLATE_R -> shoulderPlateRect(1, out)
+            WingsPlan.Piece.CHIP_L -> return triggerChipRect(0, out)
+            WingsPlan.Piece.CHIP_R -> return triggerChipRect(1, out)
+        }
+        return !out.isEmpty
+    }
+    private val wingBox = RectF()
+    /** feat/app-wings: a band slot's side (view px; the D-pad's first), 0 = no band now (TopWings.diamondScale) */
+    fun wingSlotSide(): Float {
+        if (hud == null || layout == Layout.FULL || width <= 0 || height <= 0) return 0f
+        bandSlot(0, bandBox)
+        return bandBox[2]
+    }
+
+    fun drawWing(c: Canvas, p: WingsPlan.Piece, dst: RectF, now: Long = SystemClock.elapsedRealtime()): Long {
+        val h = hud ?: return Long.MAX_VALUE
+        if (!wingSrc(p, wingBox) || dst.width() <= 0f || wingBox.width() <= 0f) return Long.MAX_VALUE
+        fonts()
+        val stale = CastStale.stale(now, lastRxMs, lastBeatMs)
+        val empty = h.layers.all { l -> l.all { it == null || it.empty } }
+        val grey = stale || (!h.ok && empty)
+        drawCollapsed = !barsUsable
+        var next = Long.MAX_VALUE
+        val save = c.save()
+        try {
+            c.translate(dst.left, dst.top)
+            val sc = dst.width() / wingBox.width()
+            c.scale(sc, sc)
+            c.translate(-wingBox.left, -wingBox.top)
+            if (grey) c.saveLayer(wingBox, pGrey)
+            when (p) {
+                WingsPlan.Piece.DPAD, WingsPlan.Piece.FACE -> {
+                    val from = if (p == WingsPlan.Piece.DPAD) 0 else 4
+                    val li = layer
+                    slotFlashing = false
+                    for (pos in from until from + 4) next = min(next, drawBandSlot(c, h, pos, li, now))
+                    if (slotFlashing) next = 0L
+                }
+                WingsPlan.Piece.PLATE_L -> drawBandPlate(c, h, 0)
+                WingsPlan.Piece.PLATE_R -> drawBandPlate(c, h, 1)
+                WingsPlan.Piece.CHIP_L, WingsPlan.Piece.CHIP_R -> {
+                    val left = p == WingsPlan.Piece.CHIP_L
+                    if (partyStrip) drawPartyPlate(c, left) else drawWingChip(c, left)
+                }
+            }
+        } finally { c.restoreToCount(save) }
+        if (grey) return Long.MAX_VALUE                                      // a dead stream does not animate (as the band)
+        if (FOCUS_MS - (now - focusAtMs) > 0) next = 0L
+        if (pressedPos >= 0 && now < pressedUntilMs) next = min(next, pressedUntilMs - now)
+        return next
+    }
+
+    /** one ZL / ZR chip at its rest spot under its bumper ([drawTriggerStrip]'s look), lit while held; on the top screen each chip stays
+     *  its own piece (the band's both-held join into the middle is the band's alone) */
+    private fun drawWingChip(c: Canvas, left: Boolean) {
+        val ps = width / FRAME_W
+        val cy = height - stripH() - TRIG_BOTTOM * ps
+        val hw = TRIG_W * ps / 2f; val hh = TRIG_H * ps / 2f
+        val cx = if (left) TRIG_X * ps else width - TRIG_X * ps
+        val on = chordIconsOn()
+        chipRect.set(cx - hw, cy - hh, cx + hw, cy + hh)
+        if (left) triggerOrIcon(c, "${padSet()}_ltrigger", barsUsable && padLt, 255, if ((on and ClassChord.ICON_ZL) != 0) chordIcon(true) else null)
+        else triggerOrIcon(c, "${padSet()}_rtrigger", barsUsable && padRt, 255, if ((on and ClassChord.ICON_ZR) != 0) chordIcon(false) else null)
+    }
+
+    /**
+     * feat/app-wings: the top layer redraws when the band would ([TopWings.poke]: a new document, a press, a held trigger - every
+     * invalidate of this view), so the top screen's pieces show the same state the band does, in the same frame
+     */
+    // (the one invalidate override is at the top of the class: the lab's count, then TopWings.poke)
 
     /** the band's L / R shoulder plate [side] (0 = L): (centre x, centre y, scale of its 39 x 31 unit plate) in view px into [out] */
     private fun plateAt(side: Int, out: FloatArray) {
@@ -4848,6 +5090,18 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         }
     }
 
+    /** m232 B BOUND: under B's binding the cue that its hold is Back ("Hold B Back", where B's red Back showed) */
+    /** m232 B BOUND (the user on test 1634: "For the hold b back it should show the little red home spiral as its hold icon"): B's hold
+     *  badge, as any button's hold spell wears it ([drawSetHold]'s corner and size), with the bar Home button's red swirl in it */
+    private fun drawHoldBack(c: Canvas, cx: Float, cy: Float, drawn: Int) {
+        val s = c.save()
+        c.translate(cx, cy)
+        val iconHalf = 38f * k / 2f - 3f * k
+        val (ox, oy) = HoldArt.outer(drawn)
+        HoldArt.badge(c, ox * 0.703f * iconHalf, oy * 0.581f * iconHalf, 0.486f * iconHalf, HoldArt.bBackIcon(), -1f, lit = false)
+        c.restoreToCount(s)
+    }
+
     /** the controller reader is down: a small crossed-out pad, top right */
     private fun drawPadOff(c: Canvas) {
         c.save()
@@ -4967,6 +5221,8 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         private const val FR = 4; private const val HO = 5; private const val SC = 6
         private const val LAYERS = 7
         private const val STATE_LAYERS = 4
+        /** m232: B's cue under its binding, and how far below the slot's middle it sits (dp before k) */
+        const val HOLD_B_BACK = "Hold B Back"
         private val LAYER_KEYS = arrayOf("n", "lt", "rt", "lr", "fr", "ho", "sc")
 
         // ActionBarStyles.lua, expanded bar: D-pad squares 40u (L, U, R, D), face circles 38u (L, T, R, B)
@@ -5023,7 +5279,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
 
 
         private const val ATTACK_SPELL = 6603
-        private const val STALE_MS = 20_000L
+        private const val STALE_MS = CastStale.STALE_MS
         /** hold to talk's line under the D-pad, px tall */
         const val TALK_LINE_H = 64f
         /** hold to talk's pop-up: the tabs, the big microphone, the words */
@@ -5031,6 +5287,8 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         private const val TRIG_X = 76f           // frame px (1240 wide): a chip's centre under its bumper (UI Art)
         private const val TRIG_BOTTOM = 60f      // ... and its centre this far above the band's bottom
         private const val TRIG_W = 84f; private const val TRIG_H = 56f
+        /** feat/app-wings: a slot's drawn reach past its centre (its focus glow, badges, the hold's big face), a share of its side */
+        private const val WING_SLOT_REACH = 0.75f
         private const val TRIG_JOIN = 64f        // both held: each chip this far from the centre
         private const val TRIG_PLUS = 30f        // the "+" between them
         private const val TRIG_IN_MS = 180f; private const val TRIG_OUT_MS = 150f
@@ -5093,7 +5351,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
 
         /** one background thread for every CastView's art decoding (see loadArt) */
         private val ART_EXEC: ExecutorService = Executors.newSingleThreadExecutor { r ->
-            Thread(r, "cast-art").apply { isDaemon = true }
+            Thread({ BgThreads.lower(); r.run() }, "cast-art").apply { isDaemon = true }   // fix/app-contention: background priority (BgThreads), the game and our UI first
         }
 
         /** one art file, decoded, its metal in the theme's ([metal]; ThemePresets.isCastMetal) and ink-measured; ART_EXEC only; null
@@ -5635,6 +5893,21 @@ internal object ClassPetKeys {
         for (s in 0 until SPOTS) if (on(bit(s, nintendo)) && spots.getOrElse(s) { -1 } >= 0) t += spots[s]
         return Press(t, on(PICK_BIT) && !pickToggles(spots, nintendo), on(X_BIT) && !isPet(spots))
     }
+}
+
+/**
+ * b-face-away-grey (1588): when the bars count the add-on's stream as dead (the whole bar greyed, a dead stream does not animate). The
+ * bar's own state document ([lastRxMs]) older than [STALE_MS] AND no in-fight beat ([lastBeatMs], Core.lua's `beat`: sent every 15 s
+ * while InCombatLockdown holds the full heartbeat back) within [BEAT_LIVE_MS]. Out of a fight the heartbeat re-sends the bar's state
+ * every 15 s itself, so the bar's own clock decides there as before. Times are elapsedRealtime ms; 0 = never. Pure: CastStaleTest.
+ */
+internal object CastStale {
+    const val STALE_MS = 20_000L
+    /** a beat keeps the bar live this long: two of Core's 15 s beats with room (and the stutter lab's half-rate 30 s beat) */
+    const val BEAT_LIVE_MS = 35_000L
+
+    fun stale(now: Long, lastRxMs: Long, lastBeatMs: Long): Boolean =
+        lastRxMs != 0L && now - lastRxMs > STALE_MS && (lastBeatMs == 0L || now - lastBeatMs > BEAT_LIVE_MS)
 }
 
 /**

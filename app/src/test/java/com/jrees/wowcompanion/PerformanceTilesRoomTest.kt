@@ -143,7 +143,7 @@ class PerformanceTilesRoomTest {
         assertTrue(gb.parts.single() === r.perf)
         val t = tiles(r)
         assertEquals(listOf(PerformanceTileModel.LIMIT, PerformanceTileModel.FG, PerformanceTileModel.MEM, PerformanceTileModel.INDOOR,
-            PerformanceTileModel.STREAM), t.keys.toList())
+            PerformanceTileModel.STREAM, PerformanceTileModel.SLEEP), t.keys.toList())
         assertEquals(1, t.values.take(4).map { it.top }.distinct().size)
         assertEquals(16f, t.getValue(PerformanceTileModel.LIMIT).left, 0.5f)
         assertEquals(W - 16f, t.getValue(PerformanceTileModel.INDOOR).right, 0.5f)
@@ -151,7 +151,7 @@ class PerformanceTilesRoomTest {
         // every tile is a stop, Stream settings too while streaming is off (Local: dimmed, A opens its one-line page)
         val stops = r.pad.targetBoxes()
         for ((id, b) in t) assertTrue("$id is a stop", stops.any { it == b })
-        assertEquals(5, stops.size)
+        assertEquals(6, stops.size)
         // another tab and back: the Performance band is closed
         open(r, PerformanceTileModel.MEM)
         r.show(SettingsTabs.Tab.GENERAL); r.show(SettingsTabs.Tab.PERFORMANCE); lay(r)
@@ -161,7 +161,7 @@ class PerformanceTilesRoomTest {
     /** the stream's side of the band (StreamTop's in the app): what it was told, and a test's rows on demand */
     private class FakeLink(var q: com.jrees.wowcompanion.stream.StreamQuality = com.jrees.wowcompanion.stream.StreamQuality(),
                            val can120: Boolean = false) : StreamSettingsLink {
-        var opens = 0; var closes = 0; var tests = 0; var test: StreamTest? = null; var restarts = false
+        var opens = 0; var closes = 0; var tests = 0; var pairs = 0; var test: StreamTest? = null; var restarts = false
         val changes = ArrayList<com.jrees.wowcompanion.stream.StreamQuality>()
         override fun quality() = q
         override fun can120(q: com.jrees.wowcompanion.stream.StreamQuality) = can120
@@ -171,6 +171,7 @@ class PerformanceTilesRoomTest {
         override fun test() { tests++ }
         override fun tested() = test
         override fun restartsOnClose() = restarts
+        override fun pairAnother() { pairs++ }
     }
 
     /**
@@ -190,7 +191,7 @@ class PerformanceTilesRoomTest {
             r.pad.onLeave = { left = true }
             r.perf.requestLayout(); lay(r)
             assertEquals(listOf(PerformanceTileModel.LIMIT, PerformanceTileModel.FG, PerformanceTileModel.MEM, PerformanceTileModel.INDOOR,
-                PerformanceTileModel.STREAM), r.perf.tileIds())
+                PerformanceTileModel.STREAM, PerformanceTileModel.SLEEP), r.perf.tileIds())
             val t = tiles(r)
             val st = t.getValue(PerformanceTileModel.STREAM)
             assertEquals(16f, st.left, 0.5f)
@@ -235,6 +236,8 @@ class PerformanceTilesRoomTest {
             assertTrue(r.perf.bandBox()!!.height() > h0)
             assertTrue("Test waits while it runs", PerformanceTileModel.lines(PerformanceTileModel.STREAM, r.perf.state()).last().off == setOf(1))
             tapLine(PerformanceTileModel.L_TOOLS, 0); assertEquals(com.jrees.wowcompanion.stream.StreamQuality(), link.q)
+            assertEquals("Pair another PC is the tools' third press", "Pair another PC",
+                PerformanceTileModel.lines(PerformanceTileModel.STREAM, r.perf.state()).last().words[2])
             // B: the band closes (the stream told), the cursor back on the tile; then the tab row, then Home
             press(r, "PAD2")
             assertNull(r.perf.openTile)
@@ -255,6 +258,13 @@ class PerformanceTilesRoomTest {
             press(r, "PADLSHOULDER")
             assertNull(r.perf.openTile); assertEquals(2, link.closes)
             // the stream gone (back to Local): an open band closes with it
+            r.openStreamSettings(); lay(r)
+            assertEquals(PerformanceTileModel.STREAM, r.perf.openTile)
+            // issue 688: Pair another PC closes the band (the controller back to the top screen's code entry) and tells the stream
+            tapLine(PerformanceTileModel.L_TOOLS, 2)
+            assertEquals(1, link.pairs)
+            assertNull("the band closes for the top screen's code entry", r.perf.openTile)
+            assertEquals(3, link.closes)
             r.openStreamSettings(); lay(r)
             assertEquals(PerformanceTileModel.STREAM, r.perf.openTile)
             SetupBridge.streamSettings = null
@@ -426,12 +436,13 @@ class PerformanceTilesRoomTest {
         open(r, PerformanceTileModel.LIMIT)
         assertEquals(PerformanceTileModel.LIMIT, r.perf.openTile)
         val b = bandButtons(r)
-        // 30 / 40 / 60 / Off, then Render size's 1080p / 900p / 720p (2026-11-27)
-        assertEquals("30 / 40 / 60 / Off and 1080p / 900p / 720p", FrameGen.LIMITS.size + RenderSize.CHOICES.size, b.size)
+        // feat/recommended-settings: Use recommended settings first (its Undo no stop before a press); 30 / 40 / 60 / Off, then Render
+        // size's 1080p / 900p / 720p (2026-11-27)
+        assertEquals("Use recommended settings, 30 / 40 / 60 / Off and 1080p / 900p / 720p", 1 + FrameGen.LIMITS.size + RenderSize.CHOICES.size, b.size)
         for (x in b) assertTrue(x.height() >= 110f)
         val was = FrameGen.fpsLimit
         val k = if (was == 60) 0 else 1
-        tap(r.perf, b[k].centerX(), b[k].centerY()); lay(r)
+        tap(r.perf, b[1 + k].centerX(), b[1 + k].centerY()); lay(r)
         assertEquals(FrameGen.LIMITS[k], FrameGen.fpsLimit)
         FrameGen.askLimit(was)
         // A on another tile moves the band
@@ -465,6 +476,35 @@ class PerformanceTilesRoomTest {
         // a tap outside the band closes it
         tap(r.perf, 600f, r.perf.height - 20f); lay(r)
         assertNull(r.perf.openTile)
+    }
+
+    /**
+     * feat/recommended-settings (the user, 2026-12-06): the Frame limit band's first line - one tap sets the recommended set (no Smart
+     * Graphics here, a Lossless.dll: frame generation on 2x performance), the status line lists it, Undo puts everything back
+     */
+    @Test fun useRecommendedSettingsAndUndo() {
+        val r = room()
+        RecommendedSettings.reset()
+        dll(true)
+        val limit = FrameGen.fpsLimit; val render = Settings.renderSizeStored; val low = Settings.lowMemGraphicsStored
+        val fg = FrameGen.snapshot()
+        open(r, PerformanceTileModel.LIMIT)
+        val use = bandButtons(r).first()
+        tap(r.perf, use.centerX(), use.centerY()); lay(r)
+        assertEquals(30, FrameGen.fpsLimit); assertEquals(720, Settings.renderSize); assertTrue(Settings.renderSizePicked)
+        assertTrue(Settings.lowMemGraphics)
+        assertTrue(FrameGen.enabled); assertEquals(2, FrameGen.multiplier); assertTrue(FrameGen.performance)
+        val parts = PerformanceTileModel.statusParts(PerformanceTileModel.LIMIT, r.perf.state())
+        assertEquals(listOf("Set: 30 fps", "720p", "Low-memory on", "Frame generation 2x", "Resample: FidelityFX", "From the next game start"), parts)
+        // Undo is a stop now, beside the button
+        val undo = bandButtons(r)[1]
+        assertEquals(use.top, undo.top, 0.5f)
+        tap(r.perf, undo.centerX(), undo.centerY()); lay(r)
+        assertEquals(limit, FrameGen.fpsLimit); assertEquals(render, Settings.renderSizeStored); assertEquals(low, Settings.lowMemGraphicsStored)
+        assertEquals(fg, FrameGen.snapshot())
+        assertNull(RecommendedSettings.shown())
+        assertEquals("no Undo after it", 1 + FrameGen.LIMITS.size + RenderSize.CHOICES.size, bandButtons(r).size)
+        RecommendedSettings.reset()
     }
 
     /** Restart only while a change waits for the running game; it calls the host's restart */

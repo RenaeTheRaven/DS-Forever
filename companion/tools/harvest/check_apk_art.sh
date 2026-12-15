@@ -26,10 +26,14 @@ PICS=$(printf '%s\n' "$LIST" | grep -E '^assets/.*\.(png|webp|jpg|jpeg|tga|ktx|d
     | grep -v -E '^assets/inputcontrols/' \
     | grep -v -E '^assets/harvest/[a-z0-9_]+\.json$|^assets/harvest/(orig|own)/|^assets/own/' \
     | grep -v -E '^assets/ui/npc_kinds\.json$' \
+    | grep -v -E '^assets/dungeons/dungeons\.json$'     | grep -v -E '^assets/thirdparty/sreyes/(ruins-of-lordaeron|city-of-dalaran|hall-of-thanes|excavation-site-wetlands)\.jpg$' \
     | grep -v -E '^assets/companion/i18n/[a-z]{2}\.json$' \
     | grep -v -E '^assets/companion/single_layout_default\.json$' \
     | grep -v -E '^assets/[a-z_]+_download\.json$|^assets/(common_dlls|gpu_cards)\.json$' \
     | grep -v -E '^assets/(lsfg_vk|wincomponents)/' || true)          # GameNative's runtime component manifests
+# assets/thirdparty/sreyes: THIRD-PARTY, CREDITED, NOT GAME-DERIVED - Santiago Reyes's own published maps (Atlas de Azeroth: Forever),
+# shipped byte for byte with his watermark and credits, under his published terms (THIRD_PARTY_NOTICES, SreyesMaps.kt; the user's pick
+# 2026-12-09 "His maps + ours for the rest"). Exactly these four files; SreyesMapsTest pins their sha256.
 # what is already listed as game-derived is not repeated
 [ -n "$BAD" ] && PICS=$(printf '%s\n' "$PICS" | grep -v -x -F "$BAD" || true)
 echo "APK: $APK"
@@ -37,8 +41,8 @@ echo "assets: $(printf '%s\n' "$LIST" | grep -c '^assets/') files; recipes: $(pr
 FAIL=0
 if [ -n "$BAD" ]; then echo "GAME-DERIVED (must not ship):"; printf '%s\n' "$BAD" | sed 's#/[^/]*$#/…#' | sort | uniq -c | head -20; FAIL=1; fi
 if [ -n "$PICS" ]; then echo "NOT ON THE ALLOW-LIST (check each, then allow it here if it is ours):"; printf '%s\n' "$PICS" | head -30; FAIL=1; fi
-# the add-on's own Media: our D icon, the compass band, the world markers and the blank cursor (pad12, a transparent 32x32), the target arrow (uf18, tools/make_world_markers.py arrow), the HUD rim hud_rim_2/4/8/16 (uf20 / uf21, tools/make_hud_rim.py), the Top-screen Wings plates / reticles / glow wings_plate, wings_plate_held, wings_ret_friendly/hostile/shortcuts, wings_glow (nbar17, tools/make_wings_plate.py: drawn from the band's own vector paths, reads no files) (our own art: tools/make_compass_band.py, tools/make_world_markers.py)
-MEDIA=$(printf '%s\n' "$LIST" | grep -E '^assets/companion/addons/[^/]+/Media/' | grep -vE '(ds_forever_icon|compass_band|marker_ring|marker_beam|marker_pin|marker_diamond|quest_disc|tint_glow|cursor_blank|target_arrow|hud_rim_(2|4|8|16)|wings_(plate|plate_held|ret_friendly|ret_hostile|ret_shortcuts|glow))\.tga$' || true)
+# the add-on's own Media: our D icon, the compass band, the world markers and the blank cursor (pad12, a transparent 32x32), the target arrow (uf18, tools/make_world_markers.py arrow), the HUD rim hud_rim_2/4/8/16 (uf20 / uf21, tools/make_hud_rim.py), the Top-screen Wings plates / reticles / glow wings_plate, wings_plate_held, wings_ret_friendly/hostile/shortcuts, wings_glow (nbar17, tools/make_wings_plate.py: drawn from the band's own vector paths, reads no files) (our own art: tools/make_compass_band.py, tools/make_world_markers.py); home_red_swirl (feat/ctl-skill-gear: bind B's hold icon, 64x64 from our own assets/harvest/own/home_live_red_base.png)
+MEDIA=$(printf '%s\n' "$LIST" | grep -E '^assets/companion/addons/[^/]+/Media/' | grep -vE '(ds_forever_icon|compass_band|marker_ring|marker_beam|marker_pin|marker_diamond|quest_disc|tint_glow|cursor_blank|target_arrow|hud_rim_(2|4|8|16)|wings_(plate|plate_held|ret_friendly|ret_hostile|ret_shortcuts|glow)|home_red_swirl)\.tga$' || true)
 if [ -n "$MEDIA" ]; then echo "ADD-ON MEDIA other than ours:"; printf '%s\n' "$MEDIA"; FAIL=1; fi
 # OUR OWN required art must BE in the APK (the user on h1: the swirl was missing on a fresh install): tools/harvest/own_art.txt
 OWN=$(dirname "$0")/own_art.txt

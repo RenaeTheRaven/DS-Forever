@@ -23,6 +23,11 @@ import kotlin.math.sign
  *   LIST  D-pad up / down: the rows; left: back to the map. A: a header opens / closes its group, a quest is tracked + focused.
  *         X: track or untrack. Y on a quest: its options, the game's quest-log menu ([questOptions]; the user after b108: "When
  *         browsing the quests pane, Y should have a more options on the quest like with wow to share and abandon quests"). B: Home.
+ *   THE QUEST PANEL (A on a quest marker; the view's QuestPanel): its A / X / Y on its own quest, B closes it. The D-pad is never its
+ *         (fix/maplist-up, the user's pick "Always to the list" after 1.0.49's "Pressing up on the dpad in my map home menu is not
+ *         letting me scroll up on the quests like it should?"): D-pad right is the quest list with it open too (no "Into the quest"),
+ *         the panel follows the list's quest (a header row leaves it), and its text scrolls on the right stick while it is longer than
+ *         its box (the zoom then; LB / RB still zoom).
  * A menu (Show:, More actions / a breadcrumb's list, a quest's options, Abandon's question) takes the keys first while it is open
  * (the view; [menuMove] for the lists).
  */
@@ -59,6 +64,8 @@ object MapRoomKeys {
         object PinFocus : Do()
         /** X on the pin's list row: it goes */
         object PinClear : Do()
+        /** D-pad down on the map (feat/dungeon-atlas): the Dungeons mode ([DungeonAtlasPane]) */
+        object Dungeons : Do()
     }
 
     /**
@@ -113,7 +120,9 @@ object MapRoomKeys {
             // the user after b109: "remove the up and down dpad for map level" (reversing b107's layers on up / down): the map's
             // layers change with A / X only, the game's way; up, down and left do nothing on the map (the game's up / down toggle its
             // full-screen map, which the room does not have)
-            "PADDUP", "PADDDOWN", "PADDLEFT" -> Do.None
+            // feat/dungeon-atlas (the user, 2026-12-07: a Dungeons mode in the Map room): D-pad down opens it
+            "PADDUP", "PADDLEFT" -> Do.None
+            "PADDDOWN" -> Do.Dungeons
             "PADDRIGHT" -> if (c.listHasQuests) Do.ToList else Do.None
             // the user on test61: "Selecting a zone with A opens that zone's quests", "Selecting a quest with A opens that quest in the
             // quest panel" (Track / Focus are the panel's and the list's now); "Change X to show / hide quests" - the SIDE BAR (after
@@ -201,7 +210,7 @@ object MapRoomKeys {
         SET_PIN, CLEAR_PIN }
 
     /** the map side's legend, the current mapping (the user on test61: "the glyphs need to be updated"): A Open / Open quest, X Show /
-     *  Hide quests (the side bar; not on the world), Y More actions, B Back, the right stick up / down Zoom (LB / RB still step it; the
+     *  Hide quests (the side bar; not on the world), Y More actions, the right stick up / down Zoom (LB / RB still step it; the
      *  user after test12: "the Right stick Icon with little white arrows over and under it"), D-pad right Quests */
     fun legend(c: Ctx): List<Prompt> {
         val out = ArrayList<Prompt>()
@@ -215,7 +224,7 @@ object MapRoomKeys {
         if (c.sideBarHere) out += if (c.sideBarOn) Prompt.HIDE_QUESTS else Prompt.SHOW_QUESTS
         if (c.hasParent) out += Prompt.MORE
         out += Prompt.ZOOM
-        out += Prompt.BACK
+        // (no BACK: B is Home on the map, the room bar's swirl carries it; the user: "The back glyph in the map room is redundant")
         if (c.listHasQuests) out += Prompt.QUESTS
         return out
     }

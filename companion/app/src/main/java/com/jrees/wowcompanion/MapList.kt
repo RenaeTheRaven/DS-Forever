@@ -8,10 +8,17 @@ import kotlin.math.abs
  * sorted by Current zone->Class/Profession quests->closest to current level. above the quests should be my own Character Portrait".
  *
  *   [Item.Me]         the player's portrait (highlighted: the map centres on the player; A: the game's own player menu)
+ *   [Item.Member]     the party's members (2026-12-12), each a row: A puts the custom pin on them, and it follows them
  *   [Item.PsHead]     pg1 / D6: "Polestar · No guide" (or the guide's zone) while Polestar has no row - a header, not a cursor stop
  *   [Item.Polestar]   Polestar's objective, the light blue row (its own ribbon heads it: "Polestar · <zone>")
  *   [Item.Pin]        the custom pin ([CustomPin]): "Custom pin", its zone and distance; A focus / unfocus, X clear
  *   [Item.Tracked]    the tracked quests, as before (their order is the view's: the focused one on top)
+ *   [Item.Recipe]     the tracked recipes ([TrackedRecipes]; the user, 2026-12-08: "The track recipe button should track it in our quests
+ *                     tracker"): under the tracked quests; A opens it in the Professions room, X untracks it
+ *   [Item.Guide]      the tracked LevelSmith guide ([TrackedTasks]; the user, 2026-12-10: "it makes sense for us to be able to track
+ *                     things like the guied in professions"): beside the tracked recipes; A opens its Guide tab, X untracks it
+ *                     THE FOCUSED TASK (the same request: "that tracking should become the active focused ttask/quest on the home"): the
+ *                     recipe or guide tracked last ([TrackedTasks.focus]) stands above the tracked quests, in the focused quest's spot
  *   [Item.Section]    the "Untracked" line (not a cursor stop)
  *   [Item.Group]      one tab per quest-log header (the game's own headers, as the quest book groups them), closed until opened
  *   [Item.Untracked]  the quests of an open tab
@@ -31,15 +38,34 @@ object MapList {
     const val PS_HEAD = -2_000_000_001
     /** the custom pin's row ([CustomPin]; the user, 2026-11-30: "add it to my tracker list kind of like the polestar objective") */
     const val PIN = -2_000_000_002
+    /** the tracked LevelSmith guide's row ([TrackedTasks]) */
+    const val GUIDE = -2_000_000_003
+    /** a tracked recipe's key: [RECIPE_BASE] - its id (below every tab's key, above Polestar's) */
+    const val RECIPE_BASE = -1_200_000_000
+    fun recipeKey(id: Int): Int = RECIPE_BASE - id
+    fun isRecipe(key: Int): Boolean = key <= RECIPE_BASE && key > RECIPE_BASE - 100_000_000
+    /** a party member's row ([Item.Member]; the user, 2026-12-12: "can we add party members to my list of things below myself in my
+     *  map module. I want to be able to select them as a custom pin"): [MEMBER_BASE] - its name's hash, so the cursor stays on that
+     *  member when others join or leave (below every tab's key, between the recipes' and Polestar's) */
+    const val MEMBER_BASE = -1_500_000_000
+    fun memberKey(name: String): Int = MEMBER_BASE - (name.hashCode() and 0xFFFFFF)
+    fun isMember(key: Int): Boolean = key <= MEMBER_BASE && key > MEMBER_BASE - 0x1000000
+    fun recipeId(key: Int): Int = if (isRecipe(key)) RECIPE_BASE - key else 0
 
     sealed class Item {
         abstract val key: Int
         object Me : Item() { override val key = ME }
+        /** a party member, by name: right under the portrait */
+        data class Member(val name: String) : Item() { override val key get() = memberKey(name) }
         object Polestar : Item() { override val key = POLESTAR }
         object PsHead : Item() { override val key = PS_HEAD }
         /** the custom pin ([CustomPin]): under Polestar's row, above the tracked quests */
         object Pin : Item() { override val key = PIN }
         data class Tracked(val id: Int) : Item() { override val key get() = id }
+        /** a tracked recipe ([TrackedRecipes]), by its recipe id */
+        data class Recipe(val id: Int) : Item() { override val key get() = recipeKey(id) }
+        /** the tracked LevelSmith guide ([TrackedTasks]) */
+        object Guide : Item() { override val key = GUIDE }
         data class Section(val count: Int) : Item() { override val key get() = SECTION }
         data class Group(val zone: String, val count: Int, val open: Boolean) : Item() { override val key get() = groupKey(zone) }
         data class Untracked(val id: Int, val zone: String) : Item() { override val key get() = id }
@@ -52,7 +78,8 @@ object MapList {
     fun groupKey(zone: String): Int = -(3 + (zone.hashCode() and 0x3fffffff))
 
     /** a key that is a tab's */
-    fun isGroup(key: Int): Boolean = key <= -3 && key != POLESTAR && key != PS_HEAD && key != PIN
+    fun isGroup(key: Int): Boolean = key <= -3 && key != POLESTAR && key != PS_HEAD && key != PIN && key != GUIDE && !isRecipe(key) &&
+        !isMember(key)
 
     private fun gap(e: Entry, plv: Int?): Int = if (e.level == null || plv == null) Int.MAX_VALUE else abs(e.level - plv)
 
@@ -80,18 +107,27 @@ object MapList {
     /**
      * the whole list; [isOpen] says which tabs the player opened (none is, until then). [merged] (a quest id, 0 none): the light blue
      * row stands for that quest ([PolestarMerge]; the user, 2026-11-11: "consolidate that into one"), so its own row - tracked or in
-     * a tab - is left out (a tab it empties goes too): every key stays once.
+     * a tab - is left out (a tab it empties goes too): every key stays once. [guide] = the tracked LevelSmith guide's row; [task] = the
+     * focused task's key (a recipe's [recipeKey] or [GUIDE], 0 none): its row stands above the tracked quests, the focused quest's spot.
      */
     fun items(me: Boolean, tracked: List<Int>, groups: List<Pair<String, List<Int>>>, polestar: Boolean = false,
-              merged: Int = 0, psHead: Boolean = false, pin: Boolean = false, isOpen: (String) -> Boolean): List<Item> {
+              merged: Int = 0, psHead: Boolean = false, pin: Boolean = false, recipes: List<Int> = emptyList(),
+              guide: Boolean = false, task: Int = 0, members: List<String> = emptyList(), isOpen: (String) -> Boolean): List<Item> {
         val out = ArrayList<Item>()
         val m = if (polestar) merged else 0
         val tabs = if (m > 0) groups.map { (z, ids) -> z to ids.filter { it != m } }.filter { it.second.isNotEmpty() } else groups
         if (me) out.add(Item.Me)
+        for (n in members.distinct()) if (n.isNotEmpty()) out.add(Item.Member(n))   // the party, under the portrait
         if (polestar) out.add(Item.Polestar)            // above the tracked quests: Polestar's objective, the light blue row
         else if (psHead) out.add(Item.PsHead)           // pg1: no row, the header alone (never a stop)
         if (pin) out.add(Item.Pin)                      // the custom pin (CustomPin): like Polestar's objective, above the quests
+        val tasks = ArrayList<Item>()
+        if (guide) tasks.add(Item.Guide)
+        for (id in recipes) if (id > 0) tasks.add(Item.Recipe(id))
+        val top = if (task != 0) tasks.firstOrNull { it.key == task } else null
+        if (top != null) out.add(top)                   // the focused task: the focused quest's spot, above the quests
         for (id in tracked) if (m == 0 || id != m) out.add(Item.Tracked(id))
+        for (t in tasks) if (t !== top) out.add(t)      // the tracked guide and recipes, under the quests
         if (tabs.isNotEmpty()) {
             out.add(Item.Section(tabs.sumOf { it.second.size }))
             for ((z, ids) in tabs) {

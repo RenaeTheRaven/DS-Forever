@@ -12,9 +12,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * r1556, HOME'S QUEST CARD'S THREE SIZES (the user, 2026-12-02: "I HATE that I cant minimioze the quests like I used to, give me a 3rd
- * option to make it be able to only show the quest name"; the pick "Tap cycles all 3"): full -> the name and its one line -> the name
- * only -> full; the old boolean fold read as the one line size; the edit menus' three words; Reset clears both keys.
+ * r1556, HOME'S QUEST CARD'S SIZES (the user, 2026-12-02: "I HATE that I cant minimioze the quests like I used to, give me a 3rd option
+ * to make it be able to only show the quest name"), since 2026-12-03 ONE S / M / L SETTING (the user's pick "One S / M / L setting"):
+ * the old fold still reads (a record that never chose a size: folded = S, full = M); the edit menus' S / M / L; Reset clears both keys.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -30,19 +30,92 @@ class QuestCardSizeTest {
         prefs().edit().clear().commit()
     }
 
-    @Test fun aTapCyclesAllThree() {
-        assertEquals(QuestCardSize.LINE, QuestCardSize.FULL.next())
-        assertEquals(QuestCardSize.NAME, QuestCardSize.LINE.next())
-        assertEquals(QuestCardSize.FULL, QuestCardSize.NAME.next())
-        // the kit's flags: full = every line, one line = collapsed keeping its line, name = the title row only
+    @Test fun theOldFoldMigratesIntoTheOneSize() {
+        // the kit's flags per look: full = every line, one line = collapsed keeping its line, name = the title row only
         assertFalse(QuestCardSize.FULL.collapsed)
         assertTrue(QuestCardSize.LINE.collapsed && QuestCardSize.LINE.keepLine)
         assertTrue(QuestCardSize.NAME.collapsed && !QuestCardSize.NAME.keepLine)
-        // through the setting, as the card's tap steps it
-        assertEquals(QuestCardSize.FULL, HomeSettings.questSize)
-        val seen = ArrayList<QuestCardSize>()
-        repeat(4) { HomeSettings.questSize = HomeSettings.questSize.next(); seen.add(HomeSettings.questSize) }
-        assertEquals(listOf(QuestCardSize.LINE, QuestCardSize.NAME, QuestCardSize.FULL, QuestCardSize.LINE), seen)
+        // a record that never chose a size: the old fold decides (full = M, one line / name = S); a chosen size stays
+        val l = HomeSettings.layout
+        assertEquals(null, l.cardSize)
+        assertEquals(HomeLayout.ModSize.M, QuestCardSize.homeSize(l.cardSize, HomeSettings.questSize))
+        prefs().edit().putBoolean(HomeSettings.KEY_QUEST_MIN, true).commit()
+        assertEquals("the b124 fold: S", HomeLayout.ModSize.S, QuestCardSize.homeSize(l.cardSize, HomeSettings.questSize))
+        HomeSettings.questSize = QuestCardSize.NAME
+        assertEquals("r1556's name only: S", HomeLayout.ModSize.S, QuestCardSize.homeSize(l.cardSize, HomeSettings.questSize))
+        assertEquals("a new L stays L", HomeLayout.ModSize.L, QuestCardSize.homeSize(HomeLayout.ModSize.L, HomeSettings.questSize))
+        // the record keeps a chosen size through its text, and only once chosen
+        val chosen = l.copy(cardSize = HomeLayout.ModSize.L)
+        assertEquals(chosen, HomeLayoutJson.parse(HomeLayoutJson.json(chosen)))
+        assertFalse(HomeLayoutJson.json(l).contains("csize"))
+    }
+
+    // ---- fix/card-three-looks (the user, 2026-12-06: "it should have the 3 settings the no line single line or all details on taps")
+
+    @Test fun theTapCyclesNameLineAllDetails() {
+        val S = HomeLayout.ModSize.S; val M = HomeLayout.ModSize.M
+        assertEquals(QuestCardSize.LINE, QuestCardSize.NAME.next)
+        assertEquals(QuestCardSize.FULL, QuestCardSize.LINE.next)
+        assertEquals(QuestCardSize.NAME, QuestCardSize.FULL.next)
+        // a page on S (its one line): tap -> all details -> the name -> one line, the size written in step (an older build reads it)
+        var p = HomeLayout(cardSize = S)
+        val looks = ArrayList<QuestCardSize>(); val sizes = ArrayList<HomeLayout.ModSize?>()
+        repeat(4) { looks.add(QuestCardSize.homeLook(p, QuestCardSize.FULL)); sizes.add(p.cardSize); p = QuestCardSize.tap(p, QuestCardSize.FULL) }
+        assertEquals(listOf(QuestCardSize.LINE, QuestCardSize.FULL, QuestCardSize.NAME, QuestCardSize.LINE), looks)
+        assertEquals(listOf(S, M, S, S), sizes)
+        // an old record (nothing chosen) on the old fold: its look, then the next one
+        val old = HomeLayout()
+        assertEquals(QuestCardSize.FULL, QuestCardSize.homeLook(old, QuestCardSize.FULL))
+        assertEquals(QuestCardSize.NAME, QuestCardSize.homeLook(QuestCardSize.tap(old, QuestCardSize.FULL), QuestCardSize.FULL))
+        assertEquals(QuestCardSize.FULL, QuestCardSize.homeLook(QuestCardSize.tap(old, QuestCardSize.LINE), QuestCardSize.LINE))
+    }
+
+    @Test fun theStoredSizesKeepTheirLook() {
+        // nobody's card changes on the upgrade: a stored S is the one line, a stored M all details, L all details in the bigger type
+        for (fold in QuestCardSize.values()) {
+            assertEquals(QuestCardSize.LINE, QuestCardSize.homeLook(HomeLayout(cardSize = HomeLayout.ModSize.S), fold))
+            assertEquals(QuestCardSize.FULL, QuestCardSize.homeLook(HomeLayout(cardSize = HomeLayout.ModSize.M), fold))
+            assertEquals(QuestCardSize.FULL, QuestCardSize.homeLook(HomeLayout(cardSize = HomeLayout.ModSize.L), fold))
+        }
+        // never chosen: the old fold as today (folded = the one line, full = all details)
+        assertEquals(QuestCardSize.FULL, QuestCardSize.homeLook(HomeLayout(), QuestCardSize.FULL))
+        assertEquals(QuestCardSize.LINE, QuestCardSize.homeLook(HomeLayout(), QuestCardSize.LINE))
+        assertEquals(QuestCardSize.LINE, QuestCardSize.homeLook(HomeLayout(), QuestCardSize.NAME))
+        // Edit Home's size row moves a look that no longer fits it: M -> all details, S from all details -> the one line; S keeps a name
+        val name = HomeLayout(cardSize = HomeLayout.ModSize.S, cardLook = QuestCardSize.NAME)
+        assertEquals(QuestCardSize.NAME, QuestCardSize.homeLook(name, QuestCardSize.FULL))
+        assertEquals(QuestCardSize.FULL, QuestCardSize.homeLook(name.copy(cardSize = HomeLayout.ModSize.M), QuestCardSize.FULL))
+        assertEquals(QuestCardSize.NAME, QuestCardSize.homeLook(name.copy(cardSize = HomeLayout.ModSize.M).copy(cardSize = HomeLayout.ModSize.S), QuestCardSize.FULL))
+        assertEquals(QuestCardSize.LINE, QuestCardSize.homeLook(HomeLayout(cardSize = HomeLayout.ModSize.S, cardLook = QuestCardSize.FULL), QuestCardSize.FULL))
+    }
+
+    @Test fun lStaysLOnATap() {
+        for (look in listOf(null) + QuestCardSize.values()) {
+            val l = HomeLayout(cardSize = HomeLayout.ModSize.L, cardLook = look)
+            assertEquals("L is all details", QuestCardSize.FULL, QuestCardSize.homeLook(l, QuestCardSize.NAME))
+            assertEquals("a tap at L changes nothing", l, QuestCardSize.tap(l, QuestCardSize.NAME))
+        }
+        assertTrue(QuestCardSize.scale(HomeLayout.ModSize.L) > QuestCardSize.scale(HomeLayout.ModSize.S))
+        assertEquals(QuestCardSize.scale(HomeLayout.ModSize.S), QuestCardSize.scale(HomeLayout.ModSize.M), 0f)
+    }
+
+    @Test fun theLookIsKeptPerPageAcrossRestarts() {
+        // the In combat page's tap: its own look, the Out of combat page's untouched; through the record's text and the store
+        val rec = HomeSettings.layout
+        val t = HomeTab.COMBAT
+        var r = rec
+        // four taps, each saved: all details -> the name -> one line -> all details -> the name
+        repeat(4) { r = r.withTab(t, QuestCardSize.tap(r.forTab(t), QuestCardSize.FULL)) }
+        HomeSettings.saveLayout(r)
+        val back = HomeLayoutJson.parse(HomeLayoutJson.json(HomeSettings.layout))
+        assertEquals(QuestCardSize.NAME, QuestCardSize.homeLook(back.forTab(t), QuestCardSize.FULL))
+        assertEquals(QuestCardSize.FULL, QuestCardSize.homeLook(back.forTab(HomeTab.OUT), QuestCardSize.FULL))
+        assertEquals(back, HomeLayoutJson.parse(HomeLayoutJson.json(back, full = true)))
+        // a restart: the store read again from its prefs
+        HomeSettings.init(app)
+        assertEquals(QuestCardSize.NAME, QuestCardSize.homeLook(HomeSettings.layout.forTab(t), QuestCardSize.FULL))
+        // a record that never tapped writes no look (a Classic record's text is unchanged)
+        assertFalse(HomeLayoutJson.json(HomeLayout()).contains("clook"))
     }
 
     @Test fun theOldFoldReadsAsTheOneLineSize() {
@@ -89,21 +162,17 @@ class QuestCardSizeTest {
         assertEquals((UiKit.CARD_PAD * 2f + UiKit.CARD_TITLE) * s, h[2], 0.01f)
     }
 
-    @Test fun theEditMenusOfferTheThreeSizes() {
-        val v = HomeWidgetMenus.Values(cardSize = QuestCardSize.NAME)
+    @Test fun theEditMenusOfferTheOneSize() {
         val l = HomeSettings.layout
         for (stop in listOf(EditStop.MAP, EditStop.QUEST)) {
-            val row = HomeWidgetMenus.rows(stop, l, v).single { it.key == HomeEditModel.K_FOLD }
-            assertEquals(listOf("Full", "One line", "Name"), row.words)
-            assertEquals("the lit word is the size", QuestCardSize.NAME.ordinal, row.picked)
+            val rows = HomeWidgetMenus.rows(stop, l, HomeWidgetMenus.Values(cardSize = QuestCardSize.NAME))
+            assertTrue("the old fold's row is gone", rows.none { it.key == "fold" })
+            val row = rows.single { it.key == HomeEditModel.K_CARD_SIZE }
+            assertEquals(listOf("S", "M", "L"), row.words)
+            assertEquals("never chosen, folded: S lit", 0, row.picked)
+            assertEquals("chosen: its own", 2, HomeWidgetMenus.rows(stop, l.copy(cardSize = HomeLayout.ModSize.L),
+                HomeWidgetMenus.Values(cardSize = QuestCardSize.NAME)).single { it.key == HomeEditModel.K_CARD_SIZE }.picked)
         }
-        // a press: a word picks its size; -1 (Y on the card, as its tap) steps it
-        assertEquals(QuestCardSize.LINE, HomeEditModel.foldPress(QuestCardSize.FULL, 1))
-        assertEquals(QuestCardSize.NAME, HomeEditModel.foldPress(QuestCardSize.FULL, 2))
-        assertEquals(QuestCardSize.FULL, HomeEditModel.foldPress(QuestCardSize.NAME, 0))
-        assertEquals(QuestCardSize.NAME, HomeEditModel.foldPress(QuestCardSize.LINE, -1))
-        assertEquals(QuestCardSize.FULL, HomeEditModel.foldPress(QuestCardSize.NAME, -1))
-        assertEquals("an unknown word changes nothing", QuestCardSize.LINE, HomeEditModel.foldPress(QuestCardSize.LINE, 7))
     }
 
     @Test fun resetPutsTheCardBackToFull() {

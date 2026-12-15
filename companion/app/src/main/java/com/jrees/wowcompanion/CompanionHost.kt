@@ -244,7 +244,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // no write of its puts the pre-reset record back. Fix round 2: BEFORE the reset touches the prefs
         if (ResetPlan.Kind.LAYOUTS in kinds && ::homeView.isInitialized) homeView.editCancel()
         val r = resetRun.run(b, who, all, localGame)
-        if (ResetPlan.Kind.SETTINGS in kinds) { Theme.use("classic"); Tr.setChoice(this, "auto"); Settings.resetDone(); FrameGen.resetDone() }
+        if (ResetPlan.Kind.SETTINGS in kinds) { Theme.use("classic"); Tr.setChoice(this, "auto"); Settings.resetDone(); FrameGen.resetDone(); CastSettings.resetDone() }
         HomeSettings.resetDone(ResetPlan.Kind.LAYOUTS in kinds); GameUi.resetDone()
         if (ResetPlan.Kind.SKILLS in kinds) { RadialMeta.reload(); if (::combatKeep.isInitialized) combatKeep.resetDone(if (all) null else who) }
         if (ResetPlan.Kind.LAYOUTS in kinds && ::settings.isInitialized) settings.homeSection.dpadChanged()
@@ -270,12 +270,19 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
     private lateinit var calendarView: CalendarView
     /** the Macros room (Spells s10; the user, 2026-11-13: "start building a macro room ... Use the room slot for macros") */
     private lateinit var macrosView: MacrosView
+    /** the Collections room (feat/collections-room; the user, 2026-12-08: "We need to develope the collection and legacy talent pages.") */
+    private lateinit var collectionsView: CollectionsView
     /** the game's own calendar window was open at the last `calendar` document; null until the first (no room jump at start) */
     private var calWin: Boolean? = null
     /** the game's own macro window open at the last macros document (D2: its OPENING brings the Macros room up) */
     private var macWin: Boolean? = null
     /** the Talents room (spells session): its OWN room on the bar (the user 2026-09-30: "replace it with a button for the talents") */
     private lateinit var talentsView: TalentsView
+    /** feat/legacy-room: the Legacy room (the Spells guest's Legacy page, Book b104) and the add-on's last `legacy` document */
+    private lateinit var legacyView: LegacyView
+    private var lastLegacy: LegacyModel.Room? = null
+    /** the test build's first-run probe went out this run (LegacyModel.probeDue) */
+    private var legacyProbeAsked = false
     /** the bar selector (home session, LATER item 7): Select puts a controller cursor on the bar */
     private lateinit var barSelect: HomeBarSelect
 
@@ -287,6 +294,10 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
     /** issues #243 #262 #263 #264: a world map built while this host is up is read by the Map room then (it read the art at start) */
     private val mapArtDone: (String) -> Unit = { id ->
         if (id == "worldmap") ui.post { if (::worldMapRoom.isInitialized) worldMapRoom.reloadArtIfMissing() }
+        // the 1613 runtime split: the dungeons' names read from the player's game files: the Map room's atlas joins them now
+        if (id == DungeonAtlasStep.ID) ui.post { if (::worldMapRoom.isInitialized) worldMapRoom.reloadAtlas() }
+        // 1616: the game's own dungeon maps were made: the Dungeons page draws them now
+        if (id == DungeonMapStep.ID) ui.post { if (::worldMapRoom.isInitialized) worldMapRoom.reloadAtlas() }
     }
     /** the art step's state in DiagLog (named: the review - an anonymous one was never let go, and held every host made again) */
     private val artStateLog: (ArtHarvest.State) -> Unit = { s ->
@@ -668,6 +679,11 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         val seedReady: () -> Unit = { refreshServices() }
         PoiHarvest.init(this, seedReady); ends.add { PoiHarvest.seedReadyOff(seedReady) }
         castView = CastView(this) { key -> GameInput.key(key) }
+        // feat/app-wings: the top screen's Wings are this band's pieces (TopWings: the same art and state); a layer lost works the wish out
+        // again (the add-on's Wings come back)
+        TopWings.painter = castView
+        TopWings.onLayerLost = { ui.post { if (!shell.hostGone()) lastDpad?.let { appWingsCheck(it) } } }
+        ends.add { if (TopWings.painter === castView) { TopWings.painter = null; TopWings.onLayerLost = null; TopWings.wanted = false } }
         // the Settings stage's DS toolbar is this host's live bar (its pictures, and whether they show): set once here and taken off at
         // this host's end (the leak fix's review: set again at every full document and never taken off, it kept the last host that got
         // one - a host let go for memory, the launcher's end - reachable, and the Settings pictures asked a dead CastView meanwhile)
@@ -678,7 +694,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // tracking band - Bags' Use, Character's Enchant / kit pick / Feed Pet, the Spellbook, Macros, every room the same
         strip.castBand = object : Strip.CastBand {
             // the 1535 polish: single screen mode's top cast bar (ActionBar nbar25) has every cast - the row never draws a second one
-            override fun state(): Int = if (castView.ownCastBarShown() || single != null) RoomCast.NONE else castView.roomCastState()
+            // bags-de2 (the user, 2026-12-06: "the disenchant cast bar already is there, using the XP bar for disenchanting as well is
+            // reduntant"): the Bags room's Disenchant grid paints Home's bar in its own foot - the rooms' bar draws none then
+            override fun state(): Int = if (castView.ownCastBarShown() || single != null || bagsOwnCast()) RoomCast.NONE else castView.roomCastState()
             override fun draw(c: android.graphics.Canvas, bar: android.graphics.RectF, nameL: Float, nameR: Float): Long =
                 castView.drawRoomCast(c, bar, nameL, nameR)
         }
@@ -721,9 +739,15 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // issue 649: the game's end (or its screen gone, or a new game) ends the D-pad prompt's wait on it at once (GameLife: any thread)
         ends.add(GameLife.onLife(weakly(this) { h -> h.ui.post { if (!h.ends.ended) h.setupGameGone("the game ${GameLife.lastEvent}") } }))
         // movable Home: a new layout (a preset, the swap, another character's) tells the add-on its DS toolbar sides (out of combat)
-        ends.add(HomeLayoutStore.onChange(weakly(this) { h -> h.ui.post { if (!h.shell.hostGone()) h.lastDpad?.let { h.mirrorCheck(it); h.topCheck(it); h.castCheck(it); h.swingCheck(it) } } }))
+        ends.add(HomeLayoutStore.onChange(weakly(this) { h -> h.ui.post { if (!h.shell.hostGone()) h.lastDpad?.let { h.mirrorCheck(it); h.topCheck(it); h.castCheck(it); h.swingCheck(it); h.appWingsCheck(it) } } }))
         // feat/top-castbar: the Swing timer setting goes to the add-on's top bar too (PadMap m190), on its change as on the layout's
         ends.add(HomeSettings.onChange(weakly(this) { h -> h.ui.post { if (!h.shell.hostGone()) h.lastDpad?.let { h.swingCheck(it) } } }))
+        // feat/tooltip-scroll: a room's cut tooltip holds the camera while its stick scrolls it (TipHold -> Book b107's code 39)
+        ends.add(TipHold.onChange(weakly(this) { h -> h.ui.post { h.tipHoldSend("a tooltip ${if (TipHold.wanted) "cut" else "gone"}") } }))
+        // Cooldown numbers (12-05): the setting goes to the add-on's top-screen bar too (PadMap m221), at its change
+        ends.add(CastSettings.onChange(weakly(this) { h -> h.ui.post { if (!h.shell.hostGone()) h.lastDpad?.let { h.cdNumbersCheck(it); h.glyphCheck(it) } } }))
+        // feat/app-wings: "Top bar drawn by" / In fights / the layout changed - the app's wish for its own top Wings worked out again
+        ends.add(HomeSettings.onChange(weakly(this) { h -> h.ui.post { if (!h.shell.hostGone()) h.lastDpad?.let { h.appWingsCheck(it) } } }))
         characterView = CharacterView(this)
         // B leaves the cursor -> Home (user ruling, every room)
         characterView.onLeave = { roomLeft(Room.CHARACTER) }
@@ -825,6 +849,18 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         mapView.onCancelFocus = { id -> homeView.cancelFocusWant(id) }
         // the Map room's X on its list (map session, the user's quest-list feedback): untrack through Home's one quest-action path
         mapView.onUntrackQuest = { id -> homeView.untrackQuest(id) { mapView.note(it) } }
+        // fix/professions-1610: A on a tracked recipe's row opens it in the Professions room
+        mapView.onRecipeOpen = { prof, id ->
+            val entering = room != Room.PROFESSIONS
+            if (entering) show(Room.PROFESSIONS)
+            professionsView.showRecipe(prof, id, entering)
+        }
+        // feat/levelsmith-hide: A on the tracked guide's row (or Home's focused task) opens that profession's Guide tab
+        mapView.onGuideOpen = { prof ->
+            val entering = room != Room.PROFESSIONS
+            if (entering) show(Room.PROFESSIONS)
+            professionsView.showGuide(prof, entering)
+        }
         // A on the focused quest clears the focus (Quests q9, qact 39)
         mapView.onUnfocusQuest = { id -> homeView.unfocusQuest(id) { mapView.note(it) } }
         // the map module's Untracked tabs and its portrait (the user, 2026-10-16): A tracks an untracked quest, A on the portrait opens
@@ -871,6 +907,10 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         ends.add(Roads.files.onLoaded { mapView.postInvalidate() })
         mapView.onProbeOptions = { bits -> worldMapRoom.sendProbeOptions(bits) }   // Map: Sparkles to the add-on (Map.lua mp3)
         worldMapRoom.onLeave = { show(Room.HOME) }
+        // feat/dungeon-atlas (the user's pick, 2026-12-07): into a dungeon the Map room comes up on its page by itself; out of it the room
+        // before comes back unless the player moved meanwhile; never in a fight or over a text entry / confirm / pop-up (it waits)
+        worldMapRoom.onDungeonEdge = { into -> if (into) dungeonAuto.entered(room) else dungeonAuto.left(); dungeonAutoStep() }
+        ends.add { ui.removeCallbacks(dungeonAutoRetry) }
         worldMapRoom.onTrackPicked = { id -> mapView.playerTracked(id) }   // issue 650: the player's own track
         worldMapRoom.onFocusQuest = { id -> mapView.psRelease(); mapView.pinRelease(); homeView.focusQuest(id) { } }
         worldMapRoom.onUntrackQuest = { id -> homeView.untrackQuest(id) { } }
@@ -895,6 +935,21 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // pg1: the Polestar tab's X / Y (the one pnav Skip / Previous tap), its fight state, and Home's / the Map room's "Choose your
         // path" row (D4): the Quests room straight on the choice
         questsView.onPolestarSkip = { prev -> polestarSkipTap(prev) }
+        // feat/dj-pad part two (the user, 2026-12-08: "I want to add the dungeon journal page as a tab to the quest room"): A on a
+        // journal quest pins its start spot (our custom pin, focused) and opens the Map room; a dungeon opened asks for its items' tooltips
+        questsView.onJournalMap = { sp ->
+            val cont = sp.cont
+            if (cont != null && !sp.wx.isNaN() && !sp.wy.isNaN()) {
+                CustomPin.set(CustomPin.Pin(cont, sp.wx, sp.wy, sp.map, sp.x, sp.y, sp.words ?: "", System.currentTimeMillis()))
+                Log.i("WCMAP", "journal: quest start pinned on map ${sp.map}")
+                show(Room.MAP)
+            }
+        }
+        questsView.onJournalTips = { k -> journalTipsTap(k) }
+        // feat/dungeon-journal (the user's pick "One Dungeon Journal"): ONE view for both rooms - the Map room's Dungeons mode is the
+        // Quests room's Dungeon Journal tab (the same instance: the same dungeon, page and cursor in both)
+        questsView.useJournal(worldMapRoom.dungeons)
+        worldMapRoom.onJournalTips = { k -> journalTipsTap(k) }
         questsView.fight = { homeView.inFight() }
         mapView.onPolestarChoose = { questsView.openPolestar(path = true); show(Room.QUESTS) }
         worldMapRoom.onPolestarChoose = { questsView.openPolestar(path = true); show(Room.QUESTS) }
@@ -974,6 +1029,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // the Home button's B follows Home's own state at once (a module full screen shows B; user 15:08)
             homeView.onStateChanged = { discB("Home's state"); petBTell("Home's state"); if (::dialogView.isInitialized) dialogView.fightCheck(); trackSync(); singleSync("Home's state") }     // B: pet follow follows Home's own state; loot-pop: a fight's end grows the rolls
         homeView.onBHome = { strip.homePressed() }
+        homeView.onFightMotionEnd = { ui.post { unparkFull() } }        // issue 657: the map document held through the fight motion
         // feat/wheel-game-windows: B on Home closes the game window the pause wheel opened (the cell that clicks its own close button)
         homeView.onBGameWindow = { gameWindowB() }
         homeView.capHolderNow = { capHolder }                             // #584: the module asks again after a "taken" loss only once nobody holds
@@ -1039,7 +1095,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // (chat's whisperTo)
         socialView = SocialView(this).apply {
             onLeave = { roomLeft(Room.SOCIAL) }
-            onWhisper = { name -> show(Room.CHAT); chatView.whisperTo(name) }
+            onWhisper = { name -> showChatRoom(); chatView.whisperTo(name) }
             canWhisper = { ChatNames.canWhisper(it) }
         }
         // the Group Finder room (groupfinder session). B that leaves it goes HOME (user ruling 2026-09-28 23:12); Send Message
@@ -1047,7 +1103,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // Finder, like the game"), so there is no door to another room
         groupFinderView = GroupFinderView(this).apply {
             onLeave = { roomLeft(Room.GROUPFINDER) }
-            onWhisper = { name -> show(Room.CHAT); chatView.whisperTo(name) }
+            onWhisper = { name -> showChatRoom(); chatView.whisperTo(name) }
             canWhisper = { ChatNames.canWhisper(it) }
         }
         // NO DOORS between the Spellbook and Talents (the user 2026-09-30: "remove the buttons for the spells and talents in those rooms"):
@@ -1055,17 +1111,26 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         spellbookView = SpellbookView(this, onBind = { e -> spellsCells(e) },
             // the Controller tab (spells session): its cells on spells' own pad rows; it reads ZL / ZR only while no other reader runs
             onPadTab = { cells -> padTabTap(cells) }, otherReader = { castView.isShown })
+        spellbookView.onCast = { e -> spellsCast(e) }
         // the Controller room: the same "spells" guest on its own page (b17 croom), the same wiring as the Spellbook's tab
         controllerView = ControllerView(this, onPadCells = { cells -> padTabTap(cells) }, onBind = { e -> spellsCells(e) },
             otherReader = { castView.isShown })
         controllerView.onDpadPick = { on, sent -> lastDpad?.let { d -> dpadChoose(d, on, "the Controller room", tap = false) }
             ?: Log.w(HomeView.TAG, "dpad: the Controller room's switch to $on (tap ${if (sent) "sent" else "not sent"}) not kept: no toolbar word yet") }
         talentsView = TalentsView(this, onTap = { row, col -> talentsTap(row, col) })
+        // feat/legacy-room: the Legacy room; the Talents room's door to it (the user's pick: "a door in the Talents room")
+        legacyView = LegacyView(this, onTap = { row, col -> talentsTap(row, col) }, onOpen = { legacyOpen("a touch before the hold") })
+        talentsView.onLegacy = { if (room != Room.LEGACY) show(Room.LEGACY) }
         ProfessionsStore.init(this)
+        // fix/professions-1610: the recipes the Professions room tracks in DS Forever's own tracker, kept per character in the app's files
+        // (the 1610 merge: a store that holds only its files, never the host: TrackedRecipes is a static, HostsReleasedTest)
+        TrackedRecipes.init(TrackedRecipes.FileStore(java.io.File(filesDir, TrackedRecipes.FILE)))
+        // feat/levelsmith-hide: the tracked LevelSmith guide and the focused task (the recipe / guide tracked last), per character, app-side
+        TrackedTasks.init(TrackedRecipes.FileStore(java.io.File(filesDir, TrackedTasks.FILE)))
         // B that leaves the Professions room goes HOME (user ruling 2026-09-28 23:12: "Pressing be to leave the cursor should take
         // me back to the home by default for everything")
         professionsView = ProfessionsView(this).apply { onLeave = { roomLeft(Room.PROFESSIONS) }; lastHandOverAt = { capHolderAt }
-            onPickItem = { enchantPick() } }
+            onPickItem = { enchantPick() }; onDisenchant = { disenchantForSpace() } }
         // the Calendar room (calendar session). B that leaves it goes HOME (user ruling)
         calendarView = CalendarView(this).apply {
             onLeave = { roomLeft(Room.CALENDAR) }
@@ -1074,7 +1139,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             // the cross-branch review: while the Macros room's row is this row's guest (its document's `sh`), asked back on every showing
             rowShared = { ::macrosView.isInitialized && macrosView.state?.shared == true ||
                 // hub55: the layout editor's row "lay" is this row's guest too (leased while the Settings room holds): asked back as well
-                LayoutModel.Live.doc?.row != null }
+                LayoutModel.Live.doc?.row != null ||
+                // feat/collections-room co2: the Collections room's row "coll" is this row's guest too (leased while that room shows)
+                (::collectionsView.isInitialized && collectionsView.state?.keys?.cols?.isNotEmpty() == true) }
         }
         // the Macros room (Spells s10): B at its grid goes HOME (the add-on's macpad BACK); its lazy row is asked on the spells / quests
         // documents' shared grid (Book b63's padtab pick)
@@ -1089,7 +1156,16 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // THE CALENDAR BUTTON (the user, 2026-11-13: "The calender can be moved up to a button on the right side of the map name make it
         // small"): the small button at the right end of Home's map-name band opens the Calendar room, on the first touch in a fight too
         homeView.onCalendar = { if (room != Room.CALENDAR) show(Room.CALENDAR) }
-        for (v in listOf<View>(homeView, mapView, worldMapRoom, questsView, castView, spellbookView, controllerView, talentsView, professionsView, groupFinderView, characterView, bagsView, chatView, socialView, calendarView, macrosView, settingsRoom)) {
+        // HOME'S BAGS WIDGET (2026-12-08): Y's tooltip is the game's own the Bags room kept for that slot (else the item's name and type)
+        homeView.bagsTip = { b, s -> bagsView.keptTip(b, s) }
+        // THE COLLECTIONS ROOM (the user's pick "Own room, all tabs"; opened from the pause wheel's Collections slice): B at its list goes
+        // HOME; its "Game window" button opens the GAME'S own Collections window the wheel's way (GameWindows), then Home, where B closes it
+        collectionsView = CollectionsView(this).apply {
+            onLeave = { roomLeft(Room.COLLECTIONS) }
+            onGameWindow = { collectionsGameWindow() }
+            inFight = { homeView.inFight() }
+        }
+        for (v in listOf<View>(homeView, mapView, worldMapRoom, questsView, castView, spellbookView, controllerView, talentsView, legacyView, professionsView, groupFinderView, characterView, bagsView, chatView, socialView, calendarView, macrosView, collectionsView, settingsRoom)) {
             // P4: every room ends at the XP track's top (935, the ruling); Home reaches under it (its frame: HomeView.trackInset)
             content.addView(v, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { if (v !== homeView) bottomMargin = Strip.TRACKS })
@@ -1151,7 +1227,11 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         StartMenu.onExit = { LauncherHooks.exitNow?.invoke(ExitNow.MENU) ?: (SetupBridge.endStream ?: SetupBridge.exitStream ?: SetupBridge.exitGame)?.invoke() }
         StartMenu.canForget = { HomeLoginStore.has(this) }
         ends.own(StartMenu::canForget, { false })
-        StartMenu.onForgetLogin = { HomeLoginStore.clear(this); Settings.forgetGameAccountPick(); NativeLogin.logEvent("sign-in: the saved login forgotten (the Menu)"); NativeLogin.clear() }
+        // 2026-12-05 (upstream 52e95c3): with Blizzard's page chosen, forgetting the login also signs out of the page, so the next
+        // sign-in can be another account (only the page's own cookies and storage: BattleNetPageSignOut). Not with the saved login:
+        // the page is not used then, and its sign-out would load the WebView for nothing
+        StartMenu.onForgetLogin = { HomeLoginStore.clear(this); Settings.forgetGameAccountPick(); NativeLogin.logEvent("sign-in: the saved login forgotten (the Menu)"); NativeLogin.clear()
+            if (Settings.browserLogin) BattleNetPageSignOut.run() }
         ends.own(StartMenu::onForgetLogin, null)
         StartMenu.canRestart = { LauncherHooks.gameUp() }
         StartMenu.onRestart = { settingsRest.onRestart() }
@@ -1268,6 +1348,16 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             fighting = { homeView.inFight() })
         LauncherHooks.cleanExit = { why, done -> ui.post { cleanExit(why, done) } }
         ends.own(LauncherHooks::cleanExit, null)
+        // SLEEP (the user's ruling 2026-12-05, LidSleep): the fight it waits out, the parked reader woken before it acts, the game's own
+        // Log Out (the rested area) and the countdown's Cancel (the lid opened during a safe close)
+        LidSleepRun.fight = { homeView.inFight() || lastBook?.combat == true }
+        ends.own(LidSleepRun::fight, null)
+        LidSleepRun.wake = { why -> ui.post { sleepWake(why) } }
+        ends.own(LidSleepRun::wake, null)
+        LidSleepRun.logout = { done -> ui.post { sleepLogout(done) } }
+        ends.own(LidSleepRun::logout, null)
+        LidSleepRun.cancelCount = { ui.post { sleepCancelCount() } }
+        ends.own(LidSleepRun::cancelCount, null)
         QuestWatchKeep.init(this)
         // the custom pin (CustomPin), kept per character across restarts
         getSharedPreferences("custompin", MODE_PRIVATE).let { prefs ->
@@ -1455,7 +1545,13 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         homeView.onEditPress = { key, k -> BottomTiles.press("", key, k, BottomTiles.Env(lastDpad, GameUi.character)) { on -> dpadSet(on) } }
         // (edit tabs, the review: each tab's Edit slots opens that situation's bar - In combat's, Party mode's, else WoW Defaults')
         homeView.onEditSlots = { t -> controllerView.openOnCastBar(t.bar); pickRoom(Room.CONTROLLER) }
-        homeView.onEditFilters = { show(Room.CHAT); chatView.post { chatView.openFilters() } }
+        // cb20 (the user, 2026-12-06: "Tap an empty slot's +"): the Controller room's chooser on that slot (WoW Defaults > Tap to cast);
+        // the room's put lands there and Home comes back once the add-on says so ([castAddSlot], the castbarack)
+        homeView.onCastAdd = { i ->
+            if (homeView.inFight()) homeView.castHint(null, CastBarArrange.FIGHT_HINT)
+            else { castAddSlot = i + 1; controllerView.openOnCastBar("castbar", i + 1, chooser = true); pickRoom(Room.CONTROLLER) }
+        }
+        homeView.onEditFilters = { showChatRoom(); chatView.post { chatView.openFilters() } }
         // 1518 (the autosave): the add-on hears the record's D-pad sides and fight bar only once edit mode is not live (Done, Discard,
         // a fight, another room); while it is, the pictures preview the draft
         homeView.onEditLive = { on ->
@@ -1517,6 +1613,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         pauseView.streaming = { SetupBridge.endSession != null }
         pauseView.onPower = { LauncherHooks.exitNow?.invoke(ExitNow.POWER) ?: powerOff.run() }
         pauseView.polestar = { mapView.polestarCanSkip() to mapView.polestarCanPrev() }      // pk1: its Skip / Previous step slices
+        pauseView.legacyOff = { LegacyModel.wheelOff(lastLegacy) }                           // feat/legacy-room: greyed until unlocked
         // THE TARGET RADIAL: the pause wheel's slide, close and place; a pick runs as the party menu's entries do
         targetRadial = TargetRadialView(this, strip, { questsPad }) { cells -> guestTap(cells) }
         // Quests q69: the pet's Rename types on its own keyboard (Chat's borrowed field, as the Macros room's), over the wheel
@@ -1581,6 +1678,11 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
                 .map { it.trim() }.filter { it.length in 2..40 && !it.startsWith("Loading") }.distinct().take(Voice.MAX_HINTS)
         }
         ends.own(Voice::hints, { emptyList() })
+        // feat/text-input: the keyboard's suggestion strip knows the same game words (on the device only); the chat's names are never corrected
+        TypingWords.game = Voice.hints
+        ends.own(TypingWords::game, { emptyList() })
+        TypingWords.names = { chatView.voiceNames() }
+        ends.own(TypingWords::names, { emptyList() })
         pauseView.barsBottom = {
             if (room != Room.HOME || !homeView.isShown || homeView.barsBottom() <= 0f) 0f else {
                 val a = IntArray(2); val b = IntArray(2)
@@ -1776,7 +1878,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         override fun run() {
             if (shell.hostGone()) return  // the review: a host that went is never kept alive (and ticking) by its own loop
             // Home holds the same map (compact), so it is fed there too
-            if (room == Room.MAP || room == Room.HOME) mapView.update(lastMap,
+            if (room == Room.MAP || room == Room.HOME || podDocks(room)) mapView.update(lastMap,
                 if (lastMapAt == 0L) 0 else System.currentTimeMillis() - lastMapAt)
             GameUi.tick()
             homeView.tick()
@@ -1882,7 +1984,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
     private fun sendRetries(): List<Runnable> =
         // int/1549: the layout editor's Wings sender (wpAgain) and fix/radial-icons' (riconAgain) end with their host as well
         // the vision's Wings' fade (muAgain) too
-        listOf(mirrorAgain, mirrorGiveUp, topAgain, castAgain, swingAgain, pvAgain, ssAgain, wpAgain, riconAgain, muAgain) + holdSends()
+        // Cooldown numbers' sender (cnAgain, 12-05) too; feat/app-wings' top Wings wish (awAgain)
+        listOf(mirrorAgain, mirrorGiveUp, topAgain, castAgain, swingAgain, pvAgain, ssAgain, wpAgain, riconAgain, muAgain, cnAgain, awAgain) + holdSends()
     /** hold to cast's senders (the hold time, m194; test 1533's bump, m202): every current padmap runs both checks again, so a park
      *  stops them and the return needs no restart of its own (the int/1534 review: and neither check runs while parked - a document
      *  posted before the park would start them again) */
@@ -1942,6 +2045,52 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         val work = SystemClock.uptimeMillis() - t0
         BottomSync.back(awayMs, work)
         DiagLog.event("app", "bottom screen shown again after ${awayMs / 1000} s away, $work ms (room ${room.name.lowercase()}; $why)")
+    }
+
+    /**
+     * SLEEP (2026-12-05, [LidSleep]): a timer ran out with the lid closed - a PARKED host reads the game's documents again (its reader
+     * on from its place) and may tap again (Sleep's Log Out / Exit Game), so the fight and the rested flag Sleep acts on are the game's
+     * state now. Nothing is drawn (the window stays hidden; the ticks stay stopped); the lid's open runs the full [unpark] as ever.
+     * Not parked: nothing to do. Main thread
+     */
+    private fun sleepWake(why: String) {
+        if (parkedAt == 0L) { Log.i(LidSleep.TAG, "wake: the bottom screen is not parked (the reader runs)"); return }
+        GameInput.away = false
+        GameUi.holdTaps(tapHoldBefore)
+        if (tailWanted) { tailWanted = false; startTail() }
+        tail?.resume()
+        Log.i(LidSleep.TAG, "wake: the parked reader reads again, taps allowed ($why)")
+    }
+
+    /** SLEEP: the game's own Log Out - one tap on Spells' secure "gamemenu" row, its Log Out cell (the game's own /logout; in a rested
+     *  area it logs out at once). [done] (ok, words): ok once the add-ons said goodbye ("bye": GameLife.awayNow) or the game went */
+    private fun sleepLogout(done: (Boolean, String) -> Unit) {
+        val col = GameMenuModel.items(lastGameMenu).firstOrNull { it.key == "logout" }?.takeIf { it.on }?.col?.takeIf { it >= 0 }
+        if (col == null) { done(false, "no Log Out cell"); return }
+        if (homeView.inFight() || lastBook?.combat == true) { done(false, "a fight"); return }
+        var why: String? = null
+        val sent = TapBridge.tap(this, questsPad, GameMenuModel.ROW, col) { r -> why = r }
+        if (!sent) { done(false, "the Log Out tap was not sent (${why ?: "refused"})"); return }
+        Log.i(LidSleep.TAG, "logout: the game's own Log Out asked")
+        val t0 = SystemClock.elapsedRealtime()
+        val poll = object : Runnable {
+            override fun run() {
+                val s = (SystemClock.elapsedRealtime() - t0) / 1000
+                when {
+                    !LauncherHooks.gameUp() -> done(true, "the game went after $s s")
+                    GameLife.awayNow -> done(true, "the add-ons said goodbye after $s s")
+                    s >= SLEEP_LOGOUT_S -> done(false, "still in the world after $s s")
+                    else -> ui.postDelayed(this, 500L)
+                }
+            }
+        }
+        ui.postDelayed(poll, 500L)
+    }
+
+    /** SLEEP: the lid opened during Sleep's safe close - the game's own countdown's Cancel (Spells' gm_cancel: CancelLogout) */
+    private fun sleepCancelCount() {
+        val sent = TapBridge.tap(this, questsPad, GameMenuModel.ROW, GameMenuModel.COL_CANCEL) { r -> Log.i(LidSleep.TAG, "countdown cancel refused ($r)") }
+        Log.i(LidSleep.TAG, "countdown cancel: ${if (sent) "sent" else "not sent"}")
     }
 
     /** the park's hold and away let go (the return's own way is [unpark]; this is a parked host's teardown: [onStop], [onDestroy]) */
@@ -2030,9 +2179,23 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         ends.end()
     }
 
+    /** the Chat room itself, never its pod (a whisper, Edit filters: they type into the room's own box) */
+    private var chatKeepRoom = false
+    private fun showChatRoom() { chatKeepRoom = true; try { show(Room.CHAT) } finally { chatKeepRoom = false } }
+
     /** [adopt] (BottomSync's rebuild, Q3): the game still holds the controller for [r] with its window open - shown with no entry tap */
     private fun show(r: Room, byB: Boolean = false, motion0: Boolean = true, adopt: Boolean = false) {
+        // THE POD FRAME (SinglePod, rollout step 1): in single screen mode the Chat room IS the chat sheet - Home under it, the sheet up.
+        // A whisper and Edit filters ([showChatRoom]) still open the room (the game's chat box cannot be typed into with a "/")
+        if (r == Room.CHAT && room != Room.CHAT && SinglePod.chatToSheet(single != null, SingleVision.round2, chatKeepRoom)) {
+            if (room != Room.HOME) show(Room.HOME, motion0 = motion0)
+            Log.i("WCHOME", "one screen: the Chat room -> the chat sheet (its pod)")
+            chatSheetSet(true, "the Chat room")
+            return
+        }
         MemWatch.room = r.name.lowercase()                                // WCMEM: what is on show
+        if (!dungeonAutoShowing) dungeonAuto.moved(r)                     // feat/dungeon-atlas: the player's own pick ends the put-back
+        if (r != Room.CONTROLLER) castAddSlot = 0                         // cb20: the + 's room left: its put no longer brings Home back
         if (!adopt) restoreRoom = null                                    // BottomSync: a pick meanwhile wins over the restore
         // the 1536 DS menu: a room on the stage is pictured as it leaves (it folds into its disc / slides out); the rooms' own open /
         // close motion is the menu's there
@@ -2043,7 +2206,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         flushBLeave(entering = r)
         // PARTY MODE (1.1, 4.2): Home shown again re-asks the add-on's documents; leaving Home turns Party mode off only by the switch
         if (r == Room.HOME && room != Room.HOME) { partyAsk(PartyModel.Ask.HOME_SHOWN); homeView.partyHomeOpened() }
-        if (r != Room.HOME && room == Room.HOME) partyLeaveHome("room $r")
+        // m225 (the user's pick 2026-12-07, "Show where uncovered"): a pod room over the game only PAUSES Party mode (no `off`; PadMap
+        // steps its router aside while the pod holds and binds it again after)
+        if (r != Room.HOME && room == Room.HOME) { if (podDocks(r)) partyPauseForPod(r) else partyLeaveHome("room $r") }
         if (r == Room.HOME) ui.postDelayed({ newSpellAsk() }, 800L)          // f-new-spell-prompt: back Home, the next one
         // the pause menu never stays over a room change (a whisper's jump, a game window); its own picks run after it has folded
         if (::pauseView.isInitialized && pauseView.isOpen) pauseView.shut()
@@ -2087,6 +2252,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // the Macros room holds the controller while it shows (its own guest "macros"): `f` / `fb` on leaving, `h` on entering
         val macIn = r == Room.MACROS && room != Room.MACROS
         if (room == Room.MACROS && r != Room.MACROS) macrosView.onHidden()
+        // the Collections room holds the controller while it shows (its own guest "collections"): `cclose` on leaving, `copen` on entering
+        val collIn = r == Room.COLLECTIONS && room != Room.COLLECTIONS
+        if (room == Room.COLLECTIONS && r != Room.COLLECTIONS) collectionsView.onHidden()
         // THE CHAT ROOM'S GLIDE (b-chat-slide): a glide still running lands at once; Home's picture is taken BEFORE it gives the map
         // and the bars back (after that its slots are empty)
         chatGlideEnd()
@@ -2105,7 +2273,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         val fromRoom = room
         // Home gives the map and the bars back BEFORE the loop below walks the rooms, and takes
         // them AFTER it: never re-parent a view while `content`'s children are being walked
-        if (r != Room.HOME) { homeView.closeAuras(); homeView.giveBack() }     // an open buff list hands the controller back
+        if (r != Room.HOME) { homeView.closeAuras(); homeView.giveBack(keepMap = podDocks(r)) }     // an open buff list hands the controller back
         val again = r == room
         // the Social room holds the controller while it shows (a guest of the shared capture): `free` on leaving, `hold` on entering
         val socialIn = r == Room.SOCIAL && room != Room.SOCIAL
@@ -2148,6 +2316,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             Room.MAP -> worldMapRoom; Room.QUESTS -> questsView
             Room.SPELLBOOK -> spellbookView
             Room.TALENTS -> talentsView
+            Room.LEGACY -> legacyView
             Room.PROFESSIONS -> professionsView
             Room.GROUPFINDER -> groupFinderView
             Room.CHARACTER -> characterView; Room.BAGS -> bagsView; Room.CHAT -> chatView
@@ -2155,6 +2324,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             Room.SOCIAL -> socialView
             Room.CALENDAR -> calendarView
             Room.MACROS -> macrosView
+            Room.COLLECTIONS -> collectionsView
             Room.SETTINGS -> settingsRoom
         }
         shownView?.takeIf { it !== v }?.let { it.alpha = 1f; it.scaleX = 1f; it.scaleY = 1f }
@@ -2174,9 +2344,13 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         if (gfIn) groupFinderView.onShown()
         if (calIn) calendarView.onShown()
         if (macIn) macrosView.onShown()
+        if (collIn) collectionsView.onShown()
         // ... and the same rooms take the controller here, for every route that brings them up (each tap guarded on the room not
         // holding already: a room the GAME opened holds before its jump lands here, so nothing is tapped then - the trainer lend too)
         if (!adopt) touchRoomsEnter(was, r)
+        // cb23 (the user, 2026-12-08: "it opens the controller menu but not the bind menu for that button?"): Home's + (or another bar
+        // open) still owed because the room held already and nothing was tapped above: the room's open goes out now, its slot's chooser
+        if (!adopt && r == Room.CONTROLLER && was != r && controllerView.enterOwed()) Log.i(HomeView.TAG, "cast bar: the room held already - its owed open sent")
         // in a fight the pad follows the room shown now (PadOwnerSync)
         padOwnerStep()
         GameUi.onRoom(r)
@@ -2283,13 +2457,14 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         Room.BAGS -> RoomHandOver.Kind.BAGS
         Room.SPELLBOOK -> RoomHandOver.Kind.SPELLBOOK
         Room.TALENTS -> RoomHandOver.Kind.TALENTS
+        Room.LEGACY -> RoomHandOver.Kind.LEGACY
         Room.CONTROLLER -> RoomHandOver.Kind.CONTROLLER
         Room.CHARACTER -> RoomHandOver.Kind.CHARACTER
         Room.MAP -> RoomHandOver.Kind.MAP
         else -> RoomHandOver.Kind.OTHER
     }
 
-    private fun handHeld() = RoomHandOver.Held(spellbookView.held, talentsView.held, croom = controllerView.held)
+    private fun handHeld() = RoomHandOver.Held(spellbookView.held, talentsView.held, croom = controllerView.held, legacyPage = legacyView.held)
 
     /** each room's own cells (the owners': Bags' game doors, the Spellbook's secure open / topen / close, Character's secure grid) */
     private fun handOver(taps: List<RoomHandOver.Tap>) {
@@ -2307,6 +2482,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             RoomHandOver.Tap.CONTROLLER_OPEN -> controllerView.enterRoom()
             RoomHandOver.Tap.CHARACTER_OPEN -> characterView.touchedIn()
             RoomHandOver.Tap.MAP_ENTER -> worldMapRoom.touchedIn()
+            // feat/legacy-room: the Legacy page by Book's page-4 code 6 (no game window); its leave is the Spells room's close
+            RoomHandOver.Tap.LEGACY_OPEN -> legacyOpen("the room shown")
+            RoomHandOver.Tap.LEGACY_CLOSE -> { spellbookView.leaveRoom(); legacyView.reset() }
         }
     }
 
@@ -2351,9 +2529,12 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
                 is PlayerMenu.Do.Run -> {
                     menuRun(d)
                     // q49 ap = "whisper": the Chat room, replying to the member (as Social's Whisper opens it)
-                    if (d.app == "whisper" && menu.tell.isNotEmpty()) { val n = menu.tell; ui.post { show(Room.CHAT); chatView.whisperTo(n) } }
+                    if (d.app == "whisper" && menu.tell.isNotEmpty()) { val n = menu.tell; ui.post { showChatRoom(); chatView.whisperTo(n) } }
                 }
-                is PlayerMenu.Do.Secure -> TapBridge.taps(this, questsPad, listOf((if (d.row == "party") PartyModel.live.cfg?.pad?.row ?: "party" else d.row) to d.col)) { }
+                is PlayerMenu.Do.Secure -> {
+                    runText = d.text; runAt = SystemClock.uptimeMillis()  // Quests q77: a leader cell's refusal names its entry
+                    TapBridge.taps(this, questsPad, listOf((if (d.row == "party") PartyModel.live.cfg?.pad?.row ?: "party" else d.row) to d.col)) { }
+                }
                 is PlayerMenu.Do.Refused -> Log.i("WCHOME", "party menu: ${d.why}")
                 PlayerMenu.Do.Close, PlayerMenu.Do.None -> {}
             }
@@ -2385,9 +2566,12 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         when (d) {
             is PlayerMenu.Do.Run -> {
                 menuRun(d)
-                if (d.app == "whisper" && name.isNotEmpty()) ui.post { show(Room.CHAT); chatView.whisperTo(name) }
+                if (d.app == "whisper" && name.isNotEmpty()) ui.post { showChatRoom(); chatView.whisperTo(name) }
             }
-            is PlayerMenu.Do.Secure -> TapBridge.taps(this, questsPad, listOf(d.row to d.col)) { w -> Log.i("WCHOME", "target radial: cell not sent: $w") }
+            is PlayerMenu.Do.Secure -> {
+                runText = d.text; runAt = SystemClock.uptimeMillis()      // Quests q77: a leader cell's refusal names its entry
+                TapBridge.taps(this, questsPad, listOf(d.row to d.col)) { w -> Log.i("WCHOME", "target radial: cell not sent: $w") }
+            }
             is PlayerMenu.Do.Refused -> Log.i("WCHOME", "target radial: ${d.why}")
             PlayerMenu.Do.Close, PlayerMenu.Do.None -> {}
         }
@@ -2405,9 +2589,12 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             when (d) {
                 is PlayerMenu.Do.Run -> {
                     menuRun(d)
-                    if (d.app == "whisper" && who.isNotEmpty()) ui.post { show(Room.CHAT); chatView.whisperTo(who) }
+                    if (d.app == "whisper" && who.isNotEmpty()) ui.post { showChatRoom(); chatView.whisperTo(who) }
                 }
-                is PlayerMenu.Do.Secure -> TapBridge.taps(this, questsPad, listOf((if (d.row == "party") PartyModel.live.cfg?.pad?.row ?: "party" else d.row) to d.col)) { }
+                is PlayerMenu.Do.Secure -> {
+                    runText = d.text; runAt = SystemClock.uptimeMillis()  // Quests q77: a leader cell's refusal names its entry
+                    TapBridge.taps(this, questsPad, listOf((if (d.row == "party") PartyModel.live.cfg?.pad?.row ?: "party" else d.row) to d.col)) { }
+                }
                 is PlayerMenu.Do.Refused -> Log.i("WCHOME", "party wheel: ${d.why}")
                 else -> {}
             }
@@ -2427,6 +2614,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
 
     private fun partyRedraw() {
         homeView.partyChanged()
+        partyFramesNow()                                                  // the overlay's pick ring / paused look at once
         // EDIT TABS: Party mode on / off changes which tab the next fight lays - the add-on's Top screen / Cast bar flags follow it - and
         // the page Home lays out of fights: the D-pad's sides follow it ("Follow the layout on screen"; out of fights only: mirrorCheck)
         val ft = homeView.fightTab()
@@ -2488,12 +2676,21 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
      */
     /** the capture's holder (a current interact document): a taker while Party mode is on -> off (PartyModel.State.takerSeen) */
     private fun partyTaker(holder: String) {
+        // m225: a pod room's holder in single screen mode only pauses Party mode (PadMap's PM.POD_HOLDERS): never the off tap
+        if (podDocks(room) && holder in PartyOverlay.POD_HOLDERS) return
         // m132: in a fight a holder only suspends Party mode (never the off tap: the user, a healer, "usable in combat")
         if (!PartyModel.live.takerSeen(holder, SystemClock.uptimeMillis(), homeView.fightShown())) return
         if (homeView.partyMenu.isOpen) homeView.partyMenu.close()
         if (partyWheelOpen()) targetRadial.close("Party mode left")
         val sent = PartyTaps.off(PartyModel.live.cfg)?.let { TapBridge.taps(this, questsPad, it) { w -> Log.i("WCHOME", "party: off not sent: $w") } } == true
         Log.i("WCHOME", "party: $holder took the controller: off ${if (sent) "tapped" else "not sent"}")
+    }
+
+    /** a pod room opened from Home (single screen mode): Home's party menu and wheel close, Party mode itself stays on (paused) */
+    private fun partyPauseForPod(r: Room) {
+        if (homeView.partyMenu.isOpen) homeView.partyMenu.close()
+        if (partyWheelOpen()) targetRadial.close("Party mode paused")
+        if (PartyModel.live.party?.on == true) Log.i("WCHOME", "party: paused under the $r pod (no off)")
     }
 
     private fun partyLeaveHome(why: String) {
@@ -2579,7 +2776,16 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
      * Settings the guest "settings"; Bags `bmvq` 29 / 30; the Spellbook `spells` 0 / 1 and its Talents `talents` open / close (one guest,
      * two pages); Character the two fixed cells of its `aurapick` row (its `grid` part).
      */
-    private fun pickRoom(r: Room) { if (single != null && r != Room.HOME) menuLastRoom = r; show(r) }
+    private fun pickRoom(r: Room) {
+        // THE POD FRAME (SinglePod, G3): in a fight only Bags, the Spellbook and Character open; the rest are refused with a hint
+        if (podFightNo(r)) { single?.hint(SinglePod.FIGHT_NO, 2500L); Log.i("WCHOME", "one screen: ${r.name} refused (a fight)"); return }
+        if (single != null && r != Room.HOME) menuLastRoom = r
+        show(r)
+    }
+
+    /** G3: single screen mode's vision, a fight, and [r] is not a fight room */
+    private fun podFightNo(r: Room): Boolean =
+        single != null && SingleVision.on && !SinglePod.opensInFight(r, homeView.inFight() || lastBook?.combat == true)
 
     // ===== SINGLE: CORE =====
     // SINGLE SCREEN MODE (the user, 2026-11-25: "a single screen mode where the game shifts to the top screen when a button is pushed. We
@@ -2867,6 +3073,10 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
     // map module, Down the bar): each opens its panel over the game, and the docks give Home's views back first.
 
     private var docks: SingleDocks? = null
+    /** the party overlay's row windows (PartyOverlay): over the add-on's own party rows while Party mode is on */
+    private var partyFrames: SinglePartyFrames? = null
+    /** the pod the overlay was last laid under (its fade's timing: SinglePod.fadeMs) */
+    private var partyFramesPod: Room? = null
     /** the look applied last (the docks follow it) */
     private var playLook: SingleLook.Look? = null
     private val PLAY_TICK_MS = 100L
@@ -2908,15 +3118,38 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             d.btnR.art = { c, cx, cy, dd -> strip.drawDiscAt(c, cx, cy, dd) }
             d.btnR.xp = { strip.xp?.fill ?: 0f }
             d.sheetView.paint = { c, kind, w, h -> sheetPaint(c, kind, w, h) }
+            // Q3 "A": the chat sheet's Type button by touch
+            d.sheetView.onTap = { kind, x, y -> if (kind == "chat" && chatTypeBox.contains(x, y)) { chatType("the Type button"); true } else false }
         }
+        // THE PARTY OVERLAY (PartyOverlay; the user's picks 2026-12-07): a row's tap / hold = Home's own party plate handlers
+        partyFrames = SinglePartyFrames(this, s).also { pf ->
+            pf.onTap = { i -> homeView.onPartyCell?.invoke(i) }
+            pf.onLong = { i -> homeView.onPartyLong?.invoke(i) }
+        }
+        // cb23 THE CORNER'S EDIT (the user's pick 2026-12-08, "Same edit there too"): Home's own edit view for the corner bar in a
+        // full-screen window of the top screen, shown only while the edit is on (a held skill carried anywhere; a tap off ends it)
+        val castEditWin = s.sub("dockE").also { w ->
+            w.put(homeView.dockEditView()); w.place(0, 0, s.screenW, s.screenH); w.touchable(true); w.shown(false)
+        }
+        homeView.dockEditSize(s.screenW, s.screenH)
+        homeView.onDockEdit = { on -> castEditWin.shown(on) }
+        // cb23 (the user's pick, "One-time hint"): the corner's one-time "Hold a skill to edit" on the top screen's hint plate
+        homeView.onDockHint = { text, ms -> s.hint(text, ms) }
         // B shuts the corner's bar (its press through Home's guest "home" while it holds, else Home's own B watch)
         homeView.onDockCastClose = {
             if (chatSheet) chatSheetSet(false, "B")
             else if (castOpen) { castSet(false, "B"); playStep(animate = true) }
         }
         // round 2: the chat sheet's L / R step its chips
+        // Q3 "A" (the user's pick, int/1602): a tap on the docked chat opens the chat sheet (never the bottom screen's Chat room on the stage)
+        // the docks pass: the minimap docked beside a pod room (Quests) - a tap opens the Map room's pod (Home is not shown under a room)
+        homeView.onDockMapTap = { if (room != Room.HOME && podDocks(room)) { if (room != Room.MAP) pickRoom(Room.MAP); true } else false }
+        homeView.onDockChatTap = {
+            if (SingleVision.round2 && room == Room.HOME) { if (!chatSheet) chatSheetSet(true, "a tap on the docked chat"); true } else false
+        }
         homeView.onDockKey = { k ->
             if (!chatSheet) false else when (k) {
+                "PAD1" -> { chatType("A"); true }                         // Q3 "A": A types
                 "PADLSHOULDER" -> { homeView.sheetChip = (homeView.sheetChip - 1).coerceAtLeast(0); docks?.sheetView?.invalidate(); true }
                 "PADRSHOULDER" -> { homeView.sheetChip = (homeView.sheetChip + 1).coerceAtMost(SingleRound2.CHIPS.size - 1); docks?.sheetView?.invalidate(); true }
                 else -> k != "PAD2"
@@ -2937,7 +3170,11 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
     private fun singlePlayLook(l: SingleLook.Look) {
         val d = docks ?: return
         playLook = l
-        val play = l.docks && room == Room.HOME
+        // THE DOCKS BEHIND ROOM PODS (the user, 2026-12-06: "When a pod room opens, only the docks the pod covers fade, and the rest stay
+        // live. That includes Quests A's corner minimap"): a pod room's look keeps the play docks up (SingleLook: docks), laid as PLAY with
+        // the pod's covered ones stepped back (playStep)
+        val pod = l.docks && l.root == SingleLook.Root.ROOM && podDocks(room)
+        val play = l.docks && (room == Room.HOME || pod)
         // the band's controller reader runs whenever Home is the room, as with two screens (Home's page is under every overlay there):
         // never stopped at a look's edge on Home - the class wheel opened from the game (NPC's Home layers), Home's glance, a quick
         // wheel - since a stop lets every held button and stick go at once (PadInput.stop), which would end the class wheel's chord
@@ -2945,8 +3182,13 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // THE VISION: a menu over the game - the Wings fade out (the add-on's, PadMap m215), our clusters step back (30 % behind the row,
         // 18 % behind a room or Home's stage), every other dock goes; the ring rises out of the swirl hub
         wingsFadeSet(SingleVision.on && (l.menu || l.sheet != null))
+        // round 2's map sheet: Home's open map walks the sheet's column as the sheet draws it (its icons a line), and the column redraws
+        // when that cursor moves (it is drawn in the docks' window, not Home's); 0 = the bottom screen's own walk
+        homeView.mapSheetCols = if (l.sheet == "map") single?.let { s -> d.plan?.let { p -> SinglePlayLayout.sheet(p, "map", s.screenW, s.screenH).sheet?.w } }
+            ?.let { SingleRound2.sideCols(it.toFloat()) } ?: SingleRound2.sideCols(SingleVision.R2_MAP_SIDE.w.toFloat()) else 0
+        homeView.onAuraCursor = if (l.sheet == "map") { { d.sheetView.invalidate() } } else null
         // round 2: the chat sheet goes with the play look (a menu, a room, a window over the game)
-        if (!play && chatSheet) { chatSheet = false; homeView.sheetChip = 0; homeView.dockCast(false) }
+        if ((!play || pod) && chatSheet) { chatSheet = false; homeView.sheetChip = 0; homeView.dockCast(false) }
         if (!play && SingleVision.on && l.menu && d.up) {
             ui.removeCallbacks(playTick)
             d.plan?.btnR?.let { b -> menuRiseDock = SingleMenu.Box(b.l.toFloat(), b.t.toFloat(), b.r.toFloat(), b.b.toFloat()) }
@@ -2954,6 +3196,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             castSet(false, "the play docks stepped back"); rowAsk = null
             rowReclaim()
             homeView.reclaimFromDocks(keepCast = true)
+            partyFramesSync(false, null)
             return
         }
         if (!play) {
@@ -2964,12 +3207,15 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             castSet(false, "the play docks went"); rowAsk = null         // the corner buttons' asks end with the play docks
             rowReclaim()
             homeView.reclaimFromDocks()
+            partyFramesSync(false, null)
             return
         }
         // a fresh host starts here with Home never laid (its rooms column GONE from the first look): laid once at the panel's place
         val b = single?.box
         if (b != null && roomsRoot != null && SingleDocks.layHomeOnce(homeView, roomsRoot!!, b[0], b[1], b[2], b[3]))
             Log.i("WCHOME", "one screen: Home laid once for the docks (${homeView.width} x ${homeView.height})")
+        // a pod room opened after a room that took the minimap back (a stage room): lent again, so its dock holds it round the pod
+        if (pod) homeView.keepMapForPod()
         homeView.lendToDocks(d.chat, d.party, d.map, d.quest, d.castBar, if (SingleVision.on) d.castBarR else null)
         if (!SingleVision.on) rowLend(d.row)                              // the vision: no home row (the ring is the DS menu's row)
         val was = d.up
@@ -2977,6 +3223,30 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         d.unstep()
         playStep(animate = was)
         ui.removeCallbacks(playTick); ui.postDelayed(playTick, PLAY_TICK_MS)
+    }
+
+    /** the party overlay again as it stands (a party / LB word, the add-on's layout): the docks' own state, no re-lay of the docks */
+    private fun partyFramesNow() {
+        val d = docks ?: return
+        if (partyFrames == null) return
+        partyFramesSync(d.up && playLook?.docks == true, partyFramesPod)
+    }
+
+    /** the party overlay laid: [docksUp] = the play docks stand, [pod] = the pod room over them (its covered rows fade with its timing) */
+    private fun partyFramesSync(docksUp: Boolean, pod: Room?) {
+        val pf = partyFrames ?: return
+        val ms = SinglePod.fadeMs(partyFramesPod, pod, null, out = pod != null)
+        partyFramesPod = if (docksUp) pod else null
+        pf.sync(docksUp, PartyOverlay.Live.geo, PartyModel.live.party, pod, ms)
+    }
+
+    /** a room that keeps the play docks round its pod (single screen mode's vision only; two screens never: [single] null) */
+    private fun podDocks(r: Room): Boolean = single != null && SinglePod.roomPod(r, SingleVision.on)
+
+    /** Quests' pod (the user: "Quests A's corner minimap, which stays and shows the quest's area"): the docked minimap draws the area
+     *  of the quest picked in the list; 0 (the map's own focus) with any other look */
+    private fun podQuestSync(pod: Room?) {
+        mapView.roomQuest = if (pod == Room.QUESTS) questsView.podQuestId() else 0
     }
 
     /** the docks laid for now: the arrangement (Home's fight word), what Home lays (its chat, Party mode's list, its map), the live HUD;
@@ -3002,9 +3272,18 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         (if (SingleVision.on) p.btnR else p.row)?.let { b -> menuLastRow = SingleMenu.Box(b.l.toFloat(), b.t.toFloat(), b.r.toFloat(), b.b.toFloat()) }
         // the fight's rolls in the map's place, LB's party picture over the party list (NPC's strip, SingleLook rows 9 / 10)
         val l = playLook
-        val hide = SinglePlayLayout.hidden(l?.strip, l?.frame == SingleLook.Frame.FULL, laid.chat, laid.map, laid.quest)
+        // a pod's sheet (the chat sheet, the map sheet) and a pod room are FULL for their dim only: the docks they do not cover stay live
+        // (SinglePod, G4)
+        val pod = if (l?.root == SingleLook.Root.ROOM && podDocks(room)) room else null
+        val hide0 = SinglePlayLayout.hidden(l?.strip, l?.frame == SingleLook.Frame.FULL && !SinglePod.sheetIsPod(l?.sheet) && pod == null,
+            laid.chat, laid.map, laid.quest)
+        // THE PARTY OVERLAY (PartyOverlay): while it stands over the add-on's own rows, Home's party dock gives way
+        val pfOn = PartyOverlay.active(PartyOverlay.Live.geo, PartyModel.live.party)
+        val hide = if (pfOn) hide0 + SinglePlayLayout.Piece.PARTY else hide0
         val before = d.plan?.arr
-        d.arrange(p, animate && before != null, hide, sheet = l?.sheet)
+        d.arrange(p, animate && before != null, hide, sheet = l?.sheet, pod = pod)
+        partyFramesSync(true, pod)
+        podQuestSync(pod)
         if (before != null && before != p.arr) Log.i("WCHOME", "one screen: the docks ${if (p.arr == SinglePlayLayout.Arr.IN) "into the fight" else "out of the fight"} " +
             "(chat ${p.chatLines} lines${if (p.party != null) ", the party list" else ""})")
         d.talkSync()
@@ -3052,6 +3331,21 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         singleSync("the chat sheet")
     }
 
+    /** Q3 "A": the chat sheet's Type button's box (the sheet view's px), as last drawn */
+    private val chatTypeBox = android.graphics.RectF()
+
+    /**
+     * Q3 "A": TYPE from the chat sheet - the game's own chat box opened (Enter, as a keyboard's Enter opens it) and the Keyboard tool over
+     * the game (Home's type tool, its Keyboard tab: single screen mode's strip "tool"); the chat sheet gives way to it
+     */
+    private fun chatType(why: String) {
+        Log.i("WCHOME", "one screen: the chat sheet types ($why)")
+        chatSheetSet(false, "Type")
+        InputSink.gameEnter()
+        homeView.openTypeTool(1)
+        singleSync("Type")
+    }
+
     /** the sheet the look shows: the chat sheet, or Home's map module open (D-pad Right: the map sheet), else none */
     private fun singleSheet(): String? {
         if (single == null || !SingleVision.round2 || room != Room.HOME) return null
@@ -3062,10 +3356,13 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
     /** a sheet's own pieces, drawn in the docks' sheet window: the chat's chips, the map's side column (Home's own auras and stops) */
     private fun sheetPaint(c: android.graphics.Canvas, kind: String, w: Float, h: Float) {
         val r = android.graphics.RectF(0f, 0f, w, h)
-        if (kind == "chat") { SingleRound2.chatHead(c, r, SingleRound2.CHIPS.map { Tr.t(it.first) }, homeView.sheetChip); return }
+        if (kind == "chat") { chatTypeBox.set(SingleRound2.chatHead(c, r, SingleRound2.CHIPS.map { Tr.t(it.first) }, homeView.sheetChip)); return }
         val s = homeView.sheetSide()
+        val det = s.detail
         SingleRound2.mapSide(c, r, s.zone, "", s.buffs.map { id -> id?.let { Icons.get(it) } }, s.debuffs.map { id -> id?.let { Icons.get(it) } },
-            s.cursor, s.mail, s.cal, s.mailLit, s.calLit)
+            s.cursor, s.mail, s.cal, s.mailLit, s.calLit, det, (det as? SingleRound2.SideDetail.Aura)?.icon?.let { Icons.get(it) }, s.note)
+        // Q2 "A": an aura's card counts its time down, a refused Remove's note goes: the column draws again each second while either shows
+        if ((det is SingleRound2.SideDetail.Aura && det.time.isNotEmpty()) || s.note != null) docks?.sheetView?.postInvalidateDelayed(1000L)
     }
 
     private fun cornerRow() {
@@ -3124,6 +3421,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         if (single != null) {
             SingleVision.on = false; SingleVision.round2 = false
             chatSheet = false
+            homeView.mapSheetCols = 0; homeView.onAuraCursor = null
             ui.removeCallbacks(muAgain)
             SingleUi.docks = false
             if (::castView.isInitialized) castView.readAway = false
@@ -3244,6 +3542,128 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         else ui.postDelayed(muAgain, MU_RETRY_MS)
     }
     private val MU_GAP_MS = 2500L
+
+    // ---- feat/app-wings THE TOP SCREEN'S WINGS DRAWN BY THE APP (TopWings, WingsHandoff; the user's pick 2026-12-05 "App draws both"): the
+    // wish (Home edit's "Top bar drawn by" App, In fights = Top screen live, two screens, the layer able to show) told to the add-on by
+    // Book b99's fourth-page code 33 and its value, PadMap m224's `aw` said back - in fights too (display only, nothing protected: the
+    // add-on's Wings frames are plain display frames, EnableMouse(false)); the "on" a lease the app renews (WingsHandoff.RENEW_MS); checked
+    // at every current padmap, a setting change and a lost layer; an add-on without `aw` gets nothing (its Wings as before)
+    private var awSentAt: Long? = null
+    private var awSentWant: Boolean? = null
+    private var awTries = 0
+    private var awRenewAt: Long? = null
+    private val awAgain = Runnable { lastDpad?.let { appWingsCheck(it) } }
+
+    private fun appWingsCheck(d: PadMapModel.Dpad) {
+        if (sendsGone()) return
+        ui.removeCallbacks(awAgain)
+        val by = HomeSettings.wingsBy
+        TopWings.by = by
+        val live = TopCombatBar.live(HomeSettings.layout.forTab(homeView.fightTab()), d.ct)
+        // the layer is made with the wish (out of the fight: GONE, no surface, until a slide); none can be made = no wish
+        val want = WingsHandoff.want(by, live, single != null, false, TopWings.layerOk()) && TopWings.prepare()
+        TopWings.wanted = want
+        TopWings.aw = d.aw
+        val now = SystemClock.elapsedRealtime()
+        if (awSentWant != want) { awSentWant = want; awTries = 0 }
+        when (val act = WingsHandoff.decide(want, d.aw, awSentAt?.let { now - it }, awTries, awRenewAt?.let { now - it })) {
+            is WingsHandoff.Act.Send -> {
+                if (page3Busy(now, "aw") || !GameInput.live(System.currentTimeMillis())) { ui.postDelayed(awAgain, WingsHandoff.RESEND_MS); return }
+                val sent = TapBridge.tapsSpaced(this, talentsPad ?: spellsPad, PadMapModel.appWingsCells(act.on), SingleTop.GAP_MS)
+                Log.i(HomeView.TAG, "top Wings by ${if (act.on) "the app" else "the add-on"} (aw says ${d.aw}) ${if (sent) "sent" else "not sent"}")
+                if (sent) { awSentAt = now + 4 * SingleTop.GAP_MS; awTries++; if (act.on) awRenewAt = now }
+                ui.postDelayed(awAgain, WingsHandoff.RESEND_MS)
+            }
+            WingsHandoff.Act.Wait -> if (d.aw != null && d.aw != want) ui.postDelayed(awAgain, WingsHandoff.RESEND_MS)
+            WingsHandoff.Act.Matched -> {
+                awTries = 0
+                // on and held (a lease another host may have sent): renewed within RENEW_MS from now at the latest
+                if (want) { if (awRenewAt == null) awRenewAt = now; ui.postDelayed(awAgain, WingsHandoff.RENEW_MS) }
+            }
+        }
+    }
+
+    // ---- THE BUTTON GLYPHS FOR THE ADD-ON (issue 699, 1.0.51: one screen mode drew Nintendo faces with Xbox chosen - the add-on's glyphs
+    // followed the ABXY location, sent only on a touch-open): the Button glyphs setting told after Book b99's code 33 (, then 10 + the set),
+    // dpadState's `gs` said back; checked at every current padmap and a setting change; at most GS_TRIES sends per wish; an add-on
+    // without `gs` gets nothing. Display only (nothing protected), in fights too as the Wings' lease
+    private var gsSentAt: Long? = null
+    private var gsWant = -1
+    private var gsTries = 0
+    private val gsAgain = Runnable { lastDpad?.let { glyphCheck(it) } }
+    private val GS_RESEND_MS = 4_000L
+    private val GS_TRIES = 3
+
+    private fun glyphCheck(d: PadMapModel.Dpad) {
+        if (sendsGone()) return
+        ui.removeCallbacks(gsAgain)
+        val have = d.gs ?: return
+        val want = PadMapModel.glyphCode(CastSettings.buttonLayout)
+        if (want != gsWant) { gsWant = want; gsTries = 0 }
+        if (have == want) { gsTries = 0; return }
+        if (gsTries >= GS_TRIES) return
+        val now = SystemClock.elapsedRealtime()
+        if (gsSentAt?.let { now - it < GS_RESEND_MS } == true || page3Busy(now, "gs") || !GameInput.live(System.currentTimeMillis())) {
+            ui.postDelayed(gsAgain, GS_RESEND_MS); return
+        }
+        val sent = TapBridge.tapsSpaced(this, talentsPad ?: spellsPad, PadMapModel.glyphCells(want), SingleTop.GAP_MS)
+        Log.i(HomeView.TAG, "button glyphs $want for the add-on (gs says $have) ${if (sent) "sent" else "not sent"}")
+        if (sent) { gsSentAt = now + 4 * SingleTop.GAP_MS; gsTries++ }
+        ui.postDelayed(gsAgain, GS_RESEND_MS)
+    }
+
+    // ---- THE TOOLTIP'S STICK HOLD (feat/tooltip-scroll; the user's pick 2026-12-08: "contextual, hold the camera if the tooltip calls for
+    // it"): while a room's tooltip is cut at the cap and its right stick scrolls it ([TipHold]), Book b107's fourth-page code 39 then 1 -
+    // Interact i190's stick catch keeps the right stick from the camera (the left still walks) - renewed every TipHold.RENEW_MS (the
+    // add-on's lease is 10 s); 0 the moment the last one lets go. In fights too (Show / Hide only there). Nothing when nothing was held
+    private var thSentAt: Long? = null
+    private var thHeld = false
+    private val thAgain = Runnable { tipHoldSend("again") }
+
+    private fun tipHoldSend(why: String) {
+        if (sendsGone()) return
+        ui.removeCallbacks(thAgain)
+        val want = TipHold.wanted
+        if (!want && !thHeld) return
+        val now = SystemClock.elapsedRealtime()
+        if (page3Busy(now, "th") || !GameInput.live(System.currentTimeMillis())) { ui.postDelayed(thAgain, TipHold.RETRY_MS); return }
+        val sent = TapBridge.tapsSpaced(this, talentsPad ?: spellsPad, PadMapModel.tipHoldCells(want), SingleTop.GAP_MS)
+        Log.i(HomeView.TAG, "tooltip stick ${if (want) "held" else "let go"} ($why) ${if (sent) "sent" else "not sent"}")
+        if (sent) { thSentAt = now + 4 * SingleTop.GAP_MS; thHeld = want }
+        if (want) ui.postDelayed(thAgain, if (sent) TipHold.RENEW_MS else TipHold.RETRY_MS)
+        else if (!sent) ui.postDelayed(thAgain, TipHold.RETRY_MS)
+    }
+
+    // ---- COOLDOWN NUMBERS (CastSettings.cdNumbers; the user, 2026-12-05: "We need to add a setting to show cooldown numbers on both the
+    // tap to cast bar and action bar. My preference is that it hides but others may want it"): Book b98's fourth-page code 35 (off) / 36
+    // (on), PadMap m221's `cn` said back. Sent when the setting and `cn` differ (a change here, a /reload there: the add-on keeps it in
+    // memory only), in fights too (display only, nothing protected); checked again at every current padmap and re-sent at most every
+    // CN_GAP_MS, CN_TRIES times a wish. Off by default on both sides: nothing is ever sent for a player who keeps it off; an add-on
+    // without `cn` gets nothing
+    private var cnSentAt: Long? = null
+    private var cnSentWant: Boolean? = null
+    private var cnTries = 0
+    private val cnAgain = Runnable { lastDpad?.let { cdNumbersCheck(it) } }
+
+    private fun cdNumbersCheck(d: PadMapModel.Dpad) {
+        if (sendsGone()) return
+        ui.removeCallbacks(cnAgain)
+        val have = d.cn ?: return
+        val want = CastSettings.cdNumbers
+        if (have == want) { cnTries = 0; cnSentWant = null; return }
+        if (cnSentWant != want) { cnSentWant = want; cnTries = 0; cnSentAt = null }
+        if (cnTries >= CN_TRIES) return
+        val now = SystemClock.elapsedRealtime()
+        if ((cnSentAt?.let { now - it < CN_GAP_MS } == true) || page3Busy(now, "cn") || !GameInput.live(System.currentTimeMillis())) {
+            ui.postDelayed(cnAgain, CN_GAP_MS); return
+        }
+        val sent = TapBridge.tapsSpaced(this, talentsPad ?: spellsPad, PadMapModel.cdNumbersCells(want), SingleTop.GAP_MS)
+        Log.i(HomeView.TAG, "cooldown numbers ${if (want) "on" else "off"} (cn says ${if (have) 1 else 0}) ${if (sent) "sent" else "not sent"}")
+        if (sent) { cnSentAt = now + 4 * SingleTop.GAP_MS; cnTries++ }
+        ui.postDelayed(cnAgain, CN_GAP_MS)
+    }
+    private val CN_GAP_MS = 2500L
+    private val CN_TRIES = 5
 
     // ---- SMART GRAPHICS' MENU (feat/fsg-menu; SmartGraphicsMenu, Book b94's fourth-page codes 29-33): one press = one batch, never
     // beside another page-3 / page-4 batch (one wait and one more try), only while the game is live; in fights too (no game action:
@@ -3462,6 +3882,12 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         m.drawSwirl = { c, cx, cy, d -> strip.drawDiscAt(c, cx, cy, d) }
         m.onDisc = { rm -> menuDisc(rm) }
         m.onPage = { box, a -> menuPage(box, a) }
+        // THE POD FRAME (SinglePod, rollout step 2): the pod rooms' title rows (Quests: its count, its tab chips, its note) and a finger
+        // on a chip; the Map pod's frame names the room alone (its own crumbs say where)
+        m.podHead = { rm -> when (rm) { Room.QUESTS -> questsView.podHead(); Room.BAGS -> bagsView.podHead(); else -> null } }
+        m.onPodTab = { rm, i -> if (rm == Room.QUESTS) questsView.podTab(i) }
+        questsView.onPodHead = { menu?.podSync() }
+        bagsView.onPodHead = { menu?.podSync() }
         val fill = { FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) }
         m.back.visibility = View.GONE; m.front.visibility = View.GONE
         r.addView(m.back, 0, fill())                                       // under the rooms column: the stage's frame
@@ -3559,13 +3985,13 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         if (col.width <= 0 || col.visibility != View.VISIBLE) return
         menuPic = try {
             android.graphics.Picture().also { pic ->
-                val c = pic.beginRecording(p.colW, SingleMenu.ROOM_H)
-                c.clipRect(0, 0, p.colW, SingleMenu.ROOM_H)
+                val c = pic.beginRecording(p.colW, p.cut)
+                c.clipRect(0, 0, p.colW, p.cut)
                 col.draw(c)
                 pic.endRecording()
             }
         } catch (t: Throwable) { null }
-        menuPicSrc = SingleMenu.Box(0f, 0f, p.colW.toFloat(), SingleMenu.ROOM_H.toFloat())
+        menuPicSrc = SingleMenu.Box(0f, 0f, p.colW.toFloat(), p.cut.toFloat())
     }
 
     /** MENU: a room on the stage was left for Home (B, its own leave, the swirl): out of a fight it folds into its disc, the row's cursor
@@ -3614,7 +4040,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // the ONE decision (SetupBridge.roomTriggers): the launcher held this press back from the game exactly while it is set
         menuTriggersSync()
         if (!SetupBridge.roomTriggers) return
-        val next = SingleMenu.step(SingleMenu.order(strip.order), room, if (right) 1 else -1) ?: return
+        // G3: in a fight the step skips the rooms that do not open then (SinglePod.step)
+        val fight = SingleVision.on && (homeView.inFight() || lastBook?.combat == true)
+        val next = SinglePod.step(SingleMenu.order(strip.order), room, if (right) 1 else -1, fight) ?: return
         Log.i("WCHOME", "one screen: ${if (right) "ZR" else "ZL"} in ${room.name} -> ${next.name}")
         pickRoom(next)
     }
@@ -3661,15 +4089,26 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
                 .apply { setMargins(mg[0], mg[1], mg[2], mg[3]) }
             col.scaleX = 1f; col.scaleY = 1f; col.translationX = 0f; col.translationY = 0f; col.alpha = 1f; col.clipBounds = null
             menuWide(null)
+            menuPod(null)
             return
         }
         if (place != menuPlace) {
             menuPlace = place
             col.layoutParams = FrameLayout.LayoutParams(place.colW, place.colH)
-            col.clipBounds = android.graphics.Rect(0, 0, place.colW, SingleMenu.ROOM_H)
+            col.clipBounds = android.graphics.Rect(0, 0, place.colW, place.cut)
             menuPage(place.drawn, col.alpha)
         }
         menuWide(if (place.wideRoom) room else null)
+        menuPod(if (SinglePod.roomPod(room, SingleVision.on)) room else null)
+    }
+
+    /** MENU: the pod room on show ([r], null = none) draws its pod form (Quests: its list on the frame's glass, its card beside it) */
+    private fun menuPod(r: Room?) {
+        if (::questsView.isInitialized) questsView.podList = if (r == Room.QUESTS) SinglePod.listW(Room.QUESTS).toFloat() else 0f
+        // step 3: Bags' page right of its tooltip's column, as wide as its frame
+        if (::bagsView.isInitialized) bagsView.podPage = if (r == Room.BAGS) SinglePod.pageW(Room.BAGS) else 0
+        // the column's own ink goes under a pod (the frame's glass and the game show through round the room's own drawing)
+        roomsRoot?.background?.alpha = if (r != null || homeView.singleLayersOnly) 0 else 255
     }
 
     /** MENU: the rooms with a 16:9 layout of their own laid wide ([r] the one on the stage, null = none): each keeps the bottom screen's
@@ -3920,6 +4359,24 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
                 }
             }
             else -> {}
+        }
+    }
+
+    /**
+     * the Collections room's "Game window" button (the user's pick: keep it): the game's own Collections window through the pause wheel's
+     * GameWindows route (Radial r31's secure cell, one tap = the player's press), then Home, where B closes it. A refusal's line back
+     */
+    private fun collectionsGameWindow(): String? {
+        val now = SystemClock.uptimeMillis()
+        return when (val o = GameWindows.open(GameWindows.COLLECTIONS, GameWindows.doc, homeView.inFight())) {
+            is GameWindows.Open.Refuse -> o.line
+            GameWindows.Open.Shown -> { show(Room.HOME); null }
+            is GameWindows.Open.Cell -> {
+                val sent = TapBridge.tap(this, questsPad, o.row, o.col) { why -> Log.i("WCHOME", "collections: game window tap refused ($why)") }
+                Log.i("WCHOME", "collections: game window ${if (sent) "sent" else "NOT sent"} (${o.row} ${o.col})")
+                if (!sent) GameWindows.NO_ADDON_LINE else { GameWindows.markOpened(GameWindows.COLLECTIONS, now); show(Room.HOME); null }
+            }
+            GameWindows.Open.Info -> GameWindows.NOT_HERE_LINE
         }
     }
 
@@ -4339,6 +4796,18 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             active = { roomTabsLive() || RoomTabsPad.heldWaiting(SystemClock.uptimeMillis()) }) { k, down, _ ->
             if (down && RoomTabsPad.take(k, roomTabsLive(), SystemClock.uptimeMillis())) roomTabsShoulder(k == DirectPadKeys.RB)
         }))
+        // feat/dj-pad (the user, 2026-12-08: "What about dungeon journal?", their pick "Make its own window pad-friendly"): while the
+        // DungeonJournal add-on's window holds the controller (the capture's guest "dj", Radial r34), LB / LT - the game's emulated Ctrl /
+        // Shift, which no frame of the add-on ever hears - go to it from the app's reader as one tap on the pause row's cell 14 / 15 (its
+        // tab step / its scroll up); every other key reaches the add-on's grab frame directly, as for every holder
+        ends.add(DirectPad.register(DirectPad.Reg(GameWindows.DJ_HOLDER, setOf(DirectPadKeys.LB, DirectPadKeys.LT),
+            active = { capHolder == GameWindows.DJ_HOLDER && !(::pauseView.isInitialized && pauseView.isOpen) }) { k, down, _ ->
+            val col = GameWindows.djShoulderCol(capHolder, k)
+            if (down && col >= 0) {
+                val sent = TapBridge.tap(this, questsPad, HomePauseModel.ROW, col) { w -> Log.i("WCHOME", "dungeon journal: $k tap refused ($w)") }
+                Log.i("WCHOME", "dungeon journal: $k -> pause $col ${if (sent) "sent" else "NOT sent"}")
+            }
+        }))
         // the launcher's key callback asks (main thread); the host only weakly (a static never keeps it: Weakly.kt)
         val me = java.lang.ref.WeakReference(this)
         SetupBridge.roomShoulders = { me.get()?.let { h -> !h.shell.hostGone() && DirectPad.healthy && h.roomTabsLive() } == true }
@@ -4363,6 +4832,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             free = when (room) {
                 Room.SPELLBOOK -> spellbookView.shouldersFree()
                 Room.TALENTS -> talentsView.held && talentsView.shouldersFree()
+                Room.LEGACY -> legacyView.held && legacyView.shouldersFree()
                 Room.MACROS -> macrosView.shouldersFree()
                 else -> true
             })
@@ -4382,7 +4852,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             Room.SOCIAL -> socialView.shoulder(right)
             Room.SPELLBOOK -> spellbookView.shoulder(right)
             Room.TALENTS -> talentsView.shoulder(right)
+            Room.LEGACY -> legacyView.shoulder(right)
             Room.MACROS -> macrosView.shoulder(right)
+            Room.COLLECTIONS -> collectionsView.shoulder(right)
             else -> {}
         }
     }
@@ -4398,6 +4870,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         if (::interactView.isInitialized) interactView.onPadKey(k, down)     // 1.0.8: its keyboard, only while it is up
         if (room == Room.MACROS) macrosView.onPadKey(k, down)               // the Macros room's keyboard, only while it is up
         if (room == Room.PROFESSIONS) professionsView.onPadKey(k, down)     // voice (11-16): the search's keyboard, only while it is up
+        if (room == Room.COLLECTIONS) collectionsView.onPadKey(k, down)     // the Collections search's keyboard, only while it is up
         if (k == "PADFORWARD" && down) startPressed()
         if (k == "PAD2" && down) bPressed()
         if (down && (k == DirectPadKeys.LT || k == DirectPadKeys.RT)) menuTrigger(k == DirectPadKeys.RT)
@@ -4445,6 +4918,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             "character" to Pair({ room == Room.CHARACTER }, { characterView.freeAgain() }),
             "calendar" to Pair({ room == Room.CALENDAR }, { calendarView.freeAgain() }),
             "macros" to Pair({ room == Room.MACROS }, { macrosView.freeAgain() }),
+            "collections" to Pair({ room == Room.COLLECTIONS }, { collectionsView.freeAgain() }),
             "professions" to Pair({ room == Room.PROFESSIONS }, { professionsView.freeAgain() }),
             "groupfinder" to Pair({ room == Room.GROUPFINDER }, { groupFinderView.freeAgain() }),
             "social" to Pair({ room == Room.SOCIAL }, { socialView.freeAgain() }),
@@ -4452,7 +4926,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             "map" to Pair({ room == Room.MAP }, { worldMapRoom.freeAgain() }),
             "bags" to Pair({ room == Room.BAGS }, { bagsView.freeAgain() }),
             // one guest for the Spellbook, its Talents room and the Controller tab (spells: the trainer lend shows the Spellbook room)
-            "spells" to Pair({ room == Room.SPELLBOOK || room == Room.TALENTS || room == Room.CONTROLLER },
+            "spells" to Pair({ room == Room.SPELLBOOK || room == Room.TALENTS || room == Room.CONTROLLER || room == Room.LEGACY },
                 { if (room == Room.CONTROLLER) controllerView.freeAgain() else spellbookView.freeAgain() }),
             // Interact's own hold for an NPC window: "on screen" while its pop-up or a dialog shows; after a refusal (the game's window
             // still open, a finger having dismissed the pop-up) no new try for NPC_BACKOFF
@@ -4632,6 +5106,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
     }
     /** issue #231: the log reader's and the shadow's Logs state in one line (main thread) */
     private fun readerDetail(): String? = runCatching { listOfNotNull(tail?.diag(), NativeLogin.shadowLogsLine(), NativeLogin.shadowIfaceLine()).joinToString("; ") }.getOrNull()
+    /** bags-de2: the Bags room on screen shows the Disenchant grid, its own cast bar in its foot (the rooms' bar draws none) */
+    private fun bagsOwnCast(): Boolean = room == Room.BAGS && ::bagsView.isInitialized && bagsView.drawsOwnCastBar()
+
     /**
      * The game's bag button handed the controller to Bags: show that room. Bags letting go while its room shows ends it as every room
      * ends: HOME (USER RULING 2026-09-28 23:12, B goes Home everywhere; 2026-10-01 "the EXACT same for all rooms" - no more going back
@@ -4642,7 +5119,30 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         if (on) {
             if (room != Room.BAGS && docCurrent) show(Room.BAGS)
         // bags-de1: "lootwait" = the Disenchant grid lost the pad to the loot pop-up and takes it back itself: the room stays under it
-        } else if (room == Room.BAGS && docCurrent && why != "room" && why != "free" && why != "character" && why != "lootwait") show(Room.HOME)
+        // bags-de3: the Disenchant grid opened for the Professions room's Make Space let go with its B: back to Professions
+        } else if (deForProf && why == "prof") {
+            deForProf = false
+            if (room == Room.BAGS && docCurrent) show(Room.PROFESSIONS)
+        } else if (room == Room.BAGS && docCurrent && why != "room" && why != "free" && why != "character" && why != "lootwait") {
+            // ... any other way out (Home): the game's window left open for it is closed as the enchant pick's is
+            if (deForProf) { deForProf = false; professionsView.pickEndedAway() }
+            show(Room.HOME)
+        } else if (deForProf && !on && why == "room" && room != Room.PROFESSIONS) { deForProf = false; professionsView.pickEndedAway() }
+    }
+
+    /**
+     * p29 / bags-de3 (feat/professions-pass; the user, 2026-12-07: "I want to make an optional button at the top of it to swap to
+     * disenchant if its available on the charactor to disenchant for space"): Make Space before a craft ended with its Disenchant
+     * button. The Bags room's Disenchant grid (no game action to open it); its B comes back to Professions, which asks for room again
+     */
+    private var deForProf = false
+    private fun disenchantForSpace(): Boolean {
+        if (room != Room.PROFESSIONS || !docCurrent || !::bagsView.isInitialized) return false
+        deForProf = true
+        Log.i("WCKIT", "professions: Make Space's Disenchant button: the Bags room's Disenchant grid")
+        show(Room.BAGS)
+        ui.post { if (deForProf && room == Room.BAGS) bagsView.openDeForProf() }
+        return true
     }
 
     /**
@@ -4775,6 +5275,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         if (current) lastAddonAt = SystemClock.elapsedRealtime()           // the clean exit's "past the login screen"
         if (current) docLiveAt = System.currentTimeMillis()                // StartRoute: the add-ons speak in this game run
         if (current) silence.word(docLiveAt, msg.optString("type") == "hello")   // the add-ons' silence clock (AddonSilence.Watch)
+        // b-face-away-grey (1588): the in-fight beat keeps the bars live (CastView.beat: a still fight sends no bar document for 20 s+)
+        if (current && msg.optString("type") == "beat" && ::castView.isInitialized) castView.beat()
         // the re-login: the world is back, so a waiting login.txt goes (NativeLogin.rearm wrote it when the world closed)
         if (current && LauncherHooks.pkg != null) NativeLogin.worldSeen()
         // smoothness A: an answer document's arrival, for the latency chain (inside the launcher only)
@@ -4853,6 +5355,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // fix/res-popup (Dialogs d36): what the game did when the corpse came in range (its event, its show / hide calls for
         // RECOVER_CORPSE, the pop-ups shown by their dialog names, ours offered): numbers and the game's dialog names only
         if (msg.optString("probe") == "corpse") Log.i("WCDLG", "corpse probe: ${msg.optJSONObject("corpse")}")
+        // 1595 (the user, 2026-12-05: "We are still missing the path on the quest"): Map.lua pn5's route diag (every 10 s while Polestar
+        // guides for us) logged as it came - why Polestar's route did or did not come back (gw, gm). Log only.
+        if (msg.optString("probe") == "pnavt") Log.i("WCMAP", "polestar route diag: $msg")
         // prd16 / uf16 (issue #181): what a fight's aura reads gave the top screen's HUD row / target bar, once per kind (WCLOG: the report
         // carries it)
         if (msg.optString("probe") == "aurasec") Log.i("WCLOG", AuraProbe.line(msg))
@@ -4863,33 +5368,11 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         if (msg.optString("probe") == "chatstyle") Log.i("WCCHAT", "chat style: now ${msg.optString("now")} default ${msg.optString("default")} " +
             "set ${msg.optString("set")} after ${msg.optString("now2")} ${msg.optString("why")}")
         when (msg.optString("type")) {
-            "full" -> {
-                msg.optJSONObject("map")?.let {
-                    // the addon's session list heals a lost "poi" line; then the stored list
-                    // (every session, in MapView's shape) replaces it
-                    PoiHarvest.ingestAll(it.optJSONArray("svc")); PoiHarvest.attach(it)
-                    lastMap = it; lastMapAt = System.currentTimeMillis(); mapView.update(it, 0); worldMapRoom.update(it)
-                    if (current) mapView.learnExit(it)          // the ways out of a map, learned from live play only (CityExits.Learner)
-                    if (current) routePinTick()
-                    if (current) GameUi.onTracking(it.optJSONObject("track"))     // LATER 25: the "While tracking" minimap
-                }
-                msg.optJSONObject("actionbar")?.let { castView.update(it); bagsView.castTick() }      // bags-de1: the grid's bar too
-                // PadMap m187's report: a WoW Stance / Possess Bar setting moved onto LT / RT for this character: Home's note, once
-                if (current) msg.optJSONObject("actionbar")?.optJSONObject("hud")?.optJSONObject("bars")?.let {
-                    padLayerNote(it, msg.optJSONObject("player")?.optString("name", "")?.takeIf { n -> n.isNotEmpty() })
-                }
-                homeView.onFull(msg, current)
-                if (castAskOpen && homeView.inFight()) castBarAsk()          // a fight: the cast bar question goes at once (back after)
-                if (keyAskOpen && homeView.inFight()) keyAskTick.run()       // Safety k10: the key question too (asked again after it)
-                if (current) PreviewStage.feedFull(msg)                     // f-settings-previews: the Settings panel's live miniatures
-                msg.optJSONObject("bags")?.let { bagsView.update(it, current); pinPicker.update(it); characterView.updateBags(it)
-                    if (::interactView.isInitialized) interactView.updateBags(it)      // feat/vendor-bag-slots: the vendor's free bag / ammo slots
-                    it.optJSONObject("equipped")?.let { eq -> homeView.durability(eq.optJSONObject("durw")) }; if (ProfessionsStore.onBags(it)) professionsView.refresh() }   // old = no room switch, no tap (bags)
-                status.text = "gaps ${tail?.gapCount() ?: 0}   v${msg.optString("v", "?")}"
-            }
+            "full" -> if (!parkFull(msg, current)) handleFull(msg, current)
             // (a) the Bags room's light document: a press that moved only the cursor (Bags.lua sendCtlSoon)
             "bagsctl" -> msg.optJSONObject("ctl")?.let { bagsView.updateCtl(it, current) }
             "pos" -> msg.optJSONObject("map")?.let {
+                if (fullParked.isNotEmpty()) { posAfterPark = it; posAfterParkGt = msg.optLong("_gt", -1L) }   // issue 657: re-said after them
                 mapView.updatePos(it, msg.optLong("_gt", -1L)); worldMapRoom.updatePos(it)
                 if (current) AggroDoc.fromPos(it)?.let { r -> onAggro(r) }      // LIVE AGGRO: the record riding the pos doc (map.ag)
                 if (current) mapView.learnNow()                     // the last place on a map before a crossing is the tick's, not a stale doc's
@@ -4909,10 +5392,16 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             "aggrocov" -> if (current) AggroDoc.coverage(msg)?.let { c -> LiveMobs.shared.onCoverage(c)
                 Log.i("WCMAP", "aggro: coverage: plates ${c.maxd?.toInt() ?: "?"} yd, offscreen ${c.offscreen}, enemies ${c.enemies}, ${c.sp.size} spells, ${c.it.size} items") }
             "aggroack" -> if (current) AggroDoc.ack(msg)?.let { a -> Log.i("WCMAP", "aggro: ack ${a.op} k ${a.k} s ${a.s} ${if (a.ok) "ok" else "refused ${a.why ?: ""}"}") }
+            // the LT / RT probe's lines (PadMap, test builds only): logged so one logcat read finds "WCPROBE LTRT"
+            "wcprobe" -> if (LtRtProbe.testBuild()) Log.i("WCPROBE", msg.optString("w").take(400))
             // QuestieDB's pins and spawn spots for one map (Quests' q21 pair; Map draws them)
             "qdbpins" -> { mapView.onQdbPins(msg); worldMapRoom.onQdbPins(msg) }
             "qdbnodes" -> { mapView.onQdbNodes(msg); worldMapRoom.onQdbNodes(msg) }
-            "qdbavail" -> mapView.onQdbAvail(msg)            // Map: QuestieDB's available quests, Home's "!" layer (Quests' add-on)
+            "qdbavail" -> { mapView.onQdbAvail(msg); questsView.onQuestieDoc(msg) }   // Map: QuestieDB's available quests, Home's "!" layer (Quests' add-on); the Questie tab's Available here
+            // feat/questie-tab: the Quests room's Questie tab (Quests q83: zone progress, the completed quests' and the chains' pages)
+            "qie", "qiedone", "qiechain" -> questsView.onQuestieDoc(msg)
+            // feat/dj-pad part two, feat/dungeon-journal: the one Dungeon Journal's book (Quests.lua q85), drawn by either room
+            "djt", "djtd" -> { questsView.onJournalDoc(msg); if (worldMapRoom.dungeons.on) worldMapRoom.postInvalidate() }
             "qdbareas" -> mapView.onQdbAreas(msg)            // Map: QuestieDB's objective spawns, Home's quest areas (Quests' add-on)
             "padkeytest" -> TapBridge.onKeyTest(msg, current)  // Quests: L1's handshake + sweep trace (TapPad pad10c)
             // the Map room's painted world map: what this character has explored (Map.lua mapexpl)
@@ -4921,6 +5410,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             "maphl" -> worldMapRoom.onMapHl(msg)
             // every zone's quest markers for the Map room (Map.lua mq1; the user after b101: "I cant see the quests on the map")
             "mapquests" -> worldMapRoom.onMapQuests(msg)
+            // feat/dungeon-atlas: where the player is in a dungeon and this run's kills (Map.lua dg1); QuestieDB's dungeon quests (Quests q77)
+            "dungeon" -> worldMapRoom.onDungeon(msg, current)
+            "qdbdq" -> worldMapRoom.onDungeonQuests(msg)
             // Hub hub6's logout word: the world closed (character select, or the game quitting): the waiting screen at once
             // a flight master's map (Map.lua taxinet): which known nodes connect (b-route-unknown-taxi); replays too (they stay true)
             // the game's player menu, read for the map module's bottom-screen copy (Quests q41): only a current one is the game's now
@@ -4939,7 +5431,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
                 }
             }
             // PadMap m104: which LB button targets whom, from the game's own bindings (the LB picture)
-            "lbmap" -> LbMap.update(msg)
+            "lbmap" -> { LbMap.update(msg); ui.post { partyFramesNow() } }
             "pmenu" -> if (current) {
                 when (msg.optString("src")) {
                     "party" -> if (partyWheelOpen()) targetRadial.fill(msg) else homeView.partyMenu.onDoc(msg)
@@ -4975,6 +5467,13 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
                 mapView.invalidate()
             }
             "pnavroute" -> if (current) { mapView.polestar.onRoute(msg, SystemClock.elapsedRealtime()); mapView.invalidate() }
+            // cd1 (Map.lua): Polestar's death advice - the corpse run's end and why (CorpsePath.note)
+            "pdeath" -> if (current) {
+                val d = CorpsePath.Advice.parse(msg, SystemClock.elapsedRealtime())
+                if (d?.choice != mapView.polestar.death?.choice) Log.i("WCMAP", "polestar death advice: ${d?.choice ?: "none"}")
+                mapView.polestar.death = d
+                mapView.invalidate()
+            }
             "pqol" -> if (current) { PolestarQol.onDoc(msg); if (::settingsView.isInitialized) settingsView.postInvalidate() }     // pq1: Polestar's automation
             "pstep" -> if (current) {
                 // ps9: each change of what the step doc says (built or none, and why), one WCMAP line, no names
@@ -5114,6 +5613,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             "itemcd" -> if (ItemCd.onDoc(msg, current) && current) {
                 radialView.invalidate(); radialView.underRedraw?.invoke(); bagsView.cooldowns(); homeView.invalidate()
             }
+            // m230 THE SKILL ALERT (feat/ctl-skill-gear): the In-combat alerts by spell id, the buffs missing at the fight's start, the fight
+            "salert" -> if (current && SkillAlert.onDoc(msg)) { castView.invalidate(); homeView.invalidate() }
             // m71: the spells out of mana now (Spells' PadMap): the app's spell pictures wear the game's blue
             "nomana" -> if (current && NoMana.onDoc(msg)) {
                 spellbookView.invalidate(); radialView.invalidate(); castView.invalidate(); homeView.wheelRedraw(); settingsView.invalidate()
@@ -5344,6 +5845,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             // hub93 (feat/city-cpu, test builds): the game's own add-on profiler every 10 s -> one "addon cost" line in mem.txt per 30 s
             "acost" -> if (current) runCatching { AddonCost.onDoc(msg) }
             "mirror" -> if (current) MirrorTimers.Live.onDoc(msg)          // hub81: the breath bar (Home's layer, the edges, single mode's windows)
+            // hub96: the party rows' layout under the HUD (single screen mode's party overlay; layout only, never a value)
+            "pfgeo" -> if (current) { PartyOverlay.Live.onDoc(msg); ui.post { partyFramesNow(); if (docks?.up == true) playStep(animate = true) } }
             "dialogack" -> dialogView.ack(msg, current)
             // b-release-spirit: the dialogs' tap row could not be had (the tap pad has no row left): every dialog button would tap nothing
             "dialogpad" -> if (current) android.util.Log.w("WCDLG", "the dialogs have NO tap row: ${msg.optString("why")} (rows ${msg.optInt("rows", -1)})")
@@ -5377,6 +5880,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
                 if (current) GameUi.onHello()
                 if (current) QuestWatchKeep.newSession()        // a login or reload: its first quests document is checked
                 if (current) GameLife.worldBack()               // the world back after a logout word: its calm counts from here
+                if (current) LidSleepRun.worldBack()            // Sleep's "Logged out in a rested area" note goes with the next world
                 if (current && reloadAt != 0L) reloadDone()
             }
             // the Social room (social session): its lists and the answers to its taps; the controller's presses while it shows.
@@ -5426,14 +5930,15 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
                 // up; between the two rooms the page follows the bar (no taps here: see pickRoom)
                 // (the Talents page flag BEFORE the jump: show()'s hand-over reads it, so a page the game moved is not moved again)
                 talentsView.held = c.on && c.talentsPage
+                legacyView.held = c.on && c.legacyPage                  // feat/legacy-room: Book b104's Legacy page
                 if (c.on) {
-                    // the page picks the room: the Controller room's own page (b17 croom), Talents, or the book
-                    val want = if (c.croom) Room.CONTROLLER else if (c.talentsPage) Room.TALENTS else Room.SPELLBOOK
+                    // the page picks the room: the Controller room's own page (b17 croom), Talents, Legacy, or the book
+                    val want = if (c.croom) Room.CONTROLLER else if (c.talentsPage) Room.TALENTS else if (c.legacyPage) Room.LEGACY else Room.SPELLBOOK
                     // via "trainer": Context Menus' trainer lent the controller on Y (the user: "Y opens the Spellbook room; B comes back")
                     // 1.0.8-test7 (the user: "the controller room seems to open and swipe right instantly"): a page the BOOK moves inside its
                     // own rooms (Spellbook / Talents / Controller, the same add-on page following the game) is not a room change the player
                     // made, so it does not push: the old instant swap. Coming in from another room (the game's button) still pushes
-                    val inBook = room == Room.SPELLBOOK || room == Room.TALENTS || room == Room.CONTROLLER
+                    val inBook = room == Room.SPELLBOOK || room == Room.TALENTS || room == Room.CONTROLLER || room == Room.LEGACY
                     if (room != want && (c.via == "button" || c.via == "trainer" || inBook)) {
                         Log.i("WCHOME", "spellsctl: the book's page picks ${want.name} (from ${room.name}, via ${c.via}, croom=${c.croom})")
                         show(want, motion0 = !inBook)
@@ -5472,6 +5977,11 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             "profrec" -> msg.optJSONObject("p")?.let { if (ProfessionsStore.onBook(it, System.currentTimeMillis())) professionsView.refresh() }
             "profack" -> { ProfessionsStore.onAck(msg); professionsView.onAck(msg, live = current) }
             "profmade" -> { ProfessionsStore.onMade(msg); professionsView.refresh() }
+            // LevelSmith's guide (add-on LevelSmith_DSForever): the card at the top of that profession's recipe list
+            "lsguide" -> if (ProfessionsStore.onGuide(msg)) professionsView.refresh()
+            // a recipe the player picked in LevelSmith on the top screen: chosen in the room too (a press: live ones only)
+            "lspick" -> if (current) professionsView.pickFromLevelSmith(msg.optInt("rid"),
+                msg.optString("name").takeIf { it.isNotEmpty() && it[0].code > 3 }, msg.optInt("need", 0).takeIf { it > 0 })
             // never an old, replayed press; a live press while the room is not shown (the addon still holds the controller for it,
             // e.g. after the app was killed) hands the controller back: the player's own press, one no-action tap
             "profpad" -> if (current) { if (room == Room.PROFESSIONS) { if (!relayedShoulderDropped(msg)) professionsView.onPad(msg) } else professionsView.orphanPress() }
@@ -5504,6 +6014,12 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             }
             "macack" -> macrosView.onDoc(msg, current)
             "macpad" -> if (current) { if (room == Room.MACROS) macrosView.onPad(msg) else if (!msg.has("lost")) freeHidden("macros", press = true) }
+            // the Collections room (Character.lua's COLLECTIONS ROOM block): its lists; the controller's presses while it shows (a press
+            // while it is hidden: the guest still holds, freed by the one rule for every room)
+            "coll" -> collectionsView.onDoc(msg, current)
+            "collack" -> if (current) collectionsView.onAck(msg)
+            "collpad" -> if (current) { if (room == Room.COLLECTIONS) { if (!relayedShoulderDropped(msg)) collectionsView.onPad(msg) }
+                else if (!msg.has("lost")) freeHidden("collections", press = true) }
             // a press while the room is hidden means Calendar still holds: free it (the one rule for every room)
             "calpad" -> if (current) { if (room == Room.CALENDAR) calendarView.onPad(msg) else if (!msg.has("lost")) freeHidden("calendar", press = true) }
             // the Talents page (spells session): the tree, the chosen talent, the controller's place, the answers
@@ -5511,6 +6027,11 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             "talentsel" -> TalentsModel.parseSel(msg)?.let { talentsView.onDetail(it) }
             "talentsctl" -> if (current) TalentsModel.parseCtl(msg)?.let { talentsView.onCtl(it) }
             "talentsack" -> if (current) TalentsModel.parseAck(msg)?.let { talentsView.onAck(it) }
+            // feat/legacy-room: the Legacy room's documents (Talents.lua's Legacy block, TalentsCtl.lua's Legacy controller half)
+            "legacy" -> LegacyModel.parse(msg)?.let { lastLegacy = it; legacyView.update(it) }
+            "legacysel" -> LegacyModel.parseSel(msg)?.let { legacyView.onDetail(it) }
+            "legacyctl" -> if (current) LegacyModel.parseCtl(msg)?.let { legacyView.onCtl(it) }
+            "legacyack" -> if (current) LegacyModel.parseAck(msg)?.let { legacyView.onAck(it) }
             // the Spellbook's Controller tab (spells session): what is on every button (replays: the last known buttons show), where the
             // controller is and the answers (control documents: current only)
             // every padmap also to Home: Cast's fight faces (armed buttons only) and B's give-back cell (HomeView.onPadMap)
@@ -5565,13 +6086,13 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
                     // (every padmap in its order, a replayed one too: the chat documents around it are that character's)
                     if (named) { chatView.character(ck); homeView.chatCharacter(ck) }
                     // the chat's message-type checklist, per character (the user, 2026-11-16: "mix and match my preferences"); hold to talk's last used chat too (TalkKeep)
-                    if (current && named) ui.post { ChatFilter.character(ck); TalkKeep.character(ck) }
+                    if (current && named) ui.post { ChatFilter.character(ck); TalkKeep.character(ck); ChatTabKeep.character(ck) }      // issue 693: the chat tab too
                     lastDpad = d; settings.homeSection.dpadChanged()
                     // MOVABLE HOME (SPEC section 9, D5): the character's own layout; the DS toolbar's sides follow it (ToolbarMirror)
                     // the 1514 merge (CharKey): the WHOLE key only; named with no realm = pending (no record read or written, the
                     // previous character's key let go; an edit meanwhile is laid on the real record once the key comes)
                     if (current && named) HomeLayoutStore.character(ck, d.name)
-                    if (current) { mirrorCurrent = true; mirrorCheck(d); topCheck(d); castCheck(d); swingCheck(d); previewCheck(d); singleTopCheck(d); wingsCheck(d); wingsFadeCheck(d) }
+                    if (current) { mirrorCurrent = true; mirrorCheck(d); topCheck(d); castCheck(d); swingCheck(d); previewCheck(d); singleTopCheck(d); wingsCheck(d); wingsFadeCheck(d); cdNumbersCheck(d); appWingsCheck(d); glyphCheck(d) }
                     // single screen mode, a new host (a switch, a launcher resume): the replayed state already sends ON (SingleTop; the review)
                     else if (!mirrorCurrent && SingleScreen.inUse) singleTopCheck(d, fresh = false)
                     // Quests q35: the rooms' guests keep Start from the game while the toolbar is on (our wheel), and let it through while
@@ -5583,6 +6104,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
                     // the app kept the last one replayed at its start, with no padmap after it for 12 minutes). A GAME WINDOW (aside =
                     // its name) gives the D-pad back to the game, so its slots show then
                     castView.roomBarOn = d.on || (d.want == true && d.aside == "room")
+                    // fix/loot-dpad-bar (the user on test 1603: "When looting the dpad shows the default buttons under the toolbar"): the
+                    // toolbar's want too - while a window owns the pad (a loot window: aside = it) the band keeps the toolbar's pictures
+                    castView.roomBarWant = d.want == true
                     castView.roomBar = homeView.roomBarFor(d.dirs.ifEmpty { null }); castView.invalidate()   // P2: edit mode previews its draft
                     talkDraw()                                                  // hold to talk's microphone follows the toolbar
                     if (current) dpadAsk(d)
@@ -5595,8 +6119,18 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             "castcd" -> if (current) CastStripModel.parseCd(msg)?.let { homeView.onCastCd(it) }
             // cb18: the game's word on a cast of a bar slot's thing (a replayed one is the past: never flashed)
             "castev" -> if (current) CastStripModel.parseCastEv(msg)?.let { homeView.onCastEv(it) }
-            "castbarack" -> if (current) Log.i(HomeView.TAG, "cast bar: ${msg.optString("op")} ok=${msg.optBoolean("ok")} slot=${msg.optInt("s")} " +
-                "queued=${msg.optInt("q") == 1} ${msg.optString("why")}")
+            // TapPad pad28: the game aims a placement (or stopped): the cast bar's same slot then places it (TapAim); current only
+            "padaim" -> if (current) TapAim.onDoc(msg, System.currentTimeMillis())?.let { l -> Log.i(HomeView.TAG, "cast bar: $l") }
+            "castbarack" -> if (current) {
+                Log.i(HomeView.TAG, "cast bar: ${msg.optString("op")} ok=${msg.optBoolean("ok")} slot=${msg.optInt("s")} " +
+                    "queued=${msg.optInt("q") == 1} ${msg.optString("why")}")
+                // cb20: the + 's pick is on its slot (the out-of-combat bar): back Home, where it shows
+                if (CastBarArrange.addDone(castAddSlot, msg.optString("op"), msg.optBoolean("ok"), msg.optInt("s"),
+                        msg.optInt("f") == 1 || msg.optInt("p") == 1)) {
+                    castAddSlot = 0
+                    if (room == Room.CONTROLLER) show(Room.HOME)
+                }
+            }
             // the fight faces' cooldowns (Spells' m12): current only - a replayed one would start a sweep that already ran out
             "facecd" -> if (current) PadMapModel.parseCd(msg)?.let { homeView.onFaceCd(it) }
             // ActionBar tcd1 (issues 602 / 630): the ZL / ZR / ZL+ZR places' cooldowns and GCD, current only (as facecd)
@@ -5610,6 +6144,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
                 .also { HoldCast.onFacecast(msg) }
             // HOLD TO CAST (PadMap m190 / m194): the places whose press the router keeps for a hold now (the gold arc's; display only)
             "holdmap" -> if (current) HoldCast.onMap(msg)
+            // feat/app-wings (ActionBar nbar45): the add-on's solved places for the Wings - the app's top layer draws there (a state: a
+            // replayed one counts, the last one wins)
+            "wingsplan" -> WingsPlan.parse(msg)?.let { TopWings.plan(it) }
             "holdcast" -> if (current) HoldCast.onHoldCast(msg)             // m195: the fired hold's own cast (the takeover's end)
             "holdcd" -> if (current) PadMapModel.parseHoldCd(msg)?.let { homeView.onHoldCd(it) }
             "faceswap" -> if (current) PressLog.swap(msg)?.let { l -> Log.i("WCPAD", l); DiagLog.event("pad", l) }
@@ -5653,6 +6190,71 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             }
             "padtabctl" -> if (current) PadMapModel.parseCtl(msg)?.let { spellbookView.onPadTabCtl(it); controllerView.onPadTabCtl(it) }
         }
+    }
+
+    /** a "full" document (the Core snapshot, a Bags or ActionBar part): the map, the bars, the bags, Home (issue 657: out of handleMessage
+     *  so a held one is handed over at the fight motion's end, [parkFull]) */
+    private fun handleFull(msg: JSONObject, current: Boolean) {
+        msg.optJSONObject("map")?.let {
+            // the addon's session list heals a lost "poi" line; then the stored list
+            // (every session, in MapView's shape) replaces it
+            PoiHarvest.ingestAll(it.optJSONArray("svc")); PoiHarvest.attach(it)
+            lastMap = it; lastMapAt = System.currentTimeMillis(); mapView.update(it, 0); worldMapRoom.update(it)
+            if (current) mapView.learnExit(it)          // the ways out of a map, learned from live play only (CityExits.Learner)
+            if (current) routePinTick()
+            if (current) GameUi.onTracking(it.optJSONObject("track"))     // LATER 25: the "While tracking" minimap
+        }
+        msg.optJSONObject("actionbar")?.let { castView.update(it); bagsView.castTick() }      // bags-de1: the grid's bar too
+        // PadMap m187's report: a WoW Stance / Possess Bar setting moved onto LT / RT for this character: Home's note, once
+        if (current) msg.optJSONObject("actionbar")?.optJSONObject("hud")?.optJSONObject("bars")?.let {
+            padLayerNote(it, msg.optJSONObject("player")?.optString("name", "")?.takeIf { n -> n.isNotEmpty() })
+        }
+        homeView.onFull(msg, current)
+        if (castAskOpen && homeView.inFight()) castBarAsk()          // a fight: the cast bar question goes at once (back after)
+        if (keyAskOpen && homeView.inFight()) keyAskTick.run()       // Safety k10: the key question too (asked again after it)
+        if (current) PreviewStage.feedFull(msg)                     // f-settings-previews: the Settings panel's live miniatures
+        msg.optJSONObject("bags")?.let { bagsView.update(it, current); pinPicker.update(it); characterView.updateBags(it)
+            if (::interactView.isInitialized) interactView.updateBags(it)      // feat/vendor-bag-slots: the vendor's free bag / ammo slots
+            it.optJSONObject("equipped")?.let { eq -> homeView.durability(eq.optJSONObject("durw")) }; if (ProfessionsStore.onBags(it)) professionsView.refresh() }   // old = no room switch, no tap (bags)
+        status.text = "gaps ${tail?.gapCount() ?: 0}   v${msg.optString("v", "?")}"
+    }
+
+    /**
+     * issue 657 (the fight-edge stutter: "when the hotkeys display goes from small to big and visa versa there's frame stuttering"): while
+     * Home's fight motion runs (the takeover's grow / shrink, a Top-screen slide: HomeView.fightMotion) a HEAVY "full" document - the Core
+     * snapshot, the one with the map (and the bar, the bags, the player) - is held and handed over when the motion ends (in order, a moment
+     * later), so the map's rebuild never lands inside the 200-240 ms motion. The light ones (ActionBar's state: hudS, which says the fight;
+     * Bags' own bag document) go at once. A pos that came meanwhile is said again after them (the held map's place is older). Never held past
+     * [PARK_MAX_MS]; at most [PARK_MAX] kept (the oldest goes first, as it came)
+     */
+    private val fullParked = ArrayDeque<Pair<JSONObject, Boolean>>()
+    private var posAfterPark: JSONObject? = null
+    private var posAfterParkGt = -1L
+    private var parkSince = 0L
+    private val PARK_MAX = 6
+    private val PARK_MAX_MS = 900L
+    private fun parkFull(msg: JSONObject, current: Boolean): Boolean {
+        if (replaying || !::homeView.isInitialized || !homeView.fightMotion()) return false
+        if (!msg.has("map")) return false
+        if (fullParked.isEmpty()) {
+            parkSince = SystemClock.uptimeMillis()
+            ui.postDelayed(parkWatch, PARK_MAX_MS)
+        }
+        if (fullParked.size >= PARK_MAX) fullParked.removeFirst().let { (m, c) -> handleFull(m, c) }
+        fullParked.addLast(msg to current)
+        return true
+    }
+    private val parkWatch = Runnable { unparkFull(force = true) }
+    private fun unparkFull(force: Boolean = false) {
+        if (fullParked.isEmpty()) return
+        if (!force && homeView.fightMotion() && SystemClock.uptimeMillis() - parkSince < PARK_MAX_MS) return   // a new fight motion: wait
+        ui.removeCallbacks(parkWatch)
+        while (fullParked.isNotEmpty()) fullParked.removeFirst().let { (m, c) -> handleFull(m, c) }
+        posAfterPark?.let { p ->
+            mapView.updatePos(p, posAfterParkGt); worldMapRoom.updatePos(p)
+            lastMap?.let { cur -> for (k in listOf("x", "y", "wx", "wy", "facing", "zone", "subzone", "mapID")) if (p.has(k)) cur.put(k, p.get(k)) }
+        }
+        posAfterPark = null; posAfterParkGt = -1L
     }
 
     /** a harvested service landed (or the seed index finished): redraw the map's service layer */
@@ -5984,6 +6586,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         if (room == Room.HOME && ExitGuard.retry(true, homeView.inFight(), now - guardAskAt)) { guardAskAt = now; homeView.guardReask() }
         // #584: the Map room with nobody holding asks for its hold again too (its cursor waits meanwhile: MapHoldClaim)
         if (room == Room.MAP && ExitGuard.retry(true, homeView.inFight(), now - guardAskAt)) { guardAskAt = now; worldMapRoom.guardReask() }
+        // issue 694: the Professions room shown with nobody holding asks for its hold again too (only its hold's tap, no game action)
+        if (room == Room.PROFESSIONS && ExitGuard.retry(true, homeView.inFight(), now - guardAskAt)) { guardAskAt = now; professionsView.guardReask() }
     }
     private fun guardOn() {
         if (guardReader != null) return
@@ -6034,7 +6638,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             IndoorSchedulerStep.companionGone()
             ui.removeCallbacks(signInTick)
             NativeLogin.onTrafficSample = null
-            MemWatch.gameWalkWanted = { true }                              // #24 (11-23): no host, the walk as before
+            // fix/app-contention: no host = nobody reads the walk's number (the silence check is the host's): the counters only
+            MemWatch.gameWalkWanted = { false }
             SetupBridge.keyboard(false)
             ui.removeCallbacks(rootCheck)
             if (PlayModes.onChanged === sourceChanged) PlayModes.onChanged = null
@@ -6121,6 +6726,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
      * test as [nativeRow]'s error line). Never during a reload, never a button, never a switch.
      */
     private fun signInHint(s: HomeLogin.State) {
+        // 2026-12-13 (issue 696): Blizzard's updated agreement asked - how to accept it, under nativeRow's line
+        if (LauncherHooks.pkg != null && reloadAt == 0L && !s.realm && s.legal && s.clientUp) { startView.hint = HomeLogin.LEGAL_HINT; return }
         startView.hint = if (LauncherHooks.pkg == null || reloadAt != 0L || s.realm) null else BrowserLogin.startHint(
             failed = s.clientUp && s.phase == HomeLogin.Phase.FAILED, reason = s.reason, captcha = s.captcha,
             browserOn = Settings.browserLogin || NativeLogin.browserMode, restarting = SetupBridge.restarting,
@@ -6208,6 +6815,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         if (::interactView.isInitialized && interactView.ownsStart()) return   // an NPC window's keyboard: its Done (onPadKey had it)
         if (room == Room.MACROS && macrosView.ownsStart()) return      // the Macros room's keyboard: its Done (onPadKey had it)
         if (room == Room.PROFESSIONS && professionsView.ownsStart()) return   // the search's keyboard: its Search (onPadKey had it)
+        if (room == Room.COLLECTIONS && collectionsView.ownsStart()) return   // the Collections search's keyboard: its Search (onPadKey had it)
         // the user relaying a player (2026-11-13: "the pause radial is appearing on the top and bottom ..."): the wheel only while a
         // CURRENT padmap of this game run says Start is ours (or a guest's); else the press is the game's alone (its own radial), and
         // with the add-ons silent Home says so (StartRoute)
@@ -6695,6 +7303,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
      */
     private fun nativeRow(s: HomeLogin.State): Pair<StartView.Login, String>? = when {
         s.realm -> null
+        // 2026-12-13 (issue 696, a Reddit report): the agreement Blizzard asks for - its page loads blank in the game - is accepted
+        // in the Battle.net app or at battle.net (confirmed by the player); said here, the hint under it says how
+        s.legal && s.clientUp -> StartView.Login.NONE to HomeLogin.LEGAL_LINE
         // the user, 2026-11-18: a BLZ51914400 refusal offers Browser login (one button: it turns it on and restarts the game); issue 569:
         // a captcha that ran out of time (325) too. Issue 237: asked BEFORE NativeLogin.pastLogin - a download's traffic can set that
         // with the game still at its login screen (1.0.37 / 1.0.38), and the game's refusal itself says it is back there
@@ -6886,6 +7497,19 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         TapBridge.tap(this, talentsPad ?: spellsPad, row, col)
     }
 
+    /**
+     * feat/legacy-room: the Legacy room's way in (every route: the wheel's slice, the Talents room's door, a touch before the hold): Book's
+     * page-4 code 6, op 0 - the Spells guest takes the controller by touch onto its Legacy page (no game window). In a TEST build the
+     * read-only first-run probe goes with it, once a run (op 14; never in a release: LegacyModel.probeDue)
+     */
+    private fun legacyOpen(why: String) {
+        val probe = LegacyModel.probeDue(runCatching { ThirdPartyAddons.testBuild() }.getOrDefault(false), legacyProbeAsked)
+        val cells = LegacyModel.opCells(LegacyModel.OP_OPEN) + if (probe) LegacyModel.opCells(LegacyModel.OP_PROBE) else emptyList()
+        val sent = TapBridge.tapsSpaced(this, talentsPad ?: spellsPad, cells, SingleTop.GAP_MS)
+        if (sent && probe) legacyProbeAsked = true
+        Log.i("WCHOME", "legacy: open ($why) ${if (sent) "tapped" else "not sent"}${if (probe && sent) " + the first-run probe" else ""}")
+    }
+
     private fun spellsTap(col: Int?) {
         if (col == null) return
         TapBridge.tap(this, spellsPad, "spells", col)
@@ -6904,6 +7528,13 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
     private fun spellsCells(e: SpellsModel.Entry) {
         val cells = lastBook?.let { SpellsModel.bindCells(it, e) } ?: return
         TapBridge.taps(this, spellsPad, cells)
+    }
+
+    /** issue 695: the Spellbook's Cast: the pick, the spell's taps (they arm the add-on's cast cell), then that cell, in one batch */
+    private fun spellsCast(e: SpellsModel.Entry) {
+        val cells = lastBook?.let { SpellsModel.castCells(it, e) } ?: return
+        val pad = listOf(spellsPad, questsPad).firstOrNull { it?.optJSONObject("rows")?.has("tcast") == true } ?: spellsPad
+        TapBridge.taps(this, pad, cells) { why -> Log.i("WCLOG", "spellbook cast refused ($why)") }
     }
 
     // ---------------------------------------------------------------- the D-pad room bar (Home, 2026-10-02; Spells' padmap m25)
@@ -7132,6 +7763,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         if (yes) { castTabOwed = true; controllerView.openOnCastBar(); ui.removeCallbacks(castTabTick); ui.postDelayed(castTabTick, 600L) }
     }
 
+    /** cb20: the slot (1-8) Home's + opened the room's chooser for, until its put lands (0 = none) */
+    private var castAddSlot = 0
+
     /** the Yes's Controller room open, still owed (CastBarAsk.openTabNow) */
     private var castTabOwed = false
     private val castTabTick = object : Runnable {
@@ -7288,7 +7922,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
      *  sender reads this one guard (1531: the mirror / top / cast / swing checks never waited for the hold time's batch) */
     private fun page3Busy(now: Long, mine: String): Boolean =
         listOf("mirror" to mirrorSentAt, "top" to topSentAt, "cast" to castSentAt, "swing" to swingSentAt, "pv" to pvSentAt, "hold" to holdSentAt,
-            "ss" to ssSentAt, "bump" to bumpSentAt, "ricon" to riconSentAt, "wp" to wpSentAt, "mu" to muSentAt, "fsg" to fsgSentAt)
+            "ss" to ssSentAt, "bump" to bumpSentAt, "ricon" to riconSentAt, "wp" to wpSentAt, "mu" to muSentAt, "fsg" to fsgSentAt, "cn" to cnSentAt,
+            "aw" to awSentAt, "th" to thSentAt, "gs" to gsSentAt)
             .any { (k, t) -> k != mine && t != null && now - t < CAST_AFTER_TOP_MS }
 
     /** TopCombatBar.castWanted ("Cast bar in fights: Top screen" with In fights = Top screen) vs the add-on's `cc`: [topCheck]'s rules
@@ -7756,6 +8391,30 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
     }
 
     /** the Controller tab's cells (spells' own rows `talents` 11-39 and `talentn` 36 / 37), in order: picks, then at most ONE action */
+    // ---------------------------------------------------------------- feat/dungeon-atlas: THE MAP ROOM BY ITSELF IN A DUNGEON
+    private val dungeonAuto = DungeonAutoRoom(Room.MAP)
+    private var dungeonAutoShowing = false
+    private val dungeonAutoRetry = Runnable { dungeonAutoStep() }
+
+    /** a switch waits while the player is busy: a fight, a text entry (the game's text field, the chat keyboard), a confirm or a
+     *  pop-up (the game's dialogs, the pause wheel, a radial, the sign-in prompt) */
+    private fun dungeonAutoBlocked(): Boolean =
+        (::homeView.isInitialized && homeView.inFight()) || lastBook?.combat == true ||
+            (::dialogView.isInitialized && dialogView.showing()) ||
+            (::interactKb.isInitialized && interactKb.isShown) || (::targetRadialKb.isInitialized && targetRadialKb.isShown) ||
+            (room == Room.CHAT && ::chatView.isInitialized && chatView.ownsStart()) ||
+            (::pauseView.isInitialized && pauseView.isOpen) || (::radialView.isInitialized && radialView.isOpen) ||
+            (::loginPrompt.isInitialized && loginPrompt.isOpen) || tradOpen()
+
+    private fun dungeonAutoStep() {
+        ui.removeCallbacks(dungeonAutoRetry)
+        dungeonAuto.step(room, dungeonAutoBlocked())?.let { r ->
+            dungeonAutoShowing = true
+            try { show(r) } finally { dungeonAutoShowing = false }
+        }
+        if (dungeonAuto.pending) ui.postDelayed(dungeonAutoRetry, DUNGEON_AUTO_RETRY_MS)
+    }
+
     private fun padTabTap(cells: List<Pair<String, Int>>): Boolean = TapBridge.taps(this, talentsPad ?: spellsPad, cells)
 
     /**
@@ -7853,6 +8512,15 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
 
     /** pk1: one Skip ([prev] false) or Previous on Map.lua's "pnav" row (38 then 10 / 11; the one tap worker keeps it apart from
      *  PolestarNav's batches). False = not sent (an older add-on, the game not live) */
+    /** the Journal tab's dungeon [k]: its item tooltips asked for on the pause row (Radial pr6: the bank, then the column) */
+    private fun journalTipsTap(k: Int): Boolean {
+        val pad = questsPad ?: return false
+        val (bank, col) = DjTab.tipCols(k) ?: return false
+        return TapBridge.tapsSpaced(this, pad, listOf(HomePauseModel.ROW to bank, HomePauseModel.ROW to col), 120L) { why ->
+            Log.i("WCMAP", "journal tooltips: tap failed: $why")
+        }
+    }
+
     private fun polestarSkipTap(prev: Boolean): Boolean {
         val pad = questsPad ?: return false
         if (pad.optJSONObject("rows")?.has(PolestarNav.ROW) != true) return false
@@ -8052,6 +8720,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         private const val WATCH_GAP_MS = 700L
         /** the router's "pause" after the app's own Start read is the same press (the doc arrives ~0.1-0.4 s later) */
         const val START_DEDUPE_MS = 800L
+        /** Sleep's Log Out: the add-ons' goodbye by now, else Sleep's safe close instead */
+        private const val SLEEP_LOGOUT_S = 30L
         /** hub57: a bound Polestar step's wait, ticked by the host (every 0.5 s, at most 10 s: past PolestarTab.WAIT_MS's give-up) */
         const val PS_STEP_TICK_MS = 500L
         const val PS_STEP_TICKS = 20
@@ -8062,6 +8732,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         private const val PAD_OWNER_TICK_MS = 150L
         /** a room left by the game's own B: its leave taps wait this long for the release (bPressed; the echo lands well within 1 s) */
         private const val B_LEAVE_MS = 1_000L
+        private const val DUNGEON_AUTO_RETRY_MS = 500L              // feat/dungeon-atlas: a waiting room switch asks again
         private const val SETUP_SHOW_ANYWAY_MS = 120_000L   // b138: a waiting prompt shows by now at the latest (a new character's intro ran ~85 s)
         private const val SETUP_HOLD_TRIES = 15      // b132: the D-pad prompt's first asks a second apart; b136: then every 2 s while open
         private const val GF_RELEASE_CHECK_MS = 1_000L

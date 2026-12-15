@@ -24,11 +24,19 @@ object DocMemory {
         "party", "partycfg", "taxinet", "chat", "quests", "questwin", "mapwin", "radial", "sradial", "smartor", "auras", "interact",
         "dialogs", "pvp", "hub", "lay", "character", "social", "gf", "spells", "prof", "profrec", "calendar", "macros", "talents",
         "talentsel", "padmap", "castbar", "dmeter",
+        "coll",                                                       // feat/collections-room: the Collections room's lists (each part replaces its own)
+        "wingsplan",                                                  // feat/app-wings: the add-on's solved spots for the top Wings (the last one wins)
+        "dungeon", "qdbdq",                                           // feat/dungeon-atlas: where the player is + the run's kills; QuestieDB's dungeon quests
+        "legacy", "legacysel",                                        // feat/legacy-room (the 1610 merge): the Legacy page's state, as "talents" / "talentsel"
+        "qie", "qiedone", "qiechain",                                 // feat/questie-tab: the Questie tab's header and its pages (one key per page)
+        "djt", "djtd",                                                // feat/dj-pad part two: the Journal tab's header and its dungeons (one key each)
+        "salert",                                                     // feat/ctl-skill-gear: the In-combat skill alerts + the buffs missing at the fight's start (the last one wins)
+        "lsguide",                                                    // LevelSmith_DSForever: the guide card (its last one is the state)
     )
 
     /** answers, presses, events and current-only words: never kept (a replayed one does nothing, or acts only while current) */
     val SKIP: Set<String> = setOf(
-        "aggro", "aggrocov", "aggroack", "padkeytest", "itarget", "pmenu", "petauto", "partybox", "partyack", "pnav", "pnavroute",
+        "aggro", "aggrocov", "aggroack", "padkeytest", "itarget", "pmenu", "petauto", "partybox", "partyack", "pnav", "pnavroute", "pdeath",
         "pqol", "pstep", "pguide", "pgsteps", "pglist", "pgstep", "pgroute", "pgop", "pskip", "pkeep", "routewp", "bye", "notice", "chatt",
         "chatq", "chatlink", "qrtip", "guestpad", "mappad", "mapack", "radialuse", "sradialuse", "sradialcd", "itemcd", "nomana",
         "radialstick", "gamewheel", "pauseack", "gamemenu", "gmack", "radialpinack", "guestack", "questack", "auraack", "cappad",
@@ -36,11 +44,17 @@ object DocMemory {
         "gfcat", "gfack", "gfpad", "spellsctl", "spellsack", "profack", "profmade", "profpad", "calack", "macack", "macpad", "calpad",
         "talentsctl", "talentsack", "castcd", "castbarack", "facecd", "trigcd", "facewatch", "facecast", "holdmap", "holdcast", "holdcd",
         "faceswap", "smartyack", "padack", "svkeep", "dsfreset", "padclean", "padtabctl",
+        "lspick",                                                     // LevelSmith_DSForever: a pick, a press (current only)
         "mirror",                                                     // hub81: current only (the add-on resyncs a running timer every 5 s)
+        "pfgeo",                                                      // hub96: current only (the party rows' layout; resent every 5 s while on)
         "fsg",                                                        // hub90: current only (Smart Graphics' state; the heartbeat resends it)
         "acost",                                                      // hub93: current only (the add-on cost readout: every 10 s)
         "castev",                                                     // ActionBar cb18: a cast event (the host flashes it only while current)
+        "padaim",                                                     // TapPad pad28: the game aims a placement (current only; TapAim)
         "gwin",                                                       // Radial r31: the pause wheel's game windows (current only; resent on change)
+        "wcprobe",                                                    // the test builds' probes' log lines (LT / RT): never replayed
+        "collpad", "collack",                                                    // feat/collections-room: a press while the Collections room holds (current only)
+        "legacyctl", "legacyack",                                     // feat/legacy-room (the 1610 merge): its controller word and answers, as "talentsctl" / "talentsack"
     )
 
     fun keeps(type: String): Boolean = type in KEEP
@@ -48,6 +62,8 @@ object DocMemory {
     /** the type, plus the document's own id for the per-entity types (a profession's recipe book, one per profession) */
     fun key(type: String, msg: JSONObject): String = when (type) {
         "profrec" -> "profrec#" + (msg.optJSONObject("p")?.optInt("id", 0) ?: 0)
+        "qiedone", "qiechain" -> type + "#" + msg.optInt("p", 0)       // feat/questie-tab: each page of the set
+        "djtd" -> type + "#" + msg.optInt("k", 0)                      // feat/dj-pad part two: each dungeon of the set
         else -> type
     }
 

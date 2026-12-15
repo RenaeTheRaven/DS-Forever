@@ -142,21 +142,27 @@ class ControllerView(
      *  older addon without the "croom" column: the Controller tab's own touch-open (the page lit, Down enters it). */
     fun enterRoom(): Boolean {
         val col = book?.win?.get("croom")
-        // p53: the bar's setting first (a no-action pick); p55: Show in combat too (the add-on's lock of In combat > Tap to cast)
+        // p53: the bar's setting (a no-action pick), right behind the room's hold; p55: Show in combat too (the add-on's lock of In combat > Tap to cast)
         val cbOn = barOn()
         val show = showOn()
         val pshow = HomeSettings.castBarPartyShow
         val pre = CastStripModel.ctlSettingCells(cbOn) + CastStripModel.showCells(show) + CastStripModel.partyShowCells(pshow)
         // the try prompt's Yes: WoW Defaults > Tap to cast, slot 1, after the open (the room's own open route: B goes back as from any tab)
         val toCb = col != null && castBarWanted && cbTabOn()
-        val after = if (toCb) viewCells(castBarView) + (PadMapModel.ROW to PadMapModel.colPos(1)) else emptyList()
-        val cells = if (col != null) pre + ("spells" to col) + after
+        val after = if (toCb) viewCells(castBarView) + (PadMapModel.ROW to PadMapModel.colPos(castBarSlot)) else emptyList()
+        // THE HOLD FIRST (the user on test 1636: "I taped on the controller menu and pressed right and it opened the home map"): since
+        // cb23 the padtab row is spaced (TapSpacing.ROWS), so the settings' three 39s put a croom tap behind them ~0.8 s after the
+        // touch - nobody held the controller meanwhile and the router's bare D-pad Right was the toolbar's "map" (Home's map module).
+        // The croom tap goes first now (the settings' codes need no room: Book b60 / b70 / b71); the Tap to cast open stays last
+        val cells = if (col != null) listOf("spells" to col) + pre + after
                     else (if (page.needsLayout()) listOf(page.layoutCell()) else emptyList()) + (PadMapModel.ROW to PadMapModel.COL_OPENED)
         val sent = onPadCells(cells)
         if (sent && col != null) { cbSent = cbOn; showSent = show; pshowSent = pshow }
         if (sent && col != null) castBarWanted = false                    // once: this open (on the tab when it shows)
         if (sent && col != null) { lastCbsn = null; lastCbon = null; lastCbpn = null }       // p56: the counts start again
         if (sent && col != null) page.showTabLocal(if (toCb) castBarView else PadMapModel.TABS[0])      // p17: it opens on WoW Defaults, shown at the tap
+        if (sent && toCb && castBarChooser) page.chooserOnEcho(castBarView, castBarSlot)              // cb20: Home's + : its chooser at once
+        if (sent && col != null) { castBarSlot = 1; castBarChooser = false }
         Log.i(TAG, "controller room enter: ${cells.last()} ${if (sent) "tapped" else "not sent"}")
         page.setActive(isShown)
         return sent
@@ -172,15 +178,29 @@ class ControllerView(
         return sent
     }
 
+    /**
+     * cb23 HOME'S + EVERY TIME (the user, 2026-12-08: "when adding a skill to it it opens the controller menu but not the bind menu for
+     * that button?"): the room was shown with a bar open still owed ([openOnCastBar]: Home's +, the try prompt's Yes, Edit slots) and no
+     * enter went out - the host's hand-over taps nothing while the room still holds (its B's leave put off, a hold not yet let go). The
+     * open is sent now, whole (the room taken again is idempotent: the add-on's enter starts the cursor afresh), so the + still lands on
+     * its slot's chooser. True = sent; nothing owed = nothing sent.
+     */
+    fun enterOwed(): Boolean = castBarWanted && enterRoom()
+
     /** p53: the try prompt's Yes: the next room open lands on the Cast bar tab, slot 1 (once) */
     private var castBarWanted = false
     /** EDIT TABS (the review: the proposal's "Edit slots opens the Controller room's In combat bar" / "Party mode bar"): which bar that
      *  open lands on - "castbar" (WoW Defaults > Tap to cast: the try prompt's Yes, the Out of combat tab's Edit slots), "cbfight" (In
      *  combat's bar) or "pbar" (Party mode's, only while Party mode is allowed: else the first) */
     private var castBarView = "castbar"
-    fun openOnCastBar(view: String = "castbar") {
+    /** cb20 (the user, 2026-12-06: "Tap an empty slot's +"): the slot that open lands on (1-8; the try prompt's 1) and whether the
+     *  chooser opens on it at once (Home's + tap: [PadTabPage.chooserOnEcho]) */
+    private var castBarSlot = 1
+    private var castBarChooser = false
+    fun openOnCastBar(view: String = "castbar", slot: Int = 1, chooser: Boolean = false) {
         castBarWanted = true
         castBarView = view.takeIf { it == "cbfight" || (it == "pbar" && GameUi.partyModeOn()) } ?: "castbar"
+        castBarSlot = slot.coerceIn(1, CastStripModel.SLOTS); castBarChooser = chooser
     }
     /** the Yes's open is still owed (tests) */
     val castBarOwed: Boolean get() = castBarWanted
@@ -707,13 +727,19 @@ class ControllerView(
         UiKit.button(c, cleanNoRect(w, r), "Cancel", glyph(7), if (downClean == 3) UiKit.Button.DOWN else UiKit.Button.UP)
     }
 
+    private var wasShown = false
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
         page.setActive(isShown)
+        // fix/ltrt-probe-open: the LT / RT probe's start as the room OPENS (a test build only, once a run: LtRtProbe). On test 1609 the
+        // start sent at the close never reached the add-on: the Spells room had already let go of the pad (no "WCPROBE" line at all)
+        if (!wasShown && isShown) LtRtProbe.onRoomOpened()?.let { onPadCells(it) }
+        wasShown = isShown
     }
 
     override fun onDetachedFromWindow() {
         page.setActive(false)
+        wasShown = false
         super.onDetachedFromWindow()
     }
 

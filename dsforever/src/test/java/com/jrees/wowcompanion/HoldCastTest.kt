@@ -103,7 +103,10 @@ class HoldCastTest {
         assertEquals(-1, lt.layerOf(8))
         val b = watch(3, HoldCast.key(0, 7))
         b.press(7, 0, 1000)
-        assertEquals("never B", -1f, b.progress(7, 1300), 0f)
+        assertTrue("m232: the bare B while bound (the map lists it): its ring", b.progress(7, 1300) >= 0f)
+        val nb = watch(3, bareA)
+        nb.press(7, 0, 1000)
+        assertEquals("B not listed: no ring", -1f, nb.progress(7, 1300), 0f)
     }
 
     @Test fun theFlashOnTheRelease() {
@@ -135,7 +138,8 @@ class HoldCastTest {
 
     @Test fun theMap() {
         val m = HoldCast.parseMap(JSONObject().put("type", "holdmap").put("on", true).put("b", "bare:8,lt:6,ltrt:1,rt:9,odd:2,bare,bare:7"))!!
-        assertEquals("the places the add-on keeps (never B)", setOf(HoldCast.key(0, 8), HoldCast.key(1, 6), HoldCast.key(3, 1)), m)
+        assertEquals("the places the add-on keeps (m232: the bare B while bound)", setOf(HoldCast.key(0, 8), HoldCast.key(1, 6), HoldCast.key(3, 1), HoldCast.key(0, 7)), m)
+        assertEquals("never LT + B", emptySet<Int>(), HoldCast.parseMap(JSONObject().put("type", "holdmap").put("on", true).put("b", "lt:7")))
         assertEquals(emptySet<Int>(), HoldCast.parseMap(JSONObject().put("type", "holdmap").put("b", "bare:8")))
         assertNull(HoldCast.parseMap(JSONObject().put("type", "padmap")))
         assertEquals(HoldCast.key(0, 8), HoldCast.keyOf("bare", 8)); assertEquals(HoldCast.key(3, 1), HoldCast.keyOf("ltrt", 1))
@@ -172,7 +176,10 @@ class HoldCastTest {
             assertEquals("$n: full at the hold point", 1f, w.charge(8, 1000 + full), 0f)
             assertTrue("$n: charged from it", w.charged(8, 1000 + full))
             w.release(8, 1000 + full + 50)
-            assertEquals("$n: let go: gone", -1f, w.charge(8, 1000 + full + 60), 0f)
+            // fix/ring-full-at-fire: the release past the hold point is its fire - the ring full round for the flash, then gone
+            assertEquals("$n: let go: its fire, full round", 1f, w.charge(8, 1000 + full + 60), 0f)
+            assertEquals("$n: then gone", -1f, w.charge(8, 1000 + full + 50 + HoldCast.FIRE_FLASH_MS), 0f)
+            assertEquals("$n: nothing held for the picture after it", -1, w.layerOf(8))
         }
         val e = watch(3, bareA)
         e.press(8, 0, 0)
@@ -346,8 +353,11 @@ class HoldCastTest {
         var starts = 0
         w.onFire = { _, _ -> starts++ }
         w.fired(8, 1000 + f)
-        assertEquals("fired: the ring hands over (-1)", -1f, w.charge(8, 1000 + f + 5), 0f)
-        assertFalse("... never 'charged' after the fire", w.charged(8, 1000 + f + 100))
+        // fix/ring-full-at-fire: drawn full round (charged) for FIRE_FLASH_MS from the fire, then it hands over
+        assertEquals("fired: the ring full round", 1f, w.charge(8, 1000 + f + 5), 0f)
+        assertTrue(w.charged(8, 1000 + f + 5))
+        assertEquals("then the ring hands over (-1)", -1f, w.charge(8, 1000 + f + HoldCast.FIRE_FLASH_MS), 0f)
+        assertFalse("... never 'charged' after the flash", w.charged(8, 1000 + f + HoldCast.FIRE_FLASH_MS + 100))
         assertFalse("the physical release afterwards starts nothing", w.release(8, 1000 + f + 400))
         assertFalse("the add-on's rel word starts nothing", w.confirm(8, 1000 + f + 500))
         assertEquals(0, starts)

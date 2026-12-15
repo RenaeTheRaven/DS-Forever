@@ -481,6 +481,25 @@ Apache-2.0 WITH LLVM-exception, the statically linked mingw-w64 runtime is
 under its own permissive licences). Its SHA-256 is recorded in
 `tools/wow-session-bridge/wow-session-bridge.sha256` and SOURCE_PROVENANCE.md.
 
+## China (mainland) region, opt-in (WoW Forever for Android CN forks)
+
+DS Forever's opt-in China (mainland) region (2026-12-05) follows two GPL-3.0 forks of
+WoW Forever for Android (https://github.com/jaredgei/wow-forever-android):
+- YipShuKim/wow-forever-android (https://github.com/YipShuKim/wow-forever-android), its CN patch
+  `patches/0001-add-china-cn-region-support.patch` at commit `99186331b7cc5c76f9076ebba10c1e0810a66a40`
+  ("CN patch: 30 min sign-in window, WebView camera for NetEase QR login, log redirect origins"): the region
+  code `cn`, Battle.net China's BGS host `cn.actual.battlenet.com.cn`, its version service
+  `cn.version.battlenet.com.cn`, zhCN for the sign-in challenge, third-party cookies for the hand-over to
+  NetEase, and the 30-minute sign-in window (the helper's socket timeout, `tools/wow-session-bridge/bridge.c`);
+- Shujianwuyong/wow-forever-android (https://github.com/Shujianwuyong/wow-forever-android), commits
+  `c564e7367a` / `4e4ad164c2` (the BGS host per region), `13b5ef1a1a` (the China BGS endpoint), `dc3bd3bebd` /
+  `4d43de0a62` (the region choice), 2026-11-21..22.
+DS Forever's own changes: the China hosts are exact names allowed only while China is the region (the forks
+allowed whole domains for every region), the page's camera request is never granted (Yip's fork granted it;
+DS Forever has no camera permission), and the language tags and text locale stay as for every other region.
+Files: `app/.../wow/auth/ChinaSignIn.kt`, `BrowserAuthUrl.kt`, `BgsClient.kt`, `BattleNetBrowserLogin.kt`,
+`BattleNetWebDialog.kt`, `WowClientDownloader.kt`, `companion/.../GameRegion.kt`, `CdnHttps.kt`.
+
 ## Game-account pick and WORK_OPTIMS pre-write (WoW Foreverywhere)
 
 Two Config.wtf writes in `GameConfigWtf.kt` are ported from WoW Foreverywhere
@@ -513,6 +532,48 @@ Ported from WoW Forever for Android (https://github.com/jaredgei/wow-forever-and
 - Proton shipped without its unused 32-bit Windows files (`tools/trim_proton_i386.py`, `ContainerManager.java`): v2.4.4, commit
   `55b0bd234c3af27f9c157936589c999f4805025a` (issue #89).
 
+## Upstream fixes: sign-in, update check, Config.wtf, keyboard (WoW Forever for Android, 2026-12-05)
+
+Ported on 2026-12-05 (GPL-3.0), with our own changes where noted:
+- `BattleNetWebDialog.kt`, `BattleNetBrowserLogin.kt`: a sign-in callback reported as a failed page load still signs in (the same
+  strict ticket check), and the page's error names its code or HTTP status: WoW Forever for Android
+  (https://github.com/jaredgei/wow-forever-android) v2.4.7, commit `b14fa181e6bc2ed32643c386d02e0b3ed2230d1e` (PR 112) by
+  Le Xuan Manh; ours: only Chromium's own net::ERR_ name is shown, else the code alone.
+- `companion/.../BattleNetPageSignOut.kt`, `GeneralTiles.kt`, `CompanionHost.kt`: signing out of Battle.net's sign-in page so
+  another account can sign in: v2.4.6, commit `52e95c3ffc0e2b72221ddd642a3e62b3b65257d9` (issues 57 and 100); ours: only the
+  Battle.net / Blizzard (and China's NetEase) sign-in domains' cookies and web storage are cleared (upstream cleared all of them), from a Settings row
+  and from Forget login while Blizzard's page is chosen.
+- `BgsClient.kt`: the kind of a Battle.net connection failure named in the "connection ended" message: v2.4.8-rc1, commit
+  `e94fc4a82d52189a8d40ddf15d2d22928d29d565`; ours: the class shown in plain words (server name not found, connection refused,
+  timed out, secure connection failed ...).
+- `WoWForeverScreen.kt`, `WowClientDownloader.kt`, `companion/.../SetupFlow.kt`: a failed game-update check is said on the start
+  screen (Update check failed: Try again / Play anyway) instead of looking up to date, an update with no build config and a new
+  install with no download servers are refused: Tarnn's fork (https://github.com/Tarnn/wow-forever-android-fold, GPL-3.0),
+  commit `d1bbfb046020669d1641eca0ff4dfd05522a9ed7`; ours: the start screen's prompt and its buttons, and the auto-launch held.
+- `companion/.../LauncherSetup.kt`: Config.wtf written through a temp file and an atomic replace: Tarnn's fork, commit
+  `5d36a1f8f292d77fb5afceff6335152f8a6c4f30` (GameConfigWtf.kt already wrote it that way).
+- `IMEInputReceiver.kt`, `com/winlator/xserver/XKeycode.kt`, `TextKeysym.kt`: on-screen keyboard characters with no US key
+  (Cyrillic and others) sent to the game as Unicode keysyms through keycode 93: v2.4.6, commit
+  `634d1e95b63e2fcd9d210435a523cc7467841f7f` (issue 43); ours: through the X input queue with a key hold, no change to
+  `Keyboard.java` or `XServer.java`.
+## Upstream fixes: Shift, MMO-mouse keys, uptime, X socket stalls (WoW Forever for Android, GameNative)
+Ported on 2026-12-05, GPL-3.0, with our own changes where noted:
+- `com/winlator/xserver/Keyboard.java`: a held Shift key stays pressed (a Shift key's own press is not wrapped in a synthetic
+  Shift, so Shift + mouse click reaches the game): WoW Forever for Android (https://github.com/jaredgei/wow-forever-android)
+  by jaredgei, v2.4.7-rc1, commit `87abd852de28d336d6281dbd0b167be0bf57771c` (their issue 108).
+- `com/winlator/xserver/Keyboard.java`, `XServerScreen.kt`: keys from an external non-keyboard device (an MMO mouse's side
+  buttons) reach the game: WoW Forever for Android by jaredgei, v2.4.6-rc1, commit
+  `85f5d1938ccade3a6c9417d193ff2fdda7fbf27c` (their issue 99); ours: any device with a controller source, and pad buttons
+  and D-pad keys from such a device, are refused, so a built-in pad never types keys.
+- `SetupFlow.kt`, `SetupBridge.kt`, the Spanish and French words: the start screen says to restart a device that has been on 48
+  days or more (Wine's tick count wraps at about 49.7 days and the login screen never fades in): WoW Forever for Android by
+  jaredgei, commit `a2114e6f10f2385e2678759c7b24c61733f04d49` (their issue 36); ours: a line under Play, not their text block.
+- `com/winlator/xconnector/ClientSocket.java`, `XConnectorEpoll.java`, `XOutputStream.java`, `OutputQueue.java`: the X server polls
+  a client's socket and drops stale input while the client has stopped reading: GameNative
+  (https://github.com/utkarshdalal/GameNative, GPL-3.0) PR 2331 by utkarshdalal, merge commit
+  `3d35225558f2a67a2d7a580ce1cdf7ca51d0d8aa`; ours: merged onto our own output queue (the main thread never sleeps, a
+  500 ms grace), only pointer motion and presses are dropped, and a key or button release is never dropped.
+
 ## Performance changes (PR 615 by RenaeTheRaven)
 
 Ported from DS Forever PR 615 ("Adreno 740 performance") by RenaeTheRaven on 2026-11-27, GPL-3.0, with our own changes
@@ -535,7 +596,7 @@ Ported from DS Forever PR 628 ("Add-ons kept up to date from GitHub") by divines
 our own changes where noted:
 - `ThirdPartyAddons.kt`: the newer pins (Polestar 0.4.3.1, Spoken 3.13.2 and its Quests / Places / Readables /
   Bosses packs, Manners 1.12.6 from its own GitHub releases; Manners since 1.15.6, ours, 2026-11-30; Polestar 0.4.4.2 and
-  Manners 1.15.14, ours, 2026-12-03); from PR by divinesitcom.
+  Manners 1.15.14, ours, 2026-12-03; Manners 1.15.21, ours, 2026-12-06; Manners 1.15.23, ours, 2026-12-07; Manners 1.15.25, ours, 2026-12-08); from PR by divinesitcom.
 - `ThirdPartyAddons.kt`: the checks before an add-on goes in (only the add-on's own folders, made for WoW Forever,
   every name DS Forever's add-ons call in it still there), an older version's leftover folders to the backup,
   Spoken's renamed packs carrying the player's choice over, the larger unpack limit, the post-move check; from PR
@@ -547,11 +608,11 @@ The PR's automatic following of newer releases and its What's Training card are 
 
 ## Forever Loot Sparkles (optional add-on, 2026-11-30)
 
-Forever Loot Sparkles v2.1.0 (github.com/svengabr/ForeverLootSparkles; by Sven, "conoar" on CurseForge, project
-1729017; GPL-3.0-or-later) is offered in Settings > Add-ons, off until the player presses Install. It is not part of
-DS Forever and is not in the APK: the app downloads ForeverLootSparkles-v2.1.0-forever.zip (27,113 bytes, SHA-256
-84feef6c7096fce387880bad14c3ba8ede5b8882e4d90de076bd2287629d06af) from the project's own release, and its LICENSE
-goes into the game's AddOns with it. DS Forever Desktop takes the same pin on the PC.
+Forever Loot Sparkles v2.2.0 (github.com/svengabr/ForeverLootSparkles; by Sven, "conoar" on CurseForge, project
+1729017; GPL-3.0-or-later; v2.1.0 until 2026-12-06) is offered in Settings > Add-ons, off until the player presses
+Install. It is not part of DS Forever and is not in the APK: the app downloads ForeverLootSparkles-v2.2.0-forever.zip
+(28,288 bytes, SHA-256 b546e46b0bc1c70c6bfd506678f1ac7e82fe1be8814e0aeba9d06d7fac437aec) from the project's own release,
+and its LICENSE goes into the game's AddOns with it. DS Forever Desktop takes the same pin on the PC.
 
 ## Forever Smart Graphics (test-build add-on, 2026-12-01)
 
@@ -561,10 +622,23 @@ it by itself. It is not part of DS Forever and is not in the APK: the app downlo
 (220,654 bytes, SHA-256 c92a8a374c94d78d7aec61e018351fe27a5bfc626b2bb37bbd55984c1a8d7d7e) from the project's own
 release, and its LICENSE goes into the game's AddOns with it.
 
+## LevelSmith (optional add-on; PR 668 by its author, 2026-12-06)
+
+LevelSmith 1.13.0 (github.com/tsnider92/LevelSmith; by Pythagorean, tsnider92 on GitHub; "All rights reserved": its
+LICENSE lets a player download it and use it for their own play, and forbids redistribution) is offered in Settings >
+Add-ons, off until the player presses Install. It is NOT part of DS Forever, is NOT in the APK and is NOT redistributed by
+us: the app downloads LevelSmith-DSForever-1.13.0.zip (144,548 bytes, SHA-256
+aa8f5d9d1891ff42824314a9e50d5c06de364b0eefab50c5b159158d64b3968b) from the author's own GitHub release when the player
+presses Install, and its LICENSE goes into the game's AddOns with it. The zip holds LevelSmith and its LevelSmith_DSForever
+bridge, which feeds the Professions room's guide card.
+DS Forever's side (the Professions room's guide card, the Install card, `ProfessionsGuideTest`) is ported from DS Forever
+PR 668 by tsnider92 (GPL-3.0, as DS Forever), rebased by us onto 1.0.49's Professions room, with our own changes: the card's
+words in Spanish and French, a shorter heading, the 1.13.0 pin, and the Hub's public `WC.guideStepAside` hook (hub97).
+
 The add-ons themselves (Polestar: GPL-3.0, fitzforge; Spoken: MIT, Rusty Key; Manners: MIT, Sacha, with the
-libraries its THIRD-PARTY-NOTICES.md lists, LibSharedMedia under LGPL-2.1; QuestTrail: MIT, Krom; Forever Loot
-Sparkles: GPL-3.0-or-later, Sven; Forever Smart Graphics: MIT, HouseLegend) are not part of
-DS Forever and are not in the APK: the app downloads each from its publisher's own release when the player
+libraries and fonts its THIRD-PARTY-NOTICES.md lists, LibSharedMedia under LGPL-2.1, its fonts under the SIL OFL 1.1;
+QuestTrail: MIT, Krom; Forever Loot Sparkles: GPL-3.0-or-later, Sven; Forever Smart Graphics: MIT, HouseLegend; LevelSmith: all rights reserved, Pythagorean) are not
+part of DS Forever and are not in the APK: the app downloads each from its publisher's own release when the player
 installs it, and its licence files go into the game's AddOns with it. Versions, sources and SHA-256 values are
 listed in RELEASE_NOTICES.md.
 
@@ -692,3 +766,62 @@ on an Adreno 7xx GPU picks "DD-Turnip 1.1.0"; the default "Recommended" never us
   `HMI`). Recipe: `tools/dd-turnip/build_dd_turnip.sh` and `pack.py`; the zip also carries the patch, DroidDeck's `NOTICE` and `SOURCE.txt`.
 - Corresponding Source (GPL-3.0 section 6): that source tarball plus the patch. DS Forever will host its own copy of the tarball
   beside the release that carries this driver; until then it is DroidDeck's, at the release above.
+
+---
+
+## GNAudio, opt-in sound path (Settings > Performance > Memory > Sound path: Direct)
+
+**Component:** `libasound_module_pcm_gamenative.so` (the GNAudio engine and its ALSA PCM plugin, one shared object) and its ALSA
+config `gamenative.conf`
+**Location:** `app/src/main/assets/gnaudio-guest-20261130.tzst`; unpacked at a game start into DS Forever's files dir (`gnaudio/`)
+and copied into the container image as `usr/lib/alsa-lib/libasound_module_pcm_gamenative.so` and `usr/share/alsa/gamenative.conf`
+ONLY when the player picks Sound path: Direct. The default, Standard (PulseAudio), removes both from the image and never loads them.
+**Source:** https://github.com/GameNative/gamenative-audio
+**License:** LGPL-2.1-or-later (GNU Lesser General Public License v2.1 or later); `licenses/gnaudio/COPYING-LGPL-2.1.txt`
+(the project's COPYING) and `licenses/gnaudio/NOTICE.txt` (the project's NOTICE, unchanged)
+**Copyright:** (C) 2026 GameNative
+**Ported from:** GameNative pull request 2476 (utkarshdalal/GameNative, merged 2026-11-30, merge commit
+`c1dc119eeb41a19a6a1616431e0855e0124d9482`, GPL-3.0 like this application): the payload, the driver wiring and the env.
+
+| Part | Upstream | Revision | Licence |
+|---|---|---|---|
+| `gnaudio-guest-20261130.tzst` (GameNative's `app/src/main/assets/gamenative-audio-guest.tzst`, byte-identical, renamed) | https://github.com/utkarshdalal/GameNative | merge commit `c1dc119e`; git blob `ae8ae53000624f4aa6db06772ee06ddff699633d`; sha256 `c31153e6ddbfc14503d973a37917ee73629996553b7798d37fd9a5b0600877d8` (203,417 B) | the plugin's (below) |
+| `libasound_module_pcm_gamenative.so` (aarch64, bionic; NEEDED liblog, libdl, libaaudio, libc, libasound.so.2) | https://github.com/GameNative/gamenative-audio | built by GameNative; their notes name payload revision `7b3af448` ("PCM capture defaults to off"), which is public as `master` commit `fae5e10ab9ca3983d982de4d0f89fe451577049e` "Default the PCM capture to off"; sha256 `d489f1c604ea1d2236e19bd049505731f26eab4380a7cb3e4b6c8595658e308f` (459,224 B) | LGPL-2.1-or-later |
+| alsa-lib 1.2.13 public headers (vendored by the plugin's source, `alsa-plugin/include/alsa/`) | https://github.com/alsa-project/alsa-lib | 1.2.13 | LGPL-2.1-or-later |
+
+- Not modified by DS Forever. The plugin is a separate file in the container image, loaded at run time by the image's libasound
+  through libasound's public ioplug PCM interface; it is never linked into the application or into Wine (LGPL-2.1 section 6 (b)).
+- Replacing the library: anyone may replace `usr/lib/alsa-lib/libasound_module_pcm_gamenative.so` (or the asset) with their own build
+  of the same source or a modified version that exports `_snd_pcm_gamenative_open`; the application does not check its contents.
+  Reverse engineering for debugging such modifications is permitted (LGPL-2.1 section 6).
+- Corresponding Source (LGPL-2.1 section 6): the gamenative-audio source at the revision above (`scripts/build-android.sh`,
+  `alsa-plugin/build.sh`, `scripts/pack-alsa-asset.sh` rebuild and pack it). DS Forever will host its own copy of that source beside
+  the release that carries this component; until then it is GameNative's, at the repository above. Before a public release the
+  binary must be matched to that revision (rebuild and `pack-alsa-asset.sh --check`), or GameNative's exact revision obtained.
+- No permission is used: AAudio output needs none, the plugin opens output streams only (no microphone, no RECORD_AUDIO).
+
+---
+
+## Atlas de Azeroth: Forever — dungeon maps by Santiago Reyes
+
+**Component:** four illustrated dungeon maps (Ruins of Lordaeron, City of Dalaran,
+Hall of Thanes, Excavation Site: Wetlands)
+**Location:** `companion/app/src/main/assets/thirdparty/sreyes/*.jpg`
+**Author:** Santiago Reyes — https://sreyesmaps.com/
+**Source:** the author's own map pages ("Descargar"), e.g.
+https://sreyesmaps.com/mapas/las-ruinas-de-lordaeron ; shipped byte for byte as
+published (3000 x 2000 JPEG, sha256 pinned in SreyesMaps.kt).
+**Terms:** https://sreyesmaps.com/post/proyecto-atlas-de-azeroth-forever
+(section "PROCLAMA PARA ADDONS Y/O PROYECTOS INFORMATIVOS"). In summary: all
+projects and add-ons are authorised to use the maps, free of charge, at the
+published resolution; the watermarks and credits must not be modified; the
+author must be credited; a project that profits from selling the maps, or from
+services the game's EULA prohibits, loses that permission. The maps are the
+author's own reinterpretations, not official World of Warcraft art, and the
+author is not affiliated with Blizzard.
+
+DS Forever shows each map whole (scaled only), watermark and credits untouched,
+with the line "Map by Santiago Reyes — Atlas de Azeroth: Forever" under it. The
+maps are not sold and are not used for any EULA-banned service. All other
+Forever dungeon maps in the app are drawn by the app itself and carry no credit
+to him.

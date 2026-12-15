@@ -63,6 +63,9 @@ object SetupFlow {
         val client: String? = null,
         /** the newer client build when the local one is out of date */
         val gameOutdated: String? = null,
+        /** the check for a game update could not be made (no answer from Blizzard's patch server, or one the app cannot read): said
+         *  so, never taken for "up to date" (Tarnn's fork d1bbfb04: a game a build behind finds "No realms available") */
+        val updateCheckFailed: Boolean = false,
         /** a newer app version, until "Later" */
         val appUpdate: String? = null,
         /** the app's own update line (AppUpdate.line: "DS Forever <ver>: up to date / update <ver> available / ... skipped (...)") */
@@ -74,6 +77,8 @@ object SetupFlow {
         val maps: Boolean? = null,
         /** the game ended abnormally (GameLife.note): the touch-only "The game closed" note; null = none */
         val gameClosed: String? = null,
+        /** SLEEP (2026-12-05, LidSleepRun.note): what Sleep did while the lid was closed ("Closed to cool down after 10 min"); null = none */
+        val sleepNote: String? = null,
         /** the game folder's Data is older than its build (DataStaleness), null = fine or not known; its plain message */
         val staleData: String? = null,
         /** a direct install short of room ([lowSpaceLine]); null = fine */
@@ -105,6 +110,8 @@ object SetupFlow {
         val polestarAsk: Boolean = false,
         /** Light 8 (the 8 GB Thors, DeviceTier.light8; the user's answer Q5 2026-11-21): the one-line tip before Play ([PLAY_TIP_8GB]) */
         val light8Tip: Boolean = false,
+        /** the device has been on [UPTIME_WARN_MS] or longer ([longUptimeDays]): its whole days, for [uptimeLine]; null = fine */
+        val uptimeDays: Long? = null,
     )
 
     enum class Action {
@@ -122,6 +129,8 @@ object SetupFlow {
         REPORT,
         /** the "The game closed" note: OK */
         GAME_CLOSED_OK,
+        /** Sleep's note on wake: OK (its Play is [PLAY]) */
+        SLEEP_OK,
         /** the low storage pop-up: OK (this run) */
         SPACE_OK,
         /** the out-of-date folder's pop-up: OK (this run) */
@@ -134,7 +143,9 @@ object SetupFlow {
          *  install kept and the region before it put back */
         STOP_UPDATE,
         /** #577: Repair game files (the damaged-files pop-up), and its result's OK */
-        REPAIR_GAME, REPAIR_OK
+        REPAIR_GAME, REPAIR_OK,
+        /** the update check failed ([Inputs.updateCheckFailed]): check again (its other button is Play, "Play anyway") */
+        CHECK_UPDATE_AGAIN
     }
     data class Button(val label: String, val action: Action, val enabled: Boolean = true)
     data class Prompt(val id: String, val title: String, val text: String, val buttons: List<Button>)
@@ -334,6 +345,20 @@ object SetupFlow {
      *  the app's i18n */
     const val PLAY_TIP_8GB = "Ready. Close other apps for smoother play"
 
+    /**
+     * UPTIME (upstream WoW Forever a2114e6, ported 2026-12-05): Wine's tick count follows the device's uptime, and once it passes
+     * 2^32 ms (about 49.7 days) the game's frame time stops: the login screen never fades in and nothing loads. A restart fixes it,
+     * so the start screen's line says so ahead of the limit. The device's whole days on, or null below [UPTIME_WARN_MS]
+     */
+    fun longUptimeDays(uptimeMs: Long): Long? = if (uptimeMs >= UPTIME_WARN_MS) uptimeMs / DAY_MS else null
+
+    private const val DAY_MS = 86_400_000L
+    /** a little under 2^32 ms, so the line shows before the clock stops rather than after */
+    const val UPTIME_WARN_MS = 48L * DAY_MS
+
+    /** the start screen's line for [longUptimeDays] (a template in the app's i18n: "%s" is the days) */
+    fun uptimeLine(days: Long): String = "On for $days days: restart the device before playing"
+
     /** issue #571: the status line of a game folder that has never run (Play starts its first run) */
     const val FIRST_RUN_LINE = "Play runs the game once first"
 
@@ -377,14 +402,21 @@ object SetupFlow {
     const val INSTALL_FREE_BYTES = 60_000_000_000L
 
     /** why a direct install can't start; null = it can */
+    /** the start screen's words when the check for a game update failed ([Inputs.updateCheckFailed]) */
+    const val UPDATE_CHECK_FAILED = "Update check failed"
+
     fun installRefusal(freeBytes: Long, metered: Boolean): String? = when {
         freeBytes < INSTALL_FREE_BYTES -> "Installing needs 60 GB free"
         metered -> "Installing needs Wi-Fi"
         else -> null
     }
 
+    /** Sleep's note ([Inputs.sleepNote]): its words, then Play (the launcher's own, null while the game runs) and OK */
+    fun sleepPrompt(note: String, play: Button?): Prompt = Prompt("sleep", note, "", listOfNotNull(play, Button("OK", Action.SLEEP_OK)))
+
     fun screen(i: Inputs): Screen {
-        if (i.gameRunning) return Screen(signInPrompt(i), null, "")
+        // Sleep's logout in a rested area (2026-12-05): the game waits at its character screen; the note until OK
+        if (i.gameRunning) return Screen(signInPrompt(i) ?: i.sleepNote?.let { sleepPrompt(it, null) }, null, "")
         // TEST8 13:24:46: during a restart the bottom's Play came back with the launcher and a launch started before the restart's own
         // (that one was refused as a duplicate). Between the close and the new game: the restart's line only, nothing to press
         if (i.restarting) return Screen(Prompt("signin", "Restarting the game to sign in…", "", emptyList()), null, "")
@@ -398,6 +430,8 @@ object SetupFlow {
             // 1.0.17 (the user: "if their last run crashed, then it submits a log"; pick "Ask: one-tap Send")
             i.lastCrash != null -> Prompt("lastcrash", LastRun.TITLE, LastRun.text(i.lastCrash),
                 listOf(Button("Send report", Action.CRASH_SEND), Button("Not now", Action.CRASH_DISMISS)))
+            // SLEEP (the user's ruling 2026-12-05): what Sleep did while the lid was closed, with a one-press Play (the launcher's)
+            i.sleepNote != null -> sleepPrompt(i.sleepNote, Button("Play", Action.PLAY, canPlay(i)))
             i.progress != null -> Prompt("progress", i.progress.title, i.progress.text, emptyList())
             // a region's build downloading or queued (the Menu's Switch): what it is, and the one way out (the old install is kept)
             i.regionSwitch != null && (i.updating || i.busy != null) -> Prompt("region", "Switching to ${i.regionSwitch}", "",
@@ -430,6 +464,10 @@ object SetupFlow {
             // update and remove the prompt"): the launcher starts it by itself (WoWForeverScreen); this only shows if it stopped
             i.gameOutdated != null -> Prompt("client", "Updating the game to ${i.gameOutdated}", "",
                 listOf(Button("Try again", Action.UPDATE_GAME, i.busy == null)))
+            // Tarnn's fork d1bbfb04 (2026-12-01): a failed check is never "up to date" (a build behind finds "No realms available"):
+            // said, with Try again and Play anyway (the launch goes on with the build on disk)
+            i.updateCheckFailed -> Prompt("checkfail", UPDATE_CHECK_FAILED, "",
+                listOf(Button("Try again", Action.CHECK_UPDATE_AGAIN, i.busy == null), Button("Play anyway", Action.PLAY, canPlay(i))))
             i.reportSaved != null && (i.loginSaved || i.loginSkipped) -> Prompt("report", i.reportSaved,
                 if ("was sent" in i.reportSaved) "Open the issue to see it." else "It is in Documents/DS Forever/reports. Open the GitHub issue to post it.",
                 listOf(Button("Open GitHub issue", Action.REPORT_OPEN), Button("Dismiss", Action.REPORT_DISMISS)))
@@ -448,7 +486,15 @@ object SetupFlow {
             Art.RUNNING -> if (i.artWhat.startsWith(TablesProgress.PREFIX)) i.artWhat else "Preparing the game art: ${i.artPercent}%"
             Art.IDLE -> if (i.firstRun && i.folderFound) FIRST_RUN_LINE else if (i.folderFound) "Checking the game art" else ""
             else -> ""
-        }.let { l -> if (l.isEmpty() && i.light8Tip && prompt == null && canPlay(i)) PLAY_TIP_8GB else l }
+        }.let { l ->
+            when {
+                l.isNotEmpty() || prompt != null -> l
+                // UPTIME: before the 8 GB tip (a game that never gets past its login screen outweighs a smoother one)
+                i.uptimeDays != null -> uptimeLine(i.uptimeDays)
+                i.light8Tip && canPlay(i) -> PLAY_TIP_8GB
+                else -> l
+            }
+        }
         return Screen(prompt, play, if (i.progress != null) "" else line, Button("Report a problem", Action.REPORT))
     }
 
@@ -521,6 +567,7 @@ object SetupFlow {
         // longer says it waits for the game to close
         i.indoor?.let { add(if (i.indoorDone) Check(indoorDoneRow(it), Mark.OK) else Check("$INDOOR_ROW: $it", Mark.OPTIONAL)) }
         i.client?.let { add(Check("Client build: $it", if (i.gameOutdated == null) Mark.OK else Mark.BAD)) }
+            ?: run { if (i.updateCheckFailed) add(Check("Client build: update check failed", Mark.BAD)) }
         // the app's own update: optional, never a warning (an update waits for the player's press on the bottom screen)
         i.appLine?.let { add(Check(it, if (it.endsWith("up to date")) Mark.OK else Mark.OPTIONAL)) }
         // 2026-11-04: the icons are part of the art Play waits for (AllIconsStep before Play): their row waits, never "optional"

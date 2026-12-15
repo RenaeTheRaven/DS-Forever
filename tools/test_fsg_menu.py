@@ -149,10 +149,10 @@ def fsglog(L):
 
 # ================================================================ A the tags
 HUB, BOOK = src("WowCompanionHub", "Hub.lua"), src("WowCompanionSpells", "Book.lua")
-check(re.search(r'local HV = "hub95"', HUB) is not None and "hub95 SMART GRAPHICS' OFF PUTS THE RENDER SCALE BACK" in HUB
+check(re.search(r'local HV = "hub98"', HUB) is not None and "hub95 SMART GRAPHICS' OFF PUTS THE RENDER SCALE BACK" in HUB
       and "hub91 THE OPEN WORLD / CITY PRESETS" in HUB and "hub90 SMART GRAPHICS' MENU" in HUB, "A1. Hub hub95 and its note (hub90's, hub91's kept)")
-check(re.search(r'local BV = "b96"', BOOK) is not None and "b95 THE OPEN WORLD / CITY PRESETS" in BOOK, "A2. Book b96 (b95's note kept)")
-check(re.search(r'local BV = "b96"', BOOK) is not None and "b94 SMART GRAPHICS' MENU" in BOOK, "A2. Book b94 and its note")
+check(re.search(r'local BV = "b108"', BOOK) is not None and "b95 THE OPEN WORLD / CITY PRESETS" in BOOK, "A2. Book b96 (b95's note kept)")
+check(re.search(r'local BV = "b108"', BOOK) is not None and "b94 SMART GRAPHICS' MENU" in BOOK, "A2. Book b94 and its note")
 check(len(re.findall(r'(?m)^local ', BOOK)) == 114, "A3. Book's main chunk adds no local", len(re.findall(r'(?m)^local ', BOOK)))
 
 # ================================================================ B present
@@ -162,7 +162,7 @@ L.execute('WowCompanion.snapshot("login"); runTimers(NOW + 1)')
 d = last(L)
 check(d.get("type") == "fsg" and d.get("i") == 1 and d.get("on") == 0 and d.get("t") == 60 and d.get("f") == 75 and d.get("fps") == 52
       and d.get("rs") == 72 and d.get("cal") == 0 and d.get("pk") == "outdoor" and "m" not in d and "ot" not in d and "ct" not in d
-      and d.get("prs") == 72 and d.get("v") == "hub95", "B1. the login's document (no presets held yet, prs the place's own 72 %, no m)", d)
+      and d.get("prs") == 72 and d.get("v") == "hub98", "B1. the login's document (no presets held yet, prs the place's own 72 %, no m)", d)
 n0 = nsent(L)
 padtab(L, 39, 38, 0, 29, 1)
 d = last(L, n0)
@@ -213,8 +213,8 @@ check((last(L, n0).get("a") or {}).get("why") == "value" and last(L, n0).get("ot
 padtab(L, 39, 38, 0, 31, *preset(30, 20))
 check((last(L, n0).get("a") or {}).get("why") == "value", "C13. a floor under 33 %: refused, value", last(L, n0))
 n1 = nsent(L)
-padtab(L, 39, 38, 0, 33)
-check(not any((x.get("a") or {}).get("op") in ("save", "find") for x in fsg_docs(L, n1)), "C14. 33 maps nothing now", fsg_docs(L, n1))
+padtab(L, 39, 38, 0, 33, 0)                  # Book b99: 33 is the app's top Wings now (its value column follows: 0 = the add-on's)
+check(not any((x.get("a") or {}).get("op") in ("save", "find") for x in fsg_docs(L, n1)), "C14. 33 no Smart Graphics op now (b99: the app's top Wings)", fsg_docs(L, n1))
 L.execute('PLACE = { key = "outdoor", overrideKey = "map:37", name = "Elwynn Forest", mapID = 37 }; tick(2)')
 
 # ================================================================ D measure this spot: gone (hub95)

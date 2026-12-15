@@ -144,7 +144,7 @@ object SettingsTabs {
             // hub61: the damage meter, the Cooldown Manager and its four parts (its band's lines)
             "Damage meter", "Cooldown Manager", "Essential", "Utility", "Buff icons", "Buff bars"), Drawer.GAME_UI),
         // ---- Controller
-        CONTROLLER(Group.BUTTONS, "Buttons", listOf("ABXY location", "Button glyphs", "Hold time")),     // m190: hold to cast's hold time (its tile last, after Smart Y)
+        CONTROLLER(Group.BUTTONS, "Buttons", listOf("ABXY location", "Button glyphs", "Hold time", "Cooldown numbers", "Tooltip at the reticle")),     // m190: hold to cast's hold time (its tile last, after Smart Y); 12-05: Cooldown numbers after it
         // the user, 2026-11-16 ("a pet class specific option where pressing B in the out of combat home menu basically stops the pet
         // attacking"): B on Home's rest, per character; shown only for a pet class. 2026-11-17 ("to be clear I think this should just be a
         // smart pet feature that includes both of those settings in one"): the one Smart pet row replaces B: pet follow. 2026-11-18 ("I
@@ -180,6 +180,8 @@ object SettingsTabs {
         // Forever Smart Graphics (the owner, 2026-12-01: a test add-on, "only in your test build"): after Loot Sparkles, so QuestTrail's
         // stays last; shown in every build (2026-12-03, "show the card"), installed by default only in a test build ([shown])
         ADDON_SMART_GRAPHICS(Group.CARDS, "Smart Graphics", ThirdPartyAddons.SMART_GRAPHICS.rowWords(), Drawer.ADDONS),
+        // LevelSmith (the profession guide; its bridge feeds the Professions room's guide card): after Smart Graphics, QuestTrail's still last
+        ADDON_LEVELSMITH(Group.CARDS, "LevelSmith", ThirdPartyAddons.LEVELSMITH.rowWords(), Drawer.ADDONS),
         ADDON_QUESTTRAIL(Group.CARDS, "QuestTrail", ThirdPartyAddons.QUESTTRAIL.rowWords(), Drawer.ADDONS),
         // offline voice (VoiceModels): English, and every other language in one file, each small and full ("Voice: English · 60 MB");
         // shown only in a build with libdsfwhisper.so
@@ -192,7 +194,10 @@ object SettingsTabs {
         // 1.0.17 (the user's pick "A setting, off by default"): the lighter behaviour on any Thor
         LIGHTER(Group.FRAMES, "Lighter mode", listOf("Lighter mode", "Low-memory graphics", "Home map: full detail", "Map style when zoomed out"), Drawer.TILES),
         INDOOR(Group.FRAMES, "Indoor maps", listOf("Build in the background", "Progress", "Route data"), Drawer.TILES),
-        STREAMING(Group.FRAMES, "Streaming", listOf("Stream settings"), Drawer.TILES);
+        STREAMING(Group.FRAMES, "Streaming", listOf("Stream settings"), Drawer.TILES),
+        // SLEEP (the user's ruling 2026-12-05, LidSleep): what a closed lid does - its own tile and band after Stream settings (this tab
+        // has no headings: the design's C6), the level and Custom's two timers
+        SLEEP(Group.FRAMES, "Sleep", listOf("Sleep", "Rested area", "Elsewhere"), Drawer.TILES);
 
         val tab: Tab get() = group.tab
     }
@@ -204,7 +209,8 @@ object SettingsTabs {
     fun addonOf(b: Block): ThirdPartyAddons.Addon? = when (b) {
         Block.ADDON_SPOKEN -> ThirdPartyAddons.SPOKEN; Block.ADDON_POLESTAR -> ThirdPartyAddons.POLESTAR
         Block.ADDON_QUESTTRAIL -> ThirdPartyAddons.QUESTTRAIL; Block.ADDON_MANNERS -> ThirdPartyAddons.MANNERS
-        Block.ADDON_SPARKLES -> ThirdPartyAddons.SPARKLES; Block.ADDON_SMART_GRAPHICS -> ThirdPartyAddons.SMART_GRAPHICS; else -> null }
+        Block.ADDON_SPARKLES -> ThirdPartyAddons.SPARKLES; Block.ADDON_SMART_GRAPHICS -> ThirdPartyAddons.SMART_GRAPHICS;
+        Block.ADDON_LEVELSMITH -> ThirdPartyAddons.LEVELSMITH; else -> null }
 
     fun blocks(tab: Tab): List<Block> = Block.values().filter { it.tab == tab && shown(it) }
     fun blocks(g: Group): List<Block> = Block.values().filter { it.group == g && shown(it) }

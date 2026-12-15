@@ -333,8 +333,8 @@ comp = lupa.LuaRuntime().eval('function(s, n) local f, e = loadstring(s, n); ret
 for k in ("spells", "book", "padmap", "radial"):
     e = comp(SRC[k], k)
     check(e is None, "Lua 5.1 compiles %s (200 locals, 60 upvalues)" % os.path.basename(F[k]), e or '')
-check('local SV = "s18"' in SRC["spells"] and 'local BV = "b96"' in SRC["book"] and int(SRC["padmap"].split('local PV = "m', 1)[1].split('"', 1)[0]) >= 172
-      and 'local RV = "r31"' in SRC["radial"] and 'local SRV = "q10"' in SRC["radial"] and 'local CBV = "cb19"' in CASTBAR,
+check('local SV = "s22"' in SRC["spells"] and 'local BV = "b108"' in SRC["book"] and int(SRC["padmap"].split('local PV = "m', 1)[1].split('"', 1)[0]) >= 172
+      and 'local RV = "r35"' in SRC["radial"] and 'local SRV = "q10"' in SRC["radial"] and 'local CBV = "cb23"' in CASTBAR,
       "the versions: Spells s10b, Book b63a, PadMap m163a (the review), Radial r21 / q5, ActionBar cb10")
 check(all('#234, the user: "build it"' in s for s in (SRC["spells"], SRC["book"], SRC["padmap"], SRC["radial"], CASTBAR)),
       "each changed file's header note quotes the user (#234: \"build it\")")
@@ -566,7 +566,7 @@ check(Lc.eval('#SPY') == 0 and O.eval('#SPY') == 0 and errs(Lc) == [] and errs(O
 # PetHasSpellbook() read truthy, as the game reads it (a 1 counts); false = no Pet tab (the game's own rule)
 Q = boot(pre='function PetHasSpellbook() return PETBOOK ~= nil and 1 or nil end')
 check(feed(Q)['pet'].get('book') is True and pet_tab(Q)[0] is not None, "l. PetHasSpellbook() answering 1: the Pet tab shows (book true)")
-Q.execute('PETHASBOOK = false; function PetHasSpellbook() return PETHASBOOK end')
+Q.execute('PETHASBOOK = false; function PetHasSpellbook() return PETHASBOOK end; fire("PET_BAR_UPDATE")')   # fb1: the game says so (Book keeps its tabs until an event)
 check(feed(Q)['pet'].get('book') is not True and pet_tab(Q)[0] is None, "l. PetHasSpellbook() false: no Pet tab (the game's own rule)")
 # hides passives: the tab stays, its passive goes
 P = boot(pre='CVARB.spellBookHidePassives = true')

@@ -75,7 +75,9 @@ object HomeSettings {
      *  its full size"); kept across restarts. THREE SIZES since r1556 (the user, 2026-12-02: "I HATE that I cant minimioze the quests
      *  like I used to, give me a 3rd option to make it be able to only show the quest name"; the pick "Tap cycles all 3"): full ->
      *  the name and its one line (ps7's minimized) -> the name only -> full. The old boolean "questMin" still reads (true = the one
-     *  line size) and is still written (folded or not) so an older build reads a fold it understands */
+     *  line size) and is still written (folded or not) so an older build reads a fold it understands. ONE S / M / L SETTING (2026-12-03):
+     *  nothing writes it any more (the card's tap and Edit Home write HomeLayout.cardSize); a page that never chose a size reads it
+     *  (QuestCardSize.homeSize: folded = S, full = M) */
     var questSize: QuestCardSize
         get() = QuestCardSize.stored(prefs?.getString(KEY_QUEST_SIZE, null), prefs?.getBoolean(KEY_QUEST_MIN, false) ?: false)
         set(v) {
@@ -296,6 +298,17 @@ object HomeSettings {
             for (l in listeners) l()
         }
 
+    /** feat/app-wings (the user's pick 2026-12-05 "App draws both"): who draws the top screen's Wings with the controller on top - the
+     *  APP (the default: its own layer over the game, the band's pieces and one clock for both halves, TopWings) or the GAME ADD-ON
+     *  (ActionBar's Wings, as before). Display only; the add-on's Wings stay the fallback whatever is chosen */
+    var wingsBy: WingsHandoff.By
+        get() = prefs?.getString(KEY_WINGS_BY, null)?.let { s -> WingsHandoff.By.values().firstOrNull { it.name == s } } ?: WingsHandoff.By.APP
+        set(v) {
+            if (v == wingsBy) return
+            prefs?.edit()?.putString(KEY_WINGS_BY, v.name)?.apply()
+            for (l in listeners) l()
+        }
+
     /** GitHub #43 cb3: THE TAP-TO-CAST BAR's place (Settings > Bottom screen > Tap-to-cast bar; the user 2026-11-13: "left right or both
      *  ... or off by default"): OFF, LEFT (under the chat), RIGHT (under the minimap), BOTH. Never chosen: the old Home row's On
      *  ("castStrip" true) reads as LEFT, anything else OFF ([CastStripModel.sideOf]); the first change writes the new key and drops the old */
@@ -382,6 +395,11 @@ object HomeSettings {
     var castBarAsked: Boolean
         get() = prefs?.getBoolean(KEY_CAST_ASKED, false) ?: false
         set(v) { if (v != castBarAsked) prefs?.edit()?.putBoolean(KEY_CAST_ASKED, v)?.apply() }
+    /** cb23 (the user's pick 2026-12-08, "One-time hint"): the tap-to-cast bar's "Hold a skill to edit" note was shown (the first + ever,
+     *  Home's bar or the corner's): never again */
+    var castEditHinted: Boolean
+        get() = prefs?.getBoolean(KEY_CAST_EDIT_HINT, false) ?: false
+        set(v) { if (v != castEditHinted) prefs?.edit()?.putBoolean(KEY_CAST_EDIT_HINT, v)?.apply() }
     /** the player has set the bar's side in Settings at least once (or the old Home row's On): their own choice, nothing to ask */
     val castBarChosen: Boolean
         get() = prefs?.let { it.contains(KEY_CAST_SIDE) || it.contains(KEY_CAST_STRIP) } ?: false
@@ -418,6 +436,7 @@ object HomeSettings {
     private const val KEY_CAST_SIDE = "castBarSide"
     private const val KEY_CAST_COMBAT = "castBarCombat"
     private const val KEY_CAST_ASKED = "castBarAsked"
+    private const val KEY_CAST_EDIT_HINT = "castEditHinted"
     private const val KEY_CAST_PARTY = "castBarPartyShow"
     private const val KEY = "rest"
     private const val KEY_CLOCK_HEARTH = "clockHearth"
@@ -428,6 +447,7 @@ object HomeSettings {
     private const val KEY_CLOCK_PET = "clockPet"
     private const val KEY_COMBAT_GROW = "combatGrow"
     private const val KEY_SWING = "swingTimer"
+    private const val KEY_WINGS_BY = "wingsBy"
     private const val KEY_PAUSE_TAP = "pauseTap"
     private const val KEY_PAUSE_PICK = "pausePickA"
     private const val KEY_PICK = "radialPickA"
@@ -762,6 +782,12 @@ class HomeSettingsSection(context: Context,
                 "Top screen puts both above your HUD. Other casts stay here."),
                 listOf("Bottom screen", "Top screen"), HomeLayout.FightCast.values().indexOf(HomeSettings.fightCast),
                 listOf({ HomeSettings.fightCast = HomeLayout.FightCast.BOTTOM }, { HomeSettings.fightCast = HomeLayout.FightCast.TOP }))
+        // feat/app-wings: with Top screen, who draws the top half (the app's layer, or the add-on's Wings as before)
+        if (HomeSettings.fightBand == HomeLayout.FightBand.TOP)
+            y = row(c, y + GAP, "Top bar drawn by", listOf("With the controller on top: who draws it on the game screen.",
+                "App matches this screen and slides as one. Game add-on is the old look."),
+                WingsHandoff.WORDS, WingsHandoff.By.values().indexOf(HomeSettings.wingsBy),
+                listOf({ HomeSettings.wingsBy = WingsHandoff.By.APP }, { HomeSettings.wingsBy = WingsHandoff.By.ADDON }))
         // p-swing-timer: the swing line under the controller in a fight (batch 12: the cast bar is not this setting)
         y = row(c, y + GAP, "Swing timer", listOf("The swing line under the controller in a fight. The cast bar stays."),
             listOf("On", "Off"), if (HomeSettings.swingTimer) 0 else 1,
@@ -911,17 +937,18 @@ class HomeSettingsSection(context: Context,
 /**
  * HOME'S QUEST CARD SIZES (r1556; the user, 2026-12-02: "give me a 3rd option to make it be able to only show the quest name"; the pick
  * "Tap cycles all 3"): [FULL] = every objective, [LINE] = the title row and its one kept line (ps7's minimized, UiKit.keptLine),
- * [NAME] = the title row only. A tap on the card (and Y on it in edit mode) steps [next]: FULL -> LINE -> NAME -> FULL. Pure.
+ * [NAME] = the title row only. Since the merge into ONE S / M / L setting (2026-12-03) this is the card's LOOK and the old fold's stored
+ * value ([stored]: read to migrate a record that never chose a size, [homeSize]); the merge lost the name look, and fix/card-three-looks
+ * (2026-12-06) brought the tap's three looks back as each page's own (HomeLayout.cardLook, [homeLook], [tap]), L kept. Pure.
  */
 enum class QuestCardSize(val word: String) {
     FULL("Full"), LINE("One line"), NAME("Name");
 
-    /** the tap's step: full -> one line -> name -> full */
-    fun next(): QuestCardSize = values()[(ordinal + 1) % values().size]
-
     /** UiKit.questCard / questCardHeight's collapsed and keepLine for this size at rest */
     val collapsed: Boolean get() = this != FULL
     val keepLine: Boolean get() = this == LINE
+    /** the card's tap on Home (fix/card-three-looks): the name -> one line -> all details -> the name */
+    val next: QuestCardSize get() = when (this) { NAME -> LINE; LINE -> FULL; FULL -> NAME }
 
     /**
      * How the card DRAWS in a box [h] tall while it is this size (the box eases between the sizes' heights): [lineH] = the one line
@@ -939,7 +966,45 @@ enum class QuestCardSize(val word: String) {
         /** the stored size: "questSize" when it is a size, else the old fold ([oldMin] true = today's one line size, else full) */
         fun stored(name: String?, oldMin: Boolean): QuestCardSize =
             values().firstOrNull { it.name == name } ?: if (oldMin) LINE else FULL
-        /** the menu's words, in this order (the K_FOLD row's index = the ordinal) */
-        val WORDS: List<String> get() = values().map { it.word }
+
+        /**
+         * ONE S / M / L SETTING (the user's pick 2026-12-03: "One S / M / L setting" - Size and the old tap fold merged): the card's size
+         * on Home from the page's [set] (HomeLayout.cardSize) and, while it was never chosen (null), the old fold [fold] (this enum, the
+         * "questSize" / "questMin" prefs before the merge): folded (one line or the name) = S, full = M. A size once chosen stays
+         */
+        fun homeSize(set: HomeLayout.ModSize?, fold: QuestCardSize): HomeLayout.ModSize =
+            set ?: if (fold == FULL) HomeLayout.ModSize.M else HomeLayout.ModSize.S
+        /** the card's look at [size] with no look of its own: S = the name and its next step (the one line), M and L = every objective
+         *  (a stored S / M reads as it looked before the three looks came back: [homeLook]) */
+        fun shown(size: HomeLayout.ModSize): QuestCardSize = if (size == HomeLayout.ModSize.S) LINE else FULL
+        /** the size a [look] is written beside (an older build reads the size alone): the name and the one line S, all details M */
+        fun sizeOf(look: QuestCardSize): HomeLayout.ModSize = if (look == FULL) HomeLayout.ModSize.M else HomeLayout.ModSize.S
+
+        /**
+         * THE THREE LOOKS ON A TAP (fix/card-three-looks; the user, 2026-12-06: "it should have the 3 settings the no line single line or
+         * all details on taps"): the card's look on Home from the page's size [size] (HomeLayout.cardSize), its tapped look [look]
+         * (HomeLayout.cardLook) and the old fold [fold] (a page that never chose a size, [homeSize]). L = all details in the bigger type
+         * (a tap keeps it). Otherwise the tapped look - while it still fits the size beside it (the name or the one line at S, all details
+         * at M: Edit Home's size row moves the size alone, so S from all details is the one line, M is all details, and S again finds a
+         * kept name); with no look (every record before this): the size's own ([shown]: a stored S the one line, M all details)
+         */
+        fun homeLook(size: HomeLayout.ModSize?, look: QuestCardSize?, fold: QuestCardSize): QuestCardSize {
+            val z = homeSize(size, fold)
+            if (z == HomeLayout.ModSize.L) return FULL
+            return look?.takeIf { sizeOf(it) == z } ?: shown(z)
+        }
+        /** [homeLook] of tab page [page] */
+        fun homeLook(page: HomeLayout, fold: QuestCardSize): QuestCardSize = homeLook(page.cardSize, page.cardLook, fold)
+        /** L's bigger type over Home's own scale (UiKit.CARD_HOME_SCALE) */
+        const val L_TYPE = 1.2f
+        /** the card's type scale on Home at [size] */
+        fun scale(size: HomeLayout.ModSize): Float = UiKit.CARD_HOME_SCALE * (if (size == HomeLayout.ModSize.L) L_TYPE else 1f)
+        /** the card's tap on Home on tab page [page]: the next look ([next]: the name -> one line -> all details -> the name), written as
+         *  the page's look and the size beside it ([sizeOf]); at L the page as it is (a picked L is kept: only Edit Home changes it) */
+        fun tap(page: HomeLayout, fold: QuestCardSize): HomeLayout {
+            if (homeSize(page.cardSize, fold) == HomeLayout.ModSize.L) return page
+            val to = homeLook(page, fold).next
+            return page.copy(cardSize = sizeOf(to), cardLook = to)
+        }
     }
 }

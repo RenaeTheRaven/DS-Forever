@@ -54,6 +54,8 @@ class PreGameGraphicsRoomTest {
     @Before fun up() {
         Settings::class.java.getDeclaredField("prefs").apply { isAccessible = true }.set(Settings, null)
         Settings.init(app)
+        // each test its own frame generation prefs (a press in one test must not leak into the next: Use recommended settings)
+        for (f in listOf("prefs", "dir")) FrameGen::class.java.getDeclaredField(f).apply { isAccessible = true }.set(FrameGen, null)
         FrameGen.init(app)
         app.getSharedPreferences("framegen", android.content.Context.MODE_PRIVATE).edit().clear().commit()
         smartFresh()
@@ -68,6 +70,8 @@ class PreGameGraphicsRoomTest {
     }
 
     @After fun down() {
+        RecommendedSettings.reset(); SmartGraphicsMenu.reset(); SmartPresets.reset()
+        FrameGen.dllFile()?.delete()
         StartMenu.open = false; StartMenu.canForget = { false }
         smartFresh(); SmartGraphics.launched = null
         SetupBridge.publish(null)
@@ -125,9 +129,9 @@ class PreGameGraphicsRoomTest {
         StartMenu.press(StartMenu.GRAPHICS)
         assertTrue(StartMenu.graphicsOpen)
         assertEquals(listOf(PreGameGraphics.Item.LIMIT, PreGameGraphics.Item.RENDER, PreGameGraphics.Item.LOWMEM).map { g(it) },
-            menu(null).map { it.second }.filter { it >= StartMenu.G0 })
+            menu(null).map { it.second }.filter { it in StartMenu.G0 until StartMenu.G0 + PreGameGraphics.Item.values().size })
         smartInstalled(true)
-        assertEquals(PreGameGraphics.Item.values().map { g(it) }, menu(null).map { it.second }.filter { it >= StartMenu.G0 })
+        assertEquals(PreGameGraphics.Item.values().map { g(it) }, menu(null).map { it.second }.filter { it in StartMenu.G0 until StartMenu.G0 + PreGameGraphics.Item.values().size })
         assertTrue("B: back to the Menu", StartMenu.back())
         assertFalse(StartMenu.graphicsOpen); assertTrue(StartMenu.open)
         assertEquals(StartMenu.GRAPHICS, StartMenu.takeCursor()); assertNull(StartMenu.takeCursor())
@@ -233,6 +237,96 @@ class PreGameGraphicsRoomTest {
         val render = Settings.renderSize
         tap(at(g(PreGameGraphics.Item.RENDER)))
         assertEquals(PreGameGraphics.next(render, RenderSize.choices()), Settings.renderSize)
+    }
+
+    // ---------------------------------------------------------------- USE RECOMMENDED SETTINGS (feat/recommended-settings)
+
+    private fun lossless() { FrameGen.dllFile()!!.apply { parentFile!!.mkdirs(); writeBytes(ByteArray(2048) { 7 }) } }
+
+    @Test fun theRecommendedButtonIsOnTopAndUndoBesideItAfterAPress() {
+        RecommendedSettings.reset()
+        StartMenu.open = true
+        StartMenu.press(StartMenu.GRAPHICS)
+        val hits = menu(null)
+        val rec = hits.single { it.second == StartMenu.REC }.first
+        assertTrue("above every setting", hits.filter { it.second in StartMenu.G0 until StartMenu.G0 + 4 }.all { it.first.top > rec.bottom })
+        assertTrue("no Undo before a press", hits.none { it.second == StartMenu.REC_UNDO })
+        assertEquals("the cursor still lands on Frame limit (the hits after the Menu's X)", g(PreGameGraphics.Item.LIMIT), hits[1].second)
+        StartMenu.press(StartMenu.REC)
+        val after = menu("graphics_recommended_set")
+        val undo = after.single { it.second == StartMenu.REC_UNDO }.first
+        assertEquals(after.single { it.second == StartMenu.REC }.first.top, undo.top, 0.5f)
+        assertTrue("the section stays", StartMenu.graphicsOpen)
+        StartMenu.press(StartMenu.REC_UNDO)
+        assertTrue(menu(null).none { it.second == StartMenu.REC_UNDO })
+    }
+
+    /** Smart Graphics there and a Lossless.dll: everything, on the real stores; Undo back to exactly what was stored */
+    @Test fun withSmartGraphicsAndLosslessEverythingThenUndo() {
+        RecommendedSettings.reset()
+        SmartPresets.init(app)
+        app.getSharedPreferences("fsgpresets", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        SmartGraphicsMenu.device = { SmartPresets.Device.THOR }
+        smartInstalled(true); lossless()
+        SmartPresets.choose(SmartPresets.Place.OPEN_WORLD, 5)
+        val limit = FrameGen.fpsLimit; val pick = FrameGen.limitPick()
+        assertFalse(Settings.renderSizePicked); assertNull(Settings.lowMemGraphicsStored); assertNull(SmartGraphics.pending())
+        val fg = FrameGen.snapshot()
+        StartMenu.open = true; StartMenu.press(StartMenu.GRAPHICS)
+        StartMenu.press(StartMenu.REC)
+        assertEquals(30, FrameGen.fpsLimit); assertEquals(720, Settings.renderSize); assertTrue(Settings.renderSizePicked)
+        assertTrue(Settings.lowMemGraphics)
+        assertEquals("smart mode on for the next start (sent at the first document)", true, SmartGraphics.pending())
+        assertEquals("30 fps / 90 % with frame generation: Balanced", 2, SmartPresets.chosen(SmartPresets.Place.OPEN_WORLD))
+        assertEquals(FrameGen.Snapshot(true, 2, FrameGen.FLOW_DEFAULT, true), FrameGen.snapshot())
+        // "Cap at 30 even with SG" (the user's pick 2026-12-06): the limit stays on with smart mode for this player
+        assertTrue(FrameGen.keepLimitWithSg)
+        assertFalse("smart mode on, the 30 kept on at the next start", SmartGraphics.limitAsideNext())
+        assertEquals("From the next game start", PreGameGraphics.note(PreGameGraphics.now()))
+        assertEquals("FidelityFX asked for the next start's Config.wtf", GameConfigWtf.Resample.FSR, Settings.resampleAsk)
+        assertEquals(listOf("Set: 30 fps", "720p", "Low-memory on", "Smart Graphics 30 fps / 90 %", "Frame generation 2x",
+            "Resample: FidelityFX", "From the next game start"), PreGameGraphics.confirm())
+        menu("graphics_recommended_all")
+        StartMenu.press(StartMenu.REC_UNDO)
+        assertEquals(limit, FrameGen.fpsLimit); assertEquals(pick, FrameGen.limitPick())
+        assertFalse("never picked again: the default", Settings.renderSizePicked); assertNull(Settings.lowMemGraphicsStored)
+        assertNull(SmartGraphics.pending()); assertEquals(5, SmartPresets.chosen(SmartPresets.Place.OPEN_WORLD))
+        assertEquals(fg, FrameGen.snapshot())
+        assertFalse("the 12-03 rule back", FrameGen.keepLimitWithSg); assertFalse("smart mode back off: nothing aside", SmartGraphics.limitAsideNext())
+        assertNull("never written: nothing asked", Settings.resampleAsk)
+        assertNull(PreGameGraphics.confirm())
+    }
+
+    /** neither there: the three settings only - Smart Graphics and frame generation untouched */
+    @Test fun withoutSmartGraphicsOrLosslessTheThreeOnly() {
+        RecommendedSettings.reset()
+        smartInstalled(false)
+        val fg = FrameGen.snapshot()
+        StartMenu.open = true; StartMenu.press(StartMenu.GRAPHICS)
+        StartMenu.press(StartMenu.REC)
+        assertEquals(30, FrameGen.fpsLimit); assertEquals(720, Settings.renderSize); assertTrue(Settings.lowMemGraphics)
+        assertNull(SmartGraphics.pending()); assertEquals(fg, FrameGen.snapshot()); assertFalse(FrameGen.enabled)
+        assertEquals(listOf("Set: 30 fps", "720p", "Low-memory on", "Resample: FidelityFX", "From the next game start"), PreGameGraphics.confirm())
+        // the player's own pick after it wins: the set no longer stands, no Undo
+        StartMenu.press(g(PreGameGraphics.Item.RENDER))
+        assertNull(PreGameGraphics.confirm()); assertFalse(PreGameGraphics.canUndo())
+    }
+
+    @Test fun thePadReachesTheButtonFromFrameLimit() {
+        val p = chooser()
+        StartMenu.open = true
+        StartMenu.press(StartMenu.GRAPHICS)
+        val cursor = ChooserPanel::class.java.getDeclaredField("menuCursor").apply { isAccessible = true }
+        draw(p)
+        assertEquals(g(PreGameGraphics.Item.LIMIT), cursor.getInt(p))
+        p.key(KeyEvent.KEYCODE_DPAD_UP, true); draw(p)
+        assertEquals(StartMenu.REC, cursor.getInt(p))
+        p.key(KeyEvent.KEYCODE_BUTTON_A, true); draw(p)
+        assertEquals(30, FrameGen.fpsLimit)
+        p.key(KeyEvent.KEYCODE_DPAD_RIGHT, true); draw(p)
+        assertEquals("Undo beside it", StartMenu.REC_UNDO, cursor.getInt(p))
+        p.key(KeyEvent.KEYCODE_BUTTON_A, true); draw(p)
+        assertNull(RecommendedSettings.shown())
     }
 
     // ---------------------------------------------------------------- the renders (GRAPHICS_SHOTS_DIR)

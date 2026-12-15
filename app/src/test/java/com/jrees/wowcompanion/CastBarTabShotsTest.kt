@@ -119,9 +119,9 @@ class CastBarTabShotsTest {
         val r = rig()
         assertTrue(r.v.enterRoom())
         val first = r.cells.first { it.contains("spells" to 5) }
-        assertEquals("the setting (p55: and Show in combat) before the open, then the croom tap",
-            listOf("padtab" to 39, "padtab" to 30, "padtab" to 39, "padtab" to if (CastStripModel.showOf(HomeSettings.castBarCombat)) 2 else 3,
-                "padtab" to 39, "padtab" to 38, "padtab" to if (HomeSettings.castBarPartyShow) 2 else 3, "spells" to 5), first)     // p56: Bar in Party mode too
+        assertEquals("the croom tap (the room's hold) first, then the setting (p55: and Show in combat)",
+            listOf("spells" to 5, "padtab" to 39, "padtab" to 30, "padtab" to 39, "padtab" to if (CastStripModel.showOf(HomeSettings.castBarCombat)) 2 else 3,
+                "padtab" to 39, "padtab" to 38, "padtab" to if (HomeSettings.castBarPartyShow) 2 else 3), first)     // p56: Bar in Party mode too
     }
 
     @Test fun aFingerOnASlotIsItsButtonCode() {
@@ -143,7 +143,7 @@ class CastBarTabShotsTest {
         r.tap(change.first, change.second)
         assertTrue("Choose on an empty slot opens the chooser", r.v.page().chooserOpen())
         assertEquals("spells", r.v.page().chooserTab())
-        assertEquals(ChooserTabs.ALL_TABS, ChooserTabs.keys(false))
+        assertEquals(ChooserTabs.MERGED_TABS, ChooserTabs.keys(false))      // p70: four tabs
         val r2 = rig()                                                  // the controller's chooser on Extra
         // p58: Extra's categories all open (the add-on's `xo`)
         r2.v.onPadTabCtl(ctl(8, ""","chooser":{"list":"extra","row":1,"id":"TARGETNEARESTENEMY"},"xo":"cmd,ds,bind,mount,item""""))
@@ -173,10 +173,10 @@ class CastBarTabShotsTest {
         r.v.openOnCastBar()
         assertTrue(r.v.enterRoom())
         val open = r.cells.first { it.contains("spells" to 5) }
-        assertEquals("the setting, Show in combat (p55), the room's own open, then WoW Defaults > Tap to cast and slot 1",
-            listOf("padtab" to 39, "padtab" to 30, "padtab" to 39, "padtab" to if (CastStripModel.showOf(HomeSettings.castBarCombat)) 2 else 3,
+        assertEquals("the room's own open (its hold first), the setting, Show in combat (p55), then WoW Defaults > Tap to cast and slot 1",
+            listOf("spells" to 5, "padtab" to 39, "padtab" to 30, "padtab" to 39, "padtab" to if (CastStripModel.showOf(HomeSettings.castBarCombat)) 2 else 3,
                 "padtab" to 39, "padtab" to 38, "padtab" to if (HomeSettings.castBarPartyShow) 2 else 3,         // p56: Bar in Party mode
-                "spells" to 5, "padtab" to 39, "padtab" to 29, PadMapModel.ROW to PadMapModel.colPos(1)), open)
+                "padtab" to 39, "padtab" to 29, PadMapModel.ROW to PadMapModel.colPos(1)), open)
         assertEquals("castbar", r.v.page().currentView())
         assertFalse("once", r.v.castBarOwed)
         r.cells.clear()
@@ -194,8 +194,9 @@ class CastBarTabShotsTest {
             r.v.openOnCastBar(tab.bar)
             assertTrue(r.v.enterRoom())
             val open = r.cells.first { it.contains("spells" to 5) }
-            val i = open.indexOf("spells" to 5)
-            assertEquals(tab.name, cells + (PadMapModel.ROW to PadMapModel.colPos(1)), open.subList(i + 1, open.size))
+            val tail = cells + (PadMapModel.ROW to PadMapModel.colPos(1))
+            assertEquals(tab.name, "spells" to 5, open.first())
+            assertEquals(tab.name, tail, open.takeLast(tail.size))
             assertEquals(tab.name, tab.bar, r.v.page().currentView())
         }
     }

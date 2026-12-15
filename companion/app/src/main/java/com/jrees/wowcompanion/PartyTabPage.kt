@@ -187,7 +187,14 @@ class PartyTabPage(
                 moveArrow(c, r, when (q) { 1 -> 180f; 2 -> -90f; 3 -> 0f; else -> 90f })
                 lock(c, r)
             }
-            q == 7 -> { UiKit.spell(c, UiKit.tex("square_exit_up"), r.left, r.top, 80f, UiKit.Spell.KNOWN); lock(c, r) }
+            // PadMap m232: B on the base layer takes a binding (a tap casts it on the pick); its hold is Back (Party mode off), locked
+            q == 7 && s == 1 && cfg?.b != null -> {
+                val sp = cfg.b
+                UiKit.spell(c, icon(sp), r.left, r.top, 80f, if (!sp.k) UiKit.Spell.LEVEL else UiKit.Spell.KNOWN)
+                // its hold badge: the red Home swirl (the user on test 1634), where any button's hold spell sits
+                HoldArt.badge(c, r.left + 12f, r.top + 12f, 15f, HoldArt.bBackIcon(), -1f, lit = false)
+            }
+            q == 7 -> { UiKit.spell(c, UiKit.tex("square_exit_up"), r.left, r.top, 80f, UiKit.Spell.KNOWN); if (s != 1) lock(c, r) }
             else -> {
                 val slot = PartyModel.slotAt(s, q)
                 if (slot == null) { UiKit.spell(c, null, r.left, r.top, 80f, UiKit.Spell.LEVEL); lock(c, r); return }
@@ -416,7 +423,10 @@ class PartyTabPage(
                     downPlace > 0 && sq(downPlace).contains(lx, ly) -> {
                         val s = set(ctl)
                         localPos = downPlace; localSet = s; localTouch = false; localRight = 0; localUntil = now + ECHO_MS
-                        PartyModel.slotAt(s, downPlace)?.let { slot -> PartyTaps.pick(cfg, slot)?.let { tap(it) } }
+                        PartyModel.slotAt(s, downPlace)?.let { slot ->
+                            if (slot == "b") say(B_BY_PAD)                                     // m232: B's binding is the controller's to choose
+                            else PartyTaps.pick(cfg, slot)?.let { tap(it) }
+                        }
                     }
                     downList >= 0 && listRow(downList).contains(x, y) -> {
                         val rows = cfg?.let { smartRows(it) } ?: emptyList()
@@ -462,6 +472,8 @@ class PartyTabPage(
     }
 
     companion object {
+        /** m232: a finger on B - its binding is chosen with the controller (A on B on this tab); its hold is always Back */
+        const val B_BY_PAD = "Choose B's spell with the controller: hold B is Back"
         const val LIST_TOP = 410f
         const val ROW_H = 111f
         const val CHOOSE_TOP = 280f

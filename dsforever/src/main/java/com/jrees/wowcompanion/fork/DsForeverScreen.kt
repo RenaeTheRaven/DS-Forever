@@ -117,6 +117,8 @@ class DsForeverScreen(private val context: Context) {
         running = true
         SingleScreen.request = singleHook                    // single screen mode: the wheel's button asks this DS Forever
         SingleScreen.keysAgain = keysAgainHook               // NPC: our activity on the other screen closed: the keys looked at again
+        // SLEEP (the user's ruling 2026-12-05): the lid's watcher, once per process (LidSleepRun)
+        com.jrees.wowcompanion.LidSleepRun.start(context)
         // F8: a second built-in screen seen by this app before (saved): a two-screen device, never single screen mode by itself (a crash
         // or a low-memory restart while the Thor's bottom screen is gone a moment)
         savedTwo = runCatching { context.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean(TWO_SCREENS_SEEN, false) }.getOrDefault(false)
@@ -142,6 +144,7 @@ class DsForeverScreen(private val context: Context) {
         if (relaunching && gameOn) com.jrees.wowcompanion.BottomSync.relaunching(LauncherHooks.gameStartSec, android.os.SystemClock.elapsedRealtime())
         detachGame()
         running = false
+        wingsSync("stopped")
         stopGiveBack()
         anchorFinish("the launcher's DS Forever stopped")
         main.removeCallbacksAndMessages(null)
@@ -186,6 +189,28 @@ class DsForeverScreen(private val context: Context) {
         signInClose = { signInBoard(false) }
         com.jrees.wowcompanion.SetupBridge.openPcKeyboard = { signInBoard(true) }
         Log.i(TAG, "game attached (input: $route)")
+        wingsSync("the game screen up")
+    }
+
+    /**
+     * feat/app-wings (the user's pick 2026-12-05 "App draws both"): THE TOP SCREEN'S WINGS' LAYER ([WingsLayer]) can be made only while a
+     * LOCAL game is up on display 0 with the launcher in front, two screens (never single screen mode: its top window is the app's top
+     * then; never Swap screens: the game is not on display 0's top), the activity itself on display 0. Otherwise no maker: TopWings drops
+     * any layer it had and the add-on's own Wings show. Checked at the game's start / end, the launcher's return / leave, and every
+     * [update] (a mode change rebuilds through it)
+     */
+    private var wingsMade: WingsLayer? = null
+    private fun wingsSync(why: String) {
+        val a = context as? Activity
+        val ok = gameOn && running && !hidden && input != null &&
+            com.jrees.wowcompanion.PlayModes.current != com.jrees.wowcompanion.PlayMode.STREAM && !SingleScreen.inUse && !ScreenSwap.inUse(context) &&
+            a != null && !a.isFinishing && gameDisplay() == Display.DEFAULT_DISPLAY
+        val have = com.jrees.wowcompanion.TopWings.maker != null
+        if (ok == have && (!ok || wingsMade == null || wingsMade?.displayId == gameDisplay())) return
+        com.jrees.wowcompanion.TopWings.maker = null                // drops the old layer (its windows dismissed)
+        wingsMade = null
+        if (ok) com.jrees.wowcompanion.TopWings.maker = { WingsLayer.on(context as? Activity).also { wingsMade = it } }
+        Log.i(TAG, "top Wings layer ${if (ok) "may show" else "off"} ($why)")
     }
 
     /**
@@ -234,6 +259,7 @@ class DsForeverScreen(private val context: Context) {
     fun detachGame() {
         if (!gameOn) return
         gameOn = false; input = null; InputSink.sink = null
+        wingsSync("the game screen gone")
         rankWatchStop()
         anchorFinish("the game screen went")
         com.jrees.wowcompanion.SetupBridge.openPcKeyboard = null
@@ -279,6 +305,7 @@ class DsForeverScreen(private val context: Context) {
         anchorProbeEnd("the launcher came back")             // round 4: a probe proves nothing once the launcher is back
         main.removeCallbacks(anchorLookRun)                  // round 3 G: no look asked before the return fires early (a full LOOK_MS from here)
         update()
+        wingsSync("the launcher came back")
         anchorSoon("the launcher came back")                 // the bottom anchor: back by itself (disarmed after the lid: BottomAnchor.RETURN_SETTLE_MS)
         // the int/1534 review: single screen mode's keys looked at once after the return ([keysAfterReturn])
         if (SingleScreen.inUse) { main.removeCallbacks(keysAfterReturn); main.postDelayed(keysAfterReturn, KEYS_RETURN_MS) }
@@ -291,6 +318,7 @@ class DsForeverScreen(private val context: Context) {
      */
     fun hide(park: Boolean = true) {
         hidden = true
+        wingsSync("the launcher went to the background")
         // the bottom anchor: the bottom screen is the player's while the launcher is away (the device's launcher shows there again); a pause
         // this soon after a start is a SAMPLE only (round 4: a call / an alarm / a notification can come then) - off only on proof
         val interactive = awakeNow()
@@ -330,6 +358,10 @@ class DsForeverScreen(private val context: Context) {
     private var lastRx = -1L
     private var lastTx = -1L
     private var quiet = 0
+    /** fix/app-contention: the world's traffic summed between two lines ([NetLine]), and when the last line went (elapsed ms) */
+    private var sumRx = 0L
+    private var sumTx = 0L
+    private var lineAt = 0L
     private val traffic = object : Runnable {
         override fun run() {
             if (!running || !gameOn) return
@@ -340,7 +372,16 @@ class DsForeverScreen(private val context: Context) {
             if (lastRx >= 0 && rx >= 0) {
                 val dr = rx - lastRx; val dt = tx - lastTx
                 com.jrees.wowcompanion.NativeLogin.onTraffic(dr, dt)     // the sign-in's traffic = the client is done with login.txt
-                if (dr > 0 || dt > 0 || ++quiet >= 10) { Log.i(TAG, "DSNET rx +$dr tx +$dt"); note("rx +$dr tx +$dt"); quiet = 0 }
+                // fix/app-contention (the user, 2026-12-03: "I want a REALLY hard look at stutters in general"): the login and character
+                // select patterns keep their line a second; in the world one summed line a minute ([NetLine])
+                sumRx += dr.coerceAtLeast(0); sumTx += dt.coerceAtLeast(0)
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+                val world = com.jrees.wowcompanion.GameLife.worldNow
+                if (NetLine.due(world, dr > 0 || dt > 0, ++quiet, nowMs - lineAt)) {
+                    val l = NetLine.words(world, sumRx, sumTx, nowMs - lineAt)
+                    Log.i(TAG, "DSNET $l"); note(l)
+                    quiet = 0; sumRx = 0L; sumTx = 0L; lineAt = nowMs
+                }
             }
             lastRx = rx; lastTx = tx
             main.postDelayed(this, 1_000L)
@@ -361,6 +402,7 @@ class DsForeverScreen(private val context: Context) {
 
     private fun update() {
         if (!running || hidden) return
+        wingsSync("screens")
         // F1: a window Android closed by itself is never kept ([lost] forgets it too; this is the safety net)
         shown?.takeIf { !it.alive }?.let { shown = null; companionGone() }
         val game = gameDisplay()
@@ -500,7 +542,8 @@ class DsForeverScreen(private val context: Context) {
         giveBackUntil = android.os.SystemClock.uptimeMillis() + GIVE_BACK_MS
         com.jrees.wowcompanion.DiagLog.event("app", "no bottom window at the return: the game's own UI given back (its reader from byte ${p.offset})")
         giveBack = com.jrees.wowcompanion.LogTail(p.path, onMessage = { m -> main.post { giveBackDoc(m) } }, onStatus = {}, follow = listOf(p.path),
-            resume = p).also { it.start() }
+            // fix/log-trim A: never a trim from this short reader (the host's own reader, paused at an older place, reads on from there)
+            resume = p, trim = null, keepDir = null).also { it.start() }
         main.removeCallbacks(giveBackTick); main.postDelayed(giveBackTick, 1_000L)
     }
     private fun giveBackDoc(m: org.json.JSONObject) {
@@ -1015,7 +1058,7 @@ class DsForeverScreen(private val context: Context) {
     /** the state [BottomAnchor.decide] looks at, read now (main thread) */
     private fun anchorState(a: Activity): BottomAnchor.State {
         val w = shown
-        return BottomAnchor.State(thor = padOff, sdk = android.os.Build.VERSION.SDK_INT, single = SingleScreen.inUse,
+        return BottomAnchor.State(thor = padOff, sdk = android.os.Build.VERSION.SDK_INT, duo = duoDevice, single = SingleScreen.inUse,
             swap = ScreenSwap.inUse(context),
             stream = streamOwned || com.jrees.wowcompanion.PlayModes.current == com.jrees.wowcompanion.PlayMode.STREAM,
             gameDisplay = gameDisplay(), bottomDisplay = w?.displayId, presentation = w is HostPresentation,

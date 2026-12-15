@@ -32,6 +32,28 @@ class HoldReleaseTest {
     }
 
     // 1
+    /** fix/hold-safety (test 1640: the bare A dead after its double tap): a kept bit always has a moment to be let go by, its line in
+     *  the log says what held it, and a physical up never leaves a forced bit */
+    @Test fun nothingStaysHeldForTheGame() {
+        val e = engine()
+        val lines = ArrayList<String>()
+        e.trace = { lines += it }
+        e.edge(X, true, 1000)
+        assertTrue(e.keep("PAD3", 5, 0, 3, 1150))
+        e.cancelUp(X, 1100)
+        assertTrue("X kept down for the game", e.keptMask != 0)
+        assertTrue("a moment to let it go by (its fire point or 2.5 s at most)", e.nextAt() <= 1100 + HoldRelease.KEPT_MAX_MS)
+        e.due(1100 + HoldRelease.KEPT_MAX_MS)
+        assertEquals("let go", 0, e.keptMask)
+        assertTrue("the log says it", lines.any { it.startsWith("hr X") })
+        // forced at the fire, then the physical up: no forced bit left
+        val f = engine()
+        f.edge(X, true, 1000); f.keep("PAD3", 5, 0, 3, 1150); f.due(1678)
+        assertTrue(f.forcedMask != 0)
+        f.edge(X, false, 1900)
+        assertEquals(0, f.forcedMask)
+    }
+
     @Test fun aKeptPressIsLetGoForTheGameAtItsFirePoint() {
         val e = engine()
         val fires = ArrayList<Pair<Int, Int>>()
@@ -94,13 +116,18 @@ class HoldReleaseTest {
     }
 
     // 6
-    @Test fun neverB() {
+    @Test fun bOnlyWhileBound() {
+        // PadMap m232 (the user, 2026-12-09: "when something gets bound to it, back becomes the hold button"): B is control 7, its
+        // fire code 13, its mask bit 1 (B); kept only bare and never as a double tap
+        assertEquals(HoldRelease.B, HoldRelease.ctlOfKey("PAD2")); assertEquals(HoldRelease.B, HoldRelease.ctlOfPos(7))
+        assertEquals(7, HoldRelease.posOfCtl(HoldRelease.B)); assertEquals(13, HoldRelease.markOf(HoldRelease.B))
+        assertEquals("B's bit in the mask", 2, HoldRelease.BUTTON_BITS and 2)
+        assertTrue(HoldRelease.isDown(HoldRelease.B, 2, BooleanArray(4)))
         val e = engine()
-        e.edge(A, true, 1000)
-        assertFalse("PAD2 (B): refused", e.keep("PAD2", 8, 0, 3, 1100))
-        assertFalse("position 7 (B): refused", e.keep(null, 7, 0, 3, 1100))
-        assertFalse("B has no control", HoldRelease.ctlOfKey("PAD2") >= 0 || HoldRelease.ctlOfPos(7) >= 0)
-        assertEquals("the mask never touches B's bit", 0, HoldRelease.BUTTON_BITS and 2)
+        e.edge(HoldRelease.B, true, 1000)
+        assertFalse("LT + B: never kept", e.keep("PAD2", 7, 1, 3, 1100))
+        assertFalse("a double tap on B: never", e.keep("PAD2", 7, 0, 3, 1100, dt = true))
+        assertTrue("the bare B, bound: kept (its hold is Back)", e.keep("PAD2", 7, 0, 3, 1100))
     }
 
     // 7
@@ -226,7 +253,7 @@ class HoldReleaseTest {
         // the launcher's own copy (WinHandler.holdOut): no 0x3FF truncation, only A / X / Y of the buttons
         val w = java.io.File(listOf(java.io.File("../app"), java.io.File("app")).first { it.isDirectory },
             "src/main/java/com/winlator/winhandler/PadOut.java").readText()     // int/1536: WinHandler.holdOut's body
-        assertTrue(w.contains("o.buttons = (short) ((s.buttons | (k & 0x0D)) & ~(m & 0x0D));") && !w.contains("& 0x3FF"))
+        assertTrue(w.contains("o.buttons = (short) ((s.buttons | (k & 0x0F)) & ~(m & 0x0F));") && !w.contains("& 0x3FF"))
     }
 
     // 11
@@ -304,7 +331,9 @@ class HoldReleaseTest {
         now = 10_678L; HoldCast.fireNow(now)
         assertEquals("fired: the state sent again", 1, resent)
         assertEquals("the takeover starts at the fire", 5, HoldCast.takeover.pos)
-        assertEquals("the ring hands over", -1f, HoldCast.watch.charge(5, now + 10), 0f)
+        // fix/ring-full-at-fire: full round at the fire, then it hands over
+        assertEquals("the ring full at the fire", 1f, HoldCast.watch.charge(5, now + 10), 0f)
+        assertEquals("the ring hands over", -1f, HoldCast.watch.charge(5, now + HoldCast.FIRE_FLASH_MS), 0f)
         // the add-on answered with the TAP (the up beat the 3rd look): back at once, later fires wait 34 ms more
         now += 120
         HoldCast.onFacecast(JSONObject().put("type", "facecast").put("pos", 5).put("hk", "rel").put("kind", "native").put("down", true)
@@ -492,7 +521,7 @@ class HoldReleaseTest {
         assertTrue("round 2: the sticks and the analog triggers let go at the cancel", ec.contains("axisL2 = 0f; axisR2 = 0f; applyTriggers();") &&
             ec.contains("state.thumbLX = 0f; state.thumbLY = 0f; state.thumbRX = 0f; state.thumbRY = 0f;"))
         val w = src("app", "src/main/java/com/winlator/winhandler/PadOut.java")      // int/1536: WinHandler.holdOut's body
-        assertTrue("the kept downs on, the forced ups off", w.contains("o.buttons = (short) ((s.buttons | (k & 0x0D)) & ~(m & 0x0D));"))
+        assertTrue("the kept downs on, the forced ups off", w.contains("o.buttons = (short) ((s.buttons | (k & 0x0F)) & ~(m & 0x0F));"))
     }
 
     // 15 the int/1533 review, round 2: A REAL RELEASE AFTER THE KEYS COME BACK. A palm cancelled X's up (KEPT: down for the game to its

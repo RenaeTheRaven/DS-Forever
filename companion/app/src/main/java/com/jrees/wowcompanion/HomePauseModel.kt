@@ -15,7 +15,7 @@ package com.jrees.wowcompanion
  */
 object HomePauseModel {
     /** what a pick does: one of our rooms, a game action through the tap pad, Home's own buff list, one of the GAME'S OWN windows
-     *  ([GameWindows]: Collections, Clock, Minimap Settings), or nothing yet */
+     *  ([GameWindows]: Collections, Clock, Minimap Settings, Shop), or nothing yet */
     enum class Kind { ROOM, GAME, HOME, WINDOW, LATER }
 
     /**
@@ -90,6 +90,9 @@ object HomePauseModel {
      *  game's window again ([GameWindows.closeFor]), as B leaves a room; never a slice */
     val WINDOW_HOME = Slice("gamewindow", "Home", Kind.HOME)
 
+    /** feat/legacy-room: the Legacy slice's key (page 1) */
+    const val LEGACY_KEY = "legacy"
+
     /** the Macros room (Spells s10): page 3's slice where Calendar stood, and the Game Menu's own "Macros" entry (HomePauseView) */
     val MACROS = Slice("macros", "Macros", Kind.ROOM, room = "MACROS")
 
@@ -104,14 +107,18 @@ object HomePauseModel {
         // page 1 (LEFT)
         kitOrder(listOf(
             room("lfd", "Group Finder", "GROUPFINDER"),
-            later("legacy", "Legacy"),
-            later("store", "Shop"),
+            // feat/legacy-room (the user's pick 2026-12-08: "Own room", opened here, greyed with the game's line until unlocked)
+            room("legacy", "Legacy", "LEGACY"),
+            // feat/shop-slice (the user, 2026-12-08: "make the shop button link to the shop menu on the top screen"): the game's own Shop
+            window(GameWindows.STORE, "Shop"),
             room("guild", "Communities", "SOCIAL", tab = "guild"),
             room("social", "Social", "SOCIAL", tab = "friends"),
             Slice("buffs", "View Buffs", Kind.HOME),
             // feat/wheel-game-windows (the owner, 2026-12-02: "Open game windows"): the game's own windows, no longer "Coming later"
             window(GameWindows.TRACKING, "Minimap Settings"),
-            window(GameWindows.COLLECTIONS, "Collections"),
+            // feat/collections-room (the user, 2026-12-08: "We need to develope the collection and legacy talent pages."; their pick
+            // "Own room, all tabs"): Collections opens OUR room now; the game's own window is the room's "Game window" button
+            room(GameWindows.COLLECTIONS, "Collections", "COLLECTIONS"),
         )),
         // page 2 (CENTRE, the one it opens on)
         kitOrder(listOf(
@@ -137,7 +144,10 @@ object HomePauseModel {
             MACROS,
             PS_SKIP, PS_PREV,
             game("pvp", "PvP", "pvp", confirm = true),
-            null, null, null,
+            // feat/dj-pad (the user, 2026-12-08: "What about dungeon journal?"): the DungeonJournal add-on's own window on the top screen,
+            // shown only while that add-on is loaded ([Flow.djHidden])
+            window(GameWindows.DJ, "Dungeon Journal"),
+            null, null,
         )),
     )
 
@@ -236,11 +246,17 @@ object HomePauseModel {
         /** feat/wheel-game-windows: a game window's slice greyed now (key -> its line: a fight, an older add-on, the game has none), set
          *  by the view at each open and on each `gwin` document ([GameWindows.offLine]); absent = it can be picked */
         var winOff: Map<String, String> = emptyMap()
+        /** feat/legacy-room: the Legacy slice greyed with the game's own line until Legacy is unlocked (LegacyModel.wheelOff); null = live */
+        var legacyOff: String? = null
+        /** feat/dj-pad: the Dungeon Journal slice hidden (the add-on not loaded: GameWindows.djHidden); set by the view like [winOff] */
+        var djHidden = true
 
         fun slices(): List<Slice?> = if (page == EMOTE_PAGE) EMOTES else PAGES[page].map { s ->
             when (s?.key) {
                 PolestarSkip.KEY_SKIP -> s.takeIf { psSkip }
                 PolestarSkip.KEY_PREV -> if (!psSkip) null else if (psPrev) s else s.copy(off = true, offLine = NOTHING_LINE)
+                LEGACY_KEY -> legacyOff?.let { s.copy(off = true, offLine = it) } ?: s
+                GameWindows.DJ -> if (djHidden) null else winOff[s.key]?.let { s.copy(off = true, offLine = it) } ?: s
                 else -> if (s?.kind == Kind.WINDOW) winOff[s.key]?.let { s.copy(off = true, offLine = it) } ?: s else s
             }
         }

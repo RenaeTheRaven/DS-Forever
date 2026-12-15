@@ -98,7 +98,7 @@ class SettingsTabsTest {
                 "Player frame", "Target frame", "Controller UI", "Buffs", "XP bar",
                 // hub61: the damage meter, the Cooldown Manager and its four parts
                 "Damage meter", "Cooldown Manager", "Essential", "Utility", "Buff icons", "Buff bars"),
-            G.BUTTONS to listOf("ABXY location", "Button glyphs", "Hold time", "B: pet recall"),   // 2026-11-24: hold to cast's hold time       // 2026-11-18: B: pet recall (was Smart pet / B: pet follow), a pet class only
+            G.BUTTONS to listOf("ABXY location", "Button glyphs", "Hold time", "Cooldown numbers", "Tooltip at the reticle", "B: pet recall"),   // 2026-12-05: Cooldown numbers   // 2026-11-24: hold to cast's hold time       // 2026-11-18: B: pet recall (was Smart pet / B: pet follow), a pet class only
             G.WHEELS to listOf("Pause menu: open", "Pause menu: pick", "Start over game windows", "Item wheel: open", "Item wheel: pick", "Spell wheel: open",
                 "Spell wheel: pick", "Left class radial: open", "Left class radial: pick", "Right class radial: open", "Right class radial: pick"),
             G.SMART_Y to listOf("Smart Y"),
@@ -106,7 +106,7 @@ class SettingsTabsTest {
             G.CARDS to ThirdPartyAddons.POLESTAR.rowWords() + "Quest tracking" + ThirdPartyAddons.SPOKEN.rowWords() +
                 ThirdPartyAddons.MANNERS.rowWords() + ThirdPartyAddons.SPARKLES.rowWords() +
                 // Forever Smart Graphics (the owner, 2026-12-01: a test add-on; its card only in a test build or while a copy is there)
-                ThirdPartyAddons.SMART_GRAPHICS.rowWords() + ThirdPartyAddons.QUESTTRAIL.rowWords(),
+                ThirdPartyAddons.SMART_GRAPHICS.rowWords() + ThirdPartyAddons.LEVELSMITH.rowWords() + ThirdPartyAddons.QUESTTRAIL.rowWords(),
             G.VOICE to listOf("Voice: English · 60 MB", "Voice: English · 148 MB", "Voice: other languages · 60 MB", "Voice: other languages · 148 MB"),
             // the user, 2026-11-16: "maybe we just do an import addons button then?"; then "Import addons should be a single button at
             // the top of the list": the button is its own headless group, first; Imported keeps only the list (rows named by the add-ons)
@@ -114,7 +114,9 @@ class SettingsTabsTest {
             G.IMPORTED to emptyList<String>(),
             G.FRAMES to listOf("Frame limit", "Render size", "Lossless.dll", "Frame generation", "Multiplier", "Flow scale", "Performance mode", "Restart the game",
                 "Lighter mode", "Low-memory graphics", "Home map: full detail", "Map style when zoomed out", "Build in the background", "Progress", "Route data",
-                "Stream settings"))
+                "Stream settings",
+                // Sleep (the user's ruling 2026-12-05): its tile after Stream settings, the level and Custom's two timers
+                "Sleep", "Rested area", "Elsewhere"))
         for (g in G.values()) assertEquals(g.heading, want[g], B.values().filter { it.group == g }.flatMap { it.rows })
         // and each group's tab
         val tabOf = mapOf(T.GENERAL to listOf(G.LOOK, G.ACCOUNT, G.GRAPHICS, G.HELP, G.RESET, G.SUPPORT), T.BOTTOM to listOf(G.HOME, G.PARTY_LIST, G.CAST_BAR, G.MAP, G.CHAT),
@@ -145,7 +147,7 @@ class SettingsTabsTest {
             "DS party frames", "Party frames", "Cast bar", "Enemy nameplates", "Game tooltips", "Minimap zoom outdoors", "Minimap zoom indoors",
             "Quest tracking", "World map", "Message input") +
             ThirdPartyAddons.SPOKEN.rowWords() + ThirdPartyAddons.POLESTAR.rowWords() + ThirdPartyAddons.QUESTTRAIL.rowWords() +
-            ThirdPartyAddons.MANNERS.rowWords() + ThirdPartyAddons.SPARKLES.rowWords() + ThirdPartyAddons.SMART_GRAPHICS.rowWords() +
+            ThirdPartyAddons.MANNERS.rowWords() + ThirdPartyAddons.SPARKLES.rowWords() + ThirdPartyAddons.SMART_GRAPHICS.rowWords() + ThirdPartyAddons.LEVELSMITH.rowWords() +
             listOf("Frame limit", "Render size", "Lossless.dll", "Frame generation", "Multiplier", "Flow scale", "Performance mode", "Restart the game",
                 "Build in the background", "Progress", "Route data", "Language", "Reload game UI", "Battle.net login", "Problem report",
                 "Lighter mode", "Low-memory graphics", "Home map: full detail", "Map style when zoomed out", "Stream settings", "Status") +
@@ -177,6 +179,11 @@ class SettingsTabsTest {
             listOf("B: pet recall") +                   // 2026-11-18: B: pet recall (was Smart pet, its attack half gone)
             // the user's pick 2026-11-24 (hold to cast, "At the hold time, Settings: 0.3/0.4/0.55 s"): Controller > Buttons
             listOf("Hold time") +
+            // the user, 2026-12-05 ("We need to add a setting to show cooldown numbers on both the tap to cast bar and action bar"):
+            // Controller > Buttons, after Hold time (off by default)
+            listOf("Cooldown numbers") +
+            // issue 566 (the user's pick 2026-12-09, "Option, default ON"): Controller > Buttons, after Cooldown numbers
+            listOf("Tooltip at the reticle") +
             // the user's pick 2026-11-16 (voice to text): General > Look > Voice typing
             listOf("Voice typing") +
             // the user, 2026-11-16 ("we could make the per languege downloads part of the addons folder"): Add-ons > Voice
@@ -204,7 +211,9 @@ class SettingsTabsTest {
             listOf("Pet happiness") +
             // party sizing (the user, 2026-11-23): Bottom screen > Party, the party list's picks (test 1523's two fight rows one row:
             // "just consolidate that into one setting")
-            listOf("Grows", "Size in fights")
+            listOf("Grows", "Size in fights") +
+            // Sleep (the user's ruling 2026-12-05): Performance, after Stream settings
+            listOf("Sleep", "Rested area", "Elsewhere")
         val now = B.values().flatMap { it.rows }
         // split-hud (the user, 2026-11-17: "we need to split out the Buffs controller UI and XP bar"): one row is three
         val split = before - "Controller bars, buffs and XP" + listOf("Controller UI", "Buffs", "XP bar")
@@ -259,7 +268,7 @@ class SettingsTabsTest {
     @Test fun performanceIsOnTheRow() {
         assertTrue(T.PERFORMANCE in SettingsTabs.visible)
         assertEquals(T.PERFORMANCE, SettingsTabs.step(T.ADDONS, 1))
-        assertEquals(listOf(B.FRAMES, B.LIGHTER, B.INDOOR, B.STREAMING), SettingsTabs.blocks(T.PERFORMANCE))
+        assertEquals(listOf(B.FRAMES, B.LIGHTER, B.INDOOR, B.STREAMING, B.SLEEP), SettingsTabs.blocks(T.PERFORMANCE))
     }
 
     /** moving a row changes only the tab that draws it: the ids its taps go by and the hub columns are the ones they were */
@@ -282,8 +291,10 @@ class SettingsTabsTest {
     @Test fun addOnsHaveTheirOwnGroups() {
         // Forever Loot Sparkles (2026-11-30: "Add it, optional and off"): after Manners, before QuestTrail's (only while a copy is there);
         // Forever Smart Graphics after it, in every build (2026-12-03, release builds: "show the card")
-        val cards = if (Settings.ROUTE_MODES_ON) listOf(B.ADDON_POLESTAR, B.QUEST_TRACKING, B.ADDON_SPOKEN, B.ADDON_MANNERS, B.ADDON_SPARKLES, B.ADDON_SMART_GRAPHICS)
-            else listOf(B.QUEST_TRACKING, B.ADDON_SPOKEN, B.ADDON_MANNERS, B.ADDON_SPARKLES, B.ADDON_SMART_GRAPHICS)
+        val cards = if (Settings.ROUTE_MODES_ON) listOf(B.ADDON_POLESTAR, B.QUEST_TRACKING, B.ADDON_SPOKEN, B.ADDON_MANNERS, B.ADDON_SPARKLES, B.ADDON_SMART_GRAPHICS,
+            B.ADDON_LEVELSMITH)
+            else listOf(B.QUEST_TRACKING, B.ADDON_SPOKEN, B.ADDON_MANNERS, B.ADDON_SPARKLES, B.ADDON_SMART_GRAPHICS,
+            B.ADDON_LEVELSMITH)
         val shown = listOf(B.IMPORT) +                         // "a single button at the top of the list" (2026-11-16)
             cards +                                            // the picture cards (the beautify pass, 2026-11-17)
             B.IMPORTED                                         // the player's own imports (2026-11-16), last
@@ -312,7 +323,7 @@ class SettingsTabsTest {
             VoiceModels.offered = { true }
             // after Manners, before Imported (the player's own add-ons stay last: feat/addons-import)
             val bs = SettingsTabs.blocks(T.ADDONS)
-            assertEquals(listOf(B.ADDON_SMART_GRAPHICS, B.ADDON_VOICE, B.IMPORTED), bs.takeLast(3))
+            assertEquals(listOf(B.ADDON_LEVELSMITH, B.ADDON_VOICE, B.IMPORTED), bs.takeLast(3))
             assertEquals(listOf(G.CARDS, G.VOICE, G.IMPORTED), SettingsTabs.groups(T.ADDONS).takeLast(3))
             // Import and the cards (headless, 2026-11-17) open, and the first group with a heading: Voice (the user's "first open" pick)
             assertEquals(setOf(G.IMPORT, G.CARDS, G.VOICE), SettingsTabs.openOnShow(T.ADDONS))

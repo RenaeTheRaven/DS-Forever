@@ -62,7 +62,8 @@ import kotlin.math.*
  */
 class InteractView(context: Context) : View(context) {
 
-    private enum class Kind { NONE, GOSSIP, QUEST, MERCHANT, TRAINER, STABLE, MAIL, AUCTION, TAXI, BANK, LOOT, PETITION, BOOK, QTSETUP, TRADE, QFULL }
+    // CRAFT (Interact i182, capture v23): Make Space before a craft, over the Professions room (doc.craft; no game window)
+    private enum class Kind { NONE, GOSSIP, QUEST, MERCHANT, TRAINER, STABLE, MAIL, AUCTION, TAXI, BANK, LOOT, PETITION, BOOK, QTSETUP, TRADE, QFULL, CRAFT }
     private enum class Tab { BUY, SELL, BACK }
 
     /** one tappable or selectable thing: the command is its identity and what a tap sends */
@@ -136,13 +137,18 @@ class InteractView(context: Context) : View(context) {
         if (current) takeLootGone(msg, doc?.optJSONObject("loot"))
         petTrainSync(msg, current)
         prevLoot = doc?.optJSONObject("loot")
+        val prevQf = doc?.optJSONObject("qfull")
         docCurrent = current
         doc = msg
         docGt = msg.optLong("_gt", -1L)
+        if (current) fillSwitch(msg)
+        // feat/text-input: the item names the auction house shows, kept for this session (the search box's suggestions; memory only)
+        if (current) msg.optJSONObject("auction")?.let { au -> TypingWords.sawItems(arr(au, "results").map { it.optString("name") }) }
         val k = when {
             // the controller is LENT (Y at the trainer: the Spellbook room shows; addon i38 `lend`)
             msg.has("lend") -> Kind.NONE
             msg.has("qfull") -> Kind.QFULL                 // Interact i175: the quest log full screen, over the offer (or alone)
+            msg.optJSONObject("craft")?.has("space") == true -> Kind.CRAFT     // i182: Make Space before a craft
             msg.has("trade") -> Kind.TRADE                 // i137: a trade (nothing else is open beside it)
             msg.has("quest") -> Kind.QUEST
             msg.has("merchant") -> Kind.MERCHANT
@@ -154,7 +160,8 @@ class InteractView(context: Context) : View(context) {
             msg.has("auction") -> Kind.AUCTION
             msg.has("taxi") -> Kind.TAXI
             msg.has("bank") -> Kind.BANK
-            msg.has("loot") -> Kind.LOOT
+            // fix/de-loot-once: a loot window with nothing left in it (the last slot cleared, LOOT_CLOSED on its way) is no window
+            msg.has("loot") && LootShown.drawn(msg.optJSONObject("loot")) -> Kind.LOOT
             msg.has("gossip") -> Kind.GOSSIP
             msg.has("qtsetup") -> Kind.QTSETUP           // 1.0.9: QuestTrail's setup assistant / Shared Trail intro, mirrored
             else -> Kind.NONE
@@ -180,6 +187,7 @@ class InteractView(context: Context) : View(context) {
             qSpaceGoneAt = 0L
             lastSpace = questLt(msg.optJSONObject("quest")!!, qsp).also { warmIcons(it, msg.optJSONObject("landing")) }
         } else if (qSpaceAt > 0L && qSpaceGoneAt == 0L) qSpaceGoneAt = System.currentTimeMillis()
+        msg.optJSONObject("craft")?.let { cr -> cr.optJSONObject("space")?.let { warmIcons(craftLt(cr, it), null) } }
         val lt0 = msg.optJSONObject("loot")
         if (lt0?.has("space") == true) {
             if (lootCompact) { growAt = System.currentTimeMillis(); growFrom = RectF(lootRect) }
@@ -191,15 +199,20 @@ class InteractView(context: Context) : View(context) {
                 landN = n
                 val frozen = lastSpace
                 if (frozen != null && docCurrent) {
-                    landing = ld; landAt = System.currentTimeMillis(); landLt = frozen
+                    landing = ld; landAt = fxClock(); landLt = frozen
                     landHideFrom = ld.optInt("from", -1)
                 }
+                // fix/hold-delete-anim: the landing is the game's word that the item in that slot is gone (its break plays on); an
+                // item that broke there as its delete went is not puffed again
+                val fx = fxClock()
+                ltEndConfirmAt(ld.optInt("bag"), ld.optInt("slot"), fx)
+                landBroke = ltBroke["${ld.optInt("bag")} ${ld.optInt("slot")}"]?.let { fx - it in 0L..LAND_BROKE_MS } == true
             }
         }
         // the landed card never pops back: hidden until a doc no longer lists it (the game's own clear), at most 4 s
         if (landHideFrom >= 0) {
             val still = lt0 != null && arr(lt0, "items").any { it.optInt("i") == landHideFrom }
-            if (!still || System.currentTimeMillis() - landAt > 4000L) landHideFrom = -1
+            if (!still || fxClock() - landAt > 4000L) landHideFrom = -1
         }
         if (lt0 != null) warmIcons(lt0, msg.optJSONObject("landing"))
         // the compact loot window's POP: when it opens (not when Make Space goes back to it), and its close kept on screen
@@ -208,6 +221,7 @@ class InteractView(context: Context) : View(context) {
         if (!compactNow && lootCompact && k != Kind.LOOT) { lootCloseAt = System.currentTimeMillis(); lootLast = prevLoot }
         lootCompact = compactNow
         if (k != kind) wait.clear()             // another window (or none): every press-wait ends
+        holdEndsOnDoc(prevQf, msg, k)
         kind = k; sig = s
         if (k == Kind.NONE) { pendingCmd = null; dismissedSig = null }
         takeNav(msg.optJSONObject("nav"), k)
@@ -239,6 +253,7 @@ class InteractView(context: Context) : View(context) {
     // i138: the trade's right stick (nav.bs: its steps, counted by the add-on) and the cursor last kept in view
     private var tradeBs = 0
     private var tradeBsSeen = 0
+    private var tradeTipOver = false            // feat/tooltip-scroll: the trade's tooltip was cut last frame (the stick is its)
     private var tradeCurSeen: String? = null
 
     private fun takeNav(nav: JSONObject?, k: Kind) {
@@ -373,11 +388,25 @@ class InteractView(context: Context) : View(context) {
         kb.voiceAppend = name == "mailbody"
         kb.voiceMax = kbMax
         kb.copyLeftMs = { fieldStream.copyLeftMs() }
-        kb.open(); kb.visibility = VISIBLE
+        // feat/text-input: the strip and autocorrect on the words boxes (not the money / level numbers, not To: its own name chips); the
+        // search box's best picks are the item names the app knows; it opens again with its words selected (the first key replaces them)
+        kb.typing = name in TYPING_FIELDS
+        kb.phrases = { if (name == "ahtext") ahNames() else emptyList() }
+        kb.words = { emptyList() }
+        kb.spaceAfterPick = name != "ahtext"
+        kb.open(selectAll = name == "ahtext"); kb.visibility = VISIBLE
         // X on the field (doc.kbd.v), or a finger on its microphone a moment ago: the keyboard opens on its voice page
         val wanted = voiceWanted == name && System.currentTimeMillis() - voiceWantedAt < VOICE_WANT_MS
         voiceWanted = null
         if (kb.voiceBox && (k.optInt("v", 0) == 1 || wanted)) kb.startVoice(fromKeys = false)
+    }
+
+    /** feat/text-input: the item names the app knows, for the search box's strip: this window's results and the item open, then this
+     *  session's earlier auction house names, then the bags' (TypingWords) */
+    private fun ahNames(): List<String> {
+        val au = doc?.optJSONObject("auction")
+        val here = arr(au, "results").map { it.optString("name") } + listOfNotNull(au?.optJSONObject("item")?.optString("name"))
+        return (here + TypingWords.seenItems() + runCatching { TypingWords.game() }.getOrDefault(emptyList())).filter { it.isNotBlank() }.distinct()
     }
 
     /** a finger on a words field's microphone: the field's own cell (as A), and its voice page when the field opens */
@@ -682,19 +711,16 @@ class InteractView(context: Context) : View(context) {
      * cursor is on"; the picture SHEET_tooltip_side.png, "Yes, build it"), same width, same top.
      */
     private fun drawTip(c: Canvas, x: Float, yRow: Float, w: Float, name: String, q: Int, t: JSONObject,
-                        top: Float, bottom: Float, cmpX: Float, takesTouch: Boolean = false): TipStack.Drawn {
-        // issue #233 ([takesTouch]: the vendor's list): a finger on the tooltip reads it (drags scroll it), never the tile under it
-        val key = t.optString("key")
-        val stick = tipTs
-        val d = tipStack.draw(c, x, yRow, w, name, q, t, top, bottom, cmpX, tipCompare, stick + (if (takesTouch) tipTouch.stepsFor(key) else 0))
-        // (review: a drag stops at the tooltip's end, so dragging back moves it at once; the stick's own steps count toward that end)
-        if (takesTouch && d.alpha > 0) tipTouch.shown(key, d.box.left, max(d.box.top, top), d.box.right, min(d.box.bottom, bottom),
-            max(0, d.maxSteps - stick))
-        return d
-    }
-    private val tipTouch = TipStack.Touch()
+                        top: Float, bottom: Float, cmpX: Float, takesTouch: Boolean = false, capped: Boolean = true): TipStack.Drawn =
+        // issue 233 ([takesTouch]: the vendor's list): a finger on the tooltip reads it (drags scroll it), never the tile under it.
+        // feat/tooltip-scroll: every other window's tooltip takes a finger only while it is capped and scrolls; the right stick
+        // scrolls it smoothly (TipCap: the app reads the stick, the add-on's step count nav.ts is no longer used for a capped one).
+        // [capped] = false: the old room-high stack scrolled by the add-on's steps (nothing passes it now: Trade is capped too)
+        tipStack.draw(c, x, yRow, w, name, q, t, top, bottom, cmpX, tipCompare, steps = if (capped) 0 else tipTs,
+            capped = capped, touch = takesTouch)
 
-    private val tipStack by lazy { TipStack(this) }
+    // (hold = false: an NPC window's own add-on already keeps the right stick from the camera while it holds; Trade's scrolls its bags)
+    private val tipStack by lazy { TipStack(this, hold = false) }
 
     /** the `look` column of the item behind [cmd]: vendor lists, or a quest reward ("reward <qid> <i>") */
     private fun lookCol(d: JSONObject, cmd: String): Int {
@@ -753,6 +779,8 @@ class InteractView(context: Context) : View(context) {
             shakes[cmd] = fxClock(); postInvalidateOnAnimation()
         }
         if (msg.optBoolean("ok")) wait.answered(cmd) else wait.refused(cmd)
+        // fix/hold-delete-anim: an abandon / delete the add-on ran (the controller's release) starts its end; a refusal brings it back
+        if (abs(gameNow() - msg.optLong("_gt", gameNow())) < 5_000L) holdAck(cmd, msg.optBoolean("ok"))
         if (pendingCmd == null || pendingCmd != cmd) {
             // not one the app sent: a CONTROLLER action (the addon ran it from a press). Its refusal is shown when it is FRESH
             // (the user, 2026-10-01: "the hold to delete is not doing anything": the addon had refused it, the screen said nothing);
@@ -765,6 +793,8 @@ class InteractView(context: Context) : View(context) {
         pendingCmd = null
         if (!msg.optBoolean("ok")) { note("Refused: " + msg.optString("why", "no reason given"), false); return }
         if (cmd.startsWith("qf")) return            // Interact i175: the quest log screen's own state says what happened
+        // fix/trade-currency (Interact i194): a currency purchase the game asks about first: its own question is up, nothing bought yet
+        if (cmd.startsWith("buy ") && msg.optString("why") == "asks") { note("The game asks first", true); return }
         if (cmd.startsWith("buy ") && msg.has("n")) {
             // the addon says how many it bought: a lost count tap shows up here, not in the purse
             val n = msg.optInt("n")
@@ -806,6 +836,7 @@ class InteractView(context: Context) : View(context) {
         Kind.TAXI -> "tx|${d.optJSONObject("taxi")!!.optInt("map")}"
         Kind.BANK -> d.optJSONObject("bank")!!.let { "bk|${it.optBoolean("acct")}|${it.optInt("page")}" }
         Kind.LOOT -> if (d.optJSONObject("loot")!!.has("space")) "lts" else "lt"
+        Kind.CRAFT -> "cs|${d.optJSONObject("craft")!!.optString("title")}"
         Kind.AUCTION -> d.optJSONObject("auction")!!.let { a ->
             "ah|${a.optString("tab")}|${a.optJSONArray("path")?.join(".")}|${a.optJSONObject("item")?.optInt("id")}"
         }
@@ -846,7 +877,8 @@ class InteractView(context: Context) : View(context) {
             dismissedSig = null
             note("The game kept this window open: B closes it", false)
         }
-        val want = (kind != Kind.NONE && sig != dismissedSig && ageMs() < STALE_MS && !silent) || lootClosing() || landing != null
+        val want = (kind != Kind.NONE && sig != dismissedSig && ageMs() < STALE_MS && !silent) || lootClosing() || landing != null ||
+            qfOut != null
         // #536: Mail / the auction house keep the field's keyboard at a refresh, but never over a window that is not shown
         if (kbField != null && !InteractFieldKbd.stays(kind == Kind.MAIL || kind == Kind.AUCTION, want)) hideKeyboard()
         val v = if (want) VISIBLE else GONE
@@ -855,6 +887,7 @@ class InteractView(context: Context) : View(context) {
         if (kind != Kind.NONE) postDelayed(ticker, 1000)
         if (lootClosing()) postDelayed(ticker, Motion.MODULE_CLOSE + 20)
         if (landing != null) postDelayed(ticker, LAND_ALL + 40 + landExtra(landing))
+        if (qfOut != null) postDelayed(ticker, QuestBurn.FX_MS + 40)
         invalidate()
     }
 
@@ -954,7 +987,7 @@ class InteractView(context: Context) : View(context) {
                     }
                 }
             }
-            Kind.NONE, Kind.PETITION, Kind.BOOK, Kind.QTSETUP, Kind.TRADE, Kind.QFULL -> {}
+            Kind.NONE, Kind.PETITION, Kind.BOOK, Kind.QTSETUP, Kind.TRADE, Kind.QFULL, Kind.CRAFT -> {}
         }
         return out
     }
@@ -1049,13 +1082,14 @@ class InteractView(context: Context) : View(context) {
      * [count] > 1 (a vendor purchase only) sends the count's own cell first, from the same touch.
      * [pick] > 0 (i172, the auction house's star on a result row) sends the count cell pick-1 first ALWAYS (row 1 too): the row it names.
      */
-    private fun send(cmd: String, slot: Int, count: Int = 1, pick: Int = 0) {
+    /** the tap for [cmd]; true when it went out (fix/hold-delete-anim: a hold's end plays only for a tap that went; a dry run counts) */
+    private fun send(cmd: String, slot: Int, count: Int = 1, pick: Int = 0): Boolean {
         // Interact i174: an AH listing with no cell of its own is pressed on the one listing cell, its row number first (AhList)
         if (kind == Kind.AUCTION && cmd.startsWith("ahrow ")) {
             val au = doc?.optJSONObject("auction")
             val own = arr(au?.optJSONObject("item"), "rows").firstOrNull { "ahrow ${it.optInt("i")}" == cmd }?.let { slotOf(it) } ?: -1
             val p = AhList.press(cmd, own, au?.optJSONObject("act")?.let { slotOf(it, "list") } ?: -1)
-            if (p != null && p.cmd != cmd) { send(p.cmd, p.slot, pick = p.pick); return }
+            if (p != null && p.cmd != cmd) return send(p.cmd, p.slot, pick = p.pick)
         }
         // Interact i180: a letter with no cell of its own is pressed on the mailbox's letter cell, its number first (MailRow)
         if (kind == Kind.MAIL && cmd.startsWith("mail ")) {
@@ -1063,31 +1097,32 @@ class InteractView(context: Context) : View(context) {
             val own = arr(ml, "mails").firstOrNull { "mail ${it.optInt("i")}" == cmd }?.let { slotOf(it) } ?: -1
             val ma = ml?.optJSONObject("act")
             val p = MailRow.press(cmd, own, ma?.let { slotOf(it, "rowLo") } ?: -1, ma?.let { slotOf(it, "rowHi") } ?: -1)
-            if (p != null && p.cmd != cmd) { send(p.cmd, p.slot, pick = p.pick); return }
+            if (p != null && p.cmd != cmd) return send(p.cmd, p.slot, pick = p.pick)
         }
         val now = System.currentTimeMillis()
-        blocked(now)?.let { note(it, false); return }
-        if (slot < 0) { note("The game gave this no tap cell", false); return }
+        blocked(now)?.let { note(it, false); return false }
+        if (slot < 0) { note("The game gave this no tap cell", false); return false }
         if (dryRun) {
             lastTapAt = now
             note(if (count > 1) "Preview: qty $count, then $cmd" else "Preview: $cmd", true)
-            return
+            return true
         }
         if (count > 1 || pick > 0) {
             // same serial worker as the purchase, so the count always lands first
             val sent = TapBridge.tap(context, doc?.optJSONObject("pad"), "iqty", (if (pick > 0) pick else count) - 1) { why ->
-                post { pendingCmd = null; note(why, false) }
+                post { pendingCmd = null; note(why, false); holdTapFailed(cmd) }
             }
-            if (!sent) { note("The game cannot take a quantity yet: reload the game UI", false); return }
+            if (!sent) { note("The game cannot take a quantity yet: reload the game UI", false); return false }
         }
         askedQty = count
         val ok = TapBridge.tap(context, doc?.optJSONObject("pad"), rowOf(cmd), slot) { why ->
-            post { pendingCmd = null; note(why, false) }
+            post { pendingCmd = null; note(why, false); holdTapFailed(cmd) }
         }
-        if (!ok) { note("The game has not published its tap pad", false); return }
+        if (!ok) { note("The game has not published its tap pad", false); return false }
         pendingCmd = cmd; pendingAt = now; lastTapAt = now
         postDelayed(ticker, PENDING_FOLD_MS + 50L)
         postInvalidate()
+        return true
     }
 
     // ---------------------------------------------------------------- touch
@@ -1097,13 +1132,15 @@ class InteractView(context: Context) : View(context) {
     private var pressed = ""                    // the hit a finger is on, for the pressed look
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        // feat/text-input: a finger on the box being typed (or its line over the keys) places the caret, nothing else
+        if (kbField != null && keyboard?.fieldTouch(e) == true) { pressed = ""; invalidate(); return true }
         if (e.actionMasked == MotionEvent.ACTION_DOWN && (lootCompact || lootClosing()) && !lootRect.contains(e.x, e.y)
             && hits.none { it.first.contains(e.x, e.y) }) return false
         // issue #233: a finger on a shown tooltip is the tooltip's - a drag scrolls it, a tap selects nothing under it
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> if (tipTouch.down(e.x, e.y)) { pressed = ""; dragging = false; invalidate(); return true }
-            MotionEvent.ACTION_MOVE -> if (tipTouch.move(e.y)) { invalidate(); return true }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (tipTouch.up()) { pressed = ""; invalidate(); return true }
+            MotionEvent.ACTION_DOWN -> if (tipStack.scroll.down(e.x, e.y)) { pressed = ""; dragging = false; invalidate(); return true }
+            MotionEvent.ACTION_MOVE -> if (tipStack.scroll.move(e.y)) { invalidate(); return true }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (tipStack.scroll.up()) { pressed = ""; invalidate(); return true }
         }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -1234,6 +1271,11 @@ class InteractView(context: Context) : View(context) {
                 if (kbField != "ahtext") searchAfterField = true
                 if (fieldStream.send()) { removeCallbacks(fieldTick); postDelayed(fieldTick, 500L) }
             }
+            hit.startsWith("sec:") -> {
+                // a cell of one of the add-on's SECURE rows (issue 667: the bank's Purchase, a click of the game's own button)
+                val parts = hit.substring(4).split('|')
+                TapBridge.tap(context, doc?.optJSONObject("pad"), parts[0], parts[1].toInt()) { why -> post { note(why, false) } }
+            }
             hit.startsWith("act:") -> {
                 // a fixed action of the window: accept, decline, continue, repair, junk
                 val parts = hit.substring(4).split('|')
@@ -1303,9 +1345,10 @@ class InteractView(context: Context) : View(context) {
 
     /** keep the highlighted row of a list on screen: called once per highlight, not per frame */
     private fun follow(row: Int, rowH: Float, viewH: Float) {
+        // i186: the highlight in no row (the list empty a moment, the add-on holding the cursor): followed again once its row is back
+        if (row < 0) { shownCur = null; return }
         if (cur == shownCur) return
         shownCur = cur
-        if (row < 0) return
         val top = row * rowH
         if (top < scrollA) scrollA = top
         else if (top + rowH > scrollA + viewH) scrollA = top + rowH - viewH
@@ -1436,6 +1479,18 @@ class InteractView(context: Context) : View(context) {
     }
 
     /** what an action answered, or why nothing can be done: the strip's free space, for 4 s */
+    /**
+     * i184 (the user 2026-12-07: "when buying something on the AH sometimes I think someone else buys the same thing so it just kinda sits
+     * there and looks like you buy something when you dont"): the game's answer to the last buy (the add-on's buyMsg: "Already sold",
+     * "Bought", "No answer from the game" ...) on the strip a moment, gold when it bought; otherwise the usual result line
+     */
+    private fun buyLine(c: Canvas, au: JSONObject, left: Float, right: Float, cy: Float, now: Long) {
+        val bm = au.optJSONObject("buyMsg")
+        if (bm == null || (noteText != null && now - noteAt < NOTE_MS) || right - left < 60f) { resultLine(c, left, right, cy, now); return }
+        val p = UiKit.bodyPaint(24f, if (bm.optBoolean("ok")) Theme.gold else Theme.unusable)
+        c.drawText(Tr.t(fit(p, bm.optString("words"), right - left)), left, cy + 8f, p)
+    }
+
     private fun resultLine(c: Canvas, left: Float, right: Float, cy: Float, now: Long): Boolean {
         val (s, col) = when {
             noteText != null && now - noteAt < NOTE_MS -> noteText!! to (if (noteOk) Theme.gold else Theme.unusable)
@@ -1487,13 +1542,27 @@ class InteractView(context: Context) : View(context) {
         // the user, RC3: "When looting that animation freezes and makes the screen kind of flash black": after the loot window's
         // close animation the view stayed VISIBLE for a frame with nothing open and painted the whole screen ink. Nothing open,
         // nothing closing, nothing landing: hide at once instead
-        if (kind == Kind.NONE && !lootClosing() && landing == null) { refresh(); return }
+        if (kind == Kind.NONE && !lootClosing() && landing == null && qfOut == null) { refresh(); return }
         if (!(lootCompact || growing || landing != null || (kind == Kind.NONE && lootClosing()))) c.drawColor(Theme.ink)
         hits.clear(); glyphHits.clear(); ownPress.clear(); ownPrefix.clear(); goCmd = null; goWhy = null
-        tipTouch.clear()                                  // issue #233: only a tooltip drawn this frame takes a touch
+        tipStack.scroll.clear()                           // issue 233: only a tooltip drawn this frame takes a touch
         if (landing != null) {
             if (drawLanding(c, r, now)) { postInvalidateOnAnimation(); return }
             refresh()
+        }
+        // fix/hold-delete-anim: the Quest log full screen closed (the game took the quest, the offer is taken again) while its burn still
+        // plays: the screen as it last stood, frozen (no touch), until the burn and the gap's close are over; then what is open now
+        qfOut?.let { o ->
+            if (qfEndPlaying(now)) {
+                viewA = RectF(); viewB = RectF()
+                questFull(c, r, o, now, frozen = true)
+                hits.clear(); ownPress.clear(); ownPrefix.clear()
+                postInvalidateOnAnimation()
+                return
+            }
+            qfOut = null; qfEnd.clear(); qfEndRows.clear()
+            refresh()
+            if (kind == Kind.NONE) return
         }
         if (kind == Kind.NONE && lootClosing()) {
             lootLast?.let { compactLoot(c, r, it, now, closing = true) }
@@ -1572,14 +1641,19 @@ class InteractView(context: Context) : View(context) {
                 val qf = d.optJSONObject("qfull") ?: return
                 questFull(c, r, qf, now)
             }
+            Kind.CRAFT -> {
+                val cr = d.optJSONObject("craft") ?: return
+                val sp = cr.optJSONObject("space") ?: return
+                makeSpace(c, r, craftLt(cr, sp), sp, now)
+            }
             Kind.NONE -> {}
         }
         // the close button is the frame's; its touch area is grown to the touch floor. Gossip, the quest-giver list
         // and a quest offer have no X (Goodbye / Decline close them), so no touch box either
         val q = d.optJSONObject("quest")
-        val noX = kind == Kind.GOSSIP || kind == Kind.LOOT || kind == Kind.QFULL || (kind == Kind.QUEST && (q?.optString("stage") == "greeting" || q?.optString("stage") == "detail"))
+        val noX = kind == Kind.GOSSIP || kind == Kind.LOOT || kind == Kind.QFULL || kind == Kind.CRAFT || (kind == Kind.QUEST && (q?.optString("stage") == "greeting" || q?.optString("stage") == "detail"))
         if (!noX) hits.add(UiKit.windowClose(r) to "x")
-        if (pendingCmd != null || (noteText != null && now - noteAt < NOTE_MS)) postInvalidateDelayed(250)
+        if (pendingCmd != null || (noteText != null && now - noteAt < NOTE_MS)) redrawIn(250)
         typingLine(c, r, now)
         fightLine(c, r, d)
     }
@@ -1628,14 +1702,9 @@ class InteractView(context: Context) : View(context) {
         val x = box.left + 40f + lp.measureText(lab)
         val tp = UiKit.bodyPaint(28f, Color.WHITE)
         val maxW = box.right - 24f - x
-        val drawn = if (tp.measureText(kbText) > maxW) "…" + kbText.takeLast(tp.breakText(kbText.reversed(), true, maxW - 24f, null)) else kbText
-        c.drawText(Tr.t(drawn), x, box.centerY() + 10f, tp)
-        if ((now / 500L) % 2L == 0L) {
-            val cx = x + tp.measureText(drawn) + 3f
-            pFill.color = Theme.gold
-            c.drawRect(cx, box.top + 18f, cx + 3f, box.bottom - 18f, pFill)
-        }
-        postInvalidateDelayed(500L)
+        // feat/text-input: the caret where the keys go, the selection; a finger here places the caret too
+        keyboard?.drawField(c, "line", kbText, x, box.centerY() + 10f, tp, maxW, box, box.top + 18f, box.bottom - 18f)
+        redrawIn(500L)
     }
 
     /**
@@ -2665,7 +2734,8 @@ class InteractView(context: Context) : View(context) {
         val brows = (bags.size + per - 1) / per
         viewB = view; contentB = brows * (bsz + bgap) + 8f
         // the right stick's steps (nav.bs), one row each; the cursor kept in view when it moves
-        if (tradeBs != tradeBsSeen) { scrollB += (tradeBs - tradeBsSeen) * (bsz + bgap); tradeBsSeen = tradeBs }
+        if (tradeBs != tradeBsSeen) { if (!tradeTipOver) scrollB += (tradeBs - tradeBsSeen) * (bsz + bgap); tradeBsSeen = tradeBs }
+        tradeTipOver = false                              // set again below while a cut tooltip is drawn this frame
         val ci = bags.indexOfFirst { "tradein ${it.optInt("bag")} ${it.optInt("s")} ${it.optInt("id")}" == cur }
         if (ci >= 0 && cur != tradeCurSeen) {
             val y = (ci / per) * (bsz + bgap)
@@ -2723,7 +2793,10 @@ class InteractView(context: Context) : View(context) {
             val tw = 540f
             val tx = if (onBags) lx0 + 10f else max(bagR.left, inner.right - tw - 10f)
             val ty = curBox?.top ?: (top + 60f)
-            drawTip(c, tx, ty, tw, o?.optString("name", "Item") ?: "Item", o?.optInt("q", 1) ?: 1, t, top, bottom, tx + tw + 12f)
+            // feat/tooltip-scroll (the user's pick: "Stick scrolls tooltip when long"): capped as everywhere; while it is cut the right
+            // stick scrolls IT, not the bags (tradeTipOver: the next frame's nav.bs steps are taken and dropped)
+            tradeTipOver = drawTip(c, tx, ty, tw, o?.optString("name", "Item") ?: "Item", o?.optInt("q", 1) ?: 1, t, top, bottom, tx + tw + 12f)
+                .over > 0f
         }
         // ---- the money stepper over the window; the soulbound list (the seventh slot) over it
         td.optJSONObject("edit")?.let { tradeStepper(c, r, it, act, purse) }
@@ -3088,18 +3161,15 @@ class InteractView(context: Context) : View(context) {
         val gs = minOf(40f, box.height() * 0.6f)
         val own = glyph?.takeIf { !typing && !glyphs && col >= 0 && cur != null }
         val maxW = box.width() - 36f - (if (glyphs) VoiceUi.glyphsWidth(gs, true) + 10f else 0f) - (if (own != null) gs + 10f else 0f)
-        // the end of what is typed stays in view (the game's own box scrolls with the caret)
-        val drawn = if (typing && p.measureText(words) > maxW) "…" + words.takeLast(p.breakText(words.reversed(), true, maxW - 24f, null)) else fit(p, words, maxW)
         val by = box.centerY() - (p.ascent() + p.descent()) / 2f
-        c.drawText(Tr.t(drawn), x, by, p)
-        if (typing) {
-            if ((System.currentTimeMillis() / 500L) % 2L == 0L) {
-                val cx = x + (if (shown.isEmpty()) 0f else p.measureText(drawn)) + 2f
-                pFill.color = Theme.gold
-                c.drawRect(cx, box.top + 14f, cx + 3f, box.bottom - 14f, pFill)
-            }
-            postInvalidateDelayed(500L)                 // the caret blinks while the box is typed
-        }
+        val kb = keyboard
+        if (typing && kb != null) {
+            // feat/text-input: the words around the caret, the selection (a reopened search box: all of it), the caret where the keys
+            // go; a finger on the box places it (ChatKeyboard.fieldTouch)
+            if (shown.isEmpty()) c.drawText(Tr.t(fit(p, hint, maxW)), x, by, p)
+            kb.drawField(c, "box:$field", shown, x, by, p, maxW, box, box.top + 14f, box.bottom - 14f)
+            redrawIn(500L)                 // the caret blinks while the box is typed
+        } else c.drawText(Tr.t(fit(p, words, maxW)), x, by, p)
         if (col >= 0) hits.add(box to "act:$cmd|$col")
         if (own != null) UiKit.pad(c, own, box.right - 14f - gs / 2f, box.centerY(), gs)
         if (glyph != null && col >= 0 && !typing) glyphHits[glyph] = "act:$cmd|$col"
@@ -3159,7 +3229,7 @@ class InteractView(context: Context) : View(context) {
             val lay = StaticLayout.Builder.obtain(Tr.span(body), 0, Tr.span(body).length, TextPaint(UiKit.inkPaint(26f)), w.width().toInt()).setLineSpacing(4f, 1f).build()
             c.save(); c.clipRect(w); drawLayout(c, lay, w.left, w.top + 4f); c.restore()
         }
-        if (kbField == "mailbody") postInvalidateDelayed(500L)
+        if (kbField == "mailbody") redrawIn(500L)
         col("edit_body").takeIf { it >= 0 }?.let { hits.add(paper to "act:mailedit body|$it") }
         if (cur == "mailedit body" || kbField == "mailbody") UiKit.focus(c, paper, onPaper = true)
         // the letter under the cursor: A with the keyboard, X with the microphone, at the paper's top right (a finger on it = X)
@@ -3673,8 +3743,12 @@ class InteractView(context: Context) : View(context) {
             return
         }
 
-        // ---- the categories, down the left (dragged / moved by the cursor)
-        val catP = RectF(inner.left + 4f, by0, inner.left + 334f, by1)
+        // 1.0.8: THE GAME'S SEARCH BAR (f-auction-house): the search box, Filter, Search. feat/text-input (the user 2026-12-07: "we whould
+        // move the search bar in the AH to be above the reset, its so awkward to get to right now"): the bar runs across the window's
+        // top, its box straight over Reset, so it is the first stop under the tabs for the D-pad (Interact i183) and for a finger
+        searchBar(c, RectF(inner.left + 4f, by0, inner.right - 4f, by0 + 84f), au, act)
+        // ---- the categories, down the left (dragged / moved by the cursor), under the search bar
+        val catP = RectF(inner.left + 4f, by0 + AH_BAR_H, inner.left + 334f, by1)
         UiKit.ahPanel(c, catP, "ah_bg_categories")
         // i167 (the user 2026-11-19: "There needs to be a reset button above the categories"): Reset (i179: no glyph), the word / range / filters /
         // category back to the window's start
@@ -3716,9 +3790,7 @@ class InteractView(context: Context) : View(context) {
         c.restore()
 
         val rx0 = catP.right + 12f; val rx1 = inner.right - 4f
-        // 1.0.8: THE GAME'S SEARCH BAR over the results (f-auction-house): the search box, Filter, Search
-        searchBar(c, RectF(rx0, by0, rx1, by0 + 84f), au, act)
-        val ry0 = by0 + 96f
+        val ry0 = by0 + AH_BAR_H
         val item = au.optJSONObject("item")
         val buy = au.optJSONObject("buy")
         var box: (() -> Unit)? = null
@@ -3779,7 +3851,7 @@ class InteractView(context: Context) : View(context) {
             stripButton(c, RectF(bx - 260f, cy - 55f, bx, cy + 56f), "Buy Now", "go", ok, busy && pendingCmd == "ahbuy", "rev_a")
             goCmd = be.takeIf { ok }
             if (!ok) goWhy = if (total > purse) "Not enough money" else "Nothing to buy"
-            resultLine(c, inner.left + 24f, min(bx - 420f, hx - 24f), cy, now)
+            buyLine(c, au, inner.left + 24f, min(bx - 420f, hx - 24f), cy, now)
             if (buy != null && (buy.optBoolean("armed") || buy.optBoolean("waiting")))
                 box = { ahBox(c, r, item, buy.optInt("qty", q), buy.optLong("total", total), buy.optBoolean("waiting"), be, act) }
         } else if (item != null) {
@@ -3794,7 +3866,9 @@ class InteractView(context: Context) : View(context) {
             val rows = arr(item, "rows")
             val view = RectF(list.left, list.top + 58f, list.right, list.bottom - 4f)
             viewA = view; contentA = rows.size * 70f
-            scrollA = scrollA.coerceIn(0f, max(0f, contentA - view.height()))
+            // i186 (the user: "If it needs to refresh please just hold the cursor until an item repopulated"): an empty list a moment (a
+            // buy's refresh) keeps the scroll, so the listings come back where they were, under the held cursor
+            if (rows.isNotEmpty()) scrollA = scrollA.coerceIn(0f, max(0f, contentA - view.height()))
             follow(rows.indexOfFirst { "ahrow ${it.optInt("i")}" == cur }, 70f, view.height())
             val pick = cur?.takeIf { it.startsWith("ahrow ") } ?: selected?.takeIf { it.startsWith("ahrow ") }
             c.save(); c.clipRect(view)
@@ -3825,7 +3899,7 @@ class InteractView(context: Context) : View(context) {
                 price > purse -> "Not enough money"
                 else -> "The game gave this no tap cell"
             }
-            resultLine(c, inner.left + 24f, min(bx - 420f, hx - 24f), cy, now)
+            buyLine(c, au, inner.left + 24f, min(bx - 420f, hx - 24f), cy, now)
             if (buy != null && buy.optString("kind") == "item" && buy.optBoolean("armed")) {
                 val be = entry("ahrow ${buy.optInt("row")}")
                 box = { ahBox(c, r, item, max(1, buy.optInt("qty", 1)), buy.optLong("total", 0), false, be, act) }
@@ -3843,7 +3917,7 @@ class InteractView(context: Context) : View(context) {
             val favCell = act?.let { slotOf(it, "fav") } ?: -1
             val view = RectF(res.left, res.top + 58f, res.right, res.bottom - 4f)
             viewA = view; contentA = rows.size * 84f
-            scrollA = scrollA.coerceIn(0f, max(0f, contentA - view.height()))
+            if (rows.isNotEmpty()) scrollA = scrollA.coerceIn(0f, max(0f, contentA - view.height()))     // i186: as the listings'
             follow(rows.indexOfFirst { "ahres ${it.optInt("i")}" == cur }, 84f, view.height())
             c.save(); c.clipRect(view)
             for ((k, l) in rows.withIndex()) {
@@ -3892,7 +3966,10 @@ class InteractView(context: Context) : View(context) {
             ?: selected?.takeIf { it.startsWith("ahrow ") } ?: if (item != null) "ahbuy" else null
         if (tipKey != null && box == null) tipFor(tipKey)?.let { t ->
             val res = if (tipKey.startsWith("ahres ")) arr(au, "results").firstOrNull { "ahres ${it.optInt("i")}" == tipKey } else null
-            val nm = res?.optString("name", "") ?: item?.optString("name", "") ?: ""
+            val base = res?.optString("name", "") ?: item?.optString("name", "") ?: ""
+            // i185: a listing's own tooltip names the piece itself ("... of the Bear"): that name heads the box (never twice)
+            val first = t.optJSONArray("lines")?.optJSONObject(0)?.optString("t").orEmpty()
+            val nm = if (base.isNotEmpty() && first.length > base.length && first.startsWith(base)) first else base
             val q = res?.optInt("q", 1) ?: item?.optInt("q", 1) ?: 1
             val half = (inner.width() - 14f) / 2f
             val tw = half * 2f / 3f
@@ -4053,7 +4130,7 @@ class InteractView(context: Context) : View(context) {
         ltPadA = a
         // i176: the quest log full screen's hold, the same way (the add-on still decides the abandon)
         qfPadHoldAt = if (a && kind == Kind.QFULL && QuestFull.idOf(cur) != null) System.currentTimeMillis() else 0L
-        val sp = doc?.optJSONObject("loot")?.optJSONObject("space")
+        val sp = spaceDoc()
         val onItem = (bagKey(cur)?.third ?: 0) > 0
         ltPadHoldAt = if (a && sp != null && sp.optBoolean("delete") && onItem) System.currentTimeMillis() else 0L
         invalidate()
@@ -4067,9 +4144,11 @@ class InteractView(context: Context) : View(context) {
         return Triple(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
     }
 
-    private fun lootCells(bag: Int): JSONObject? =
-        (doc?.optJSONObject("loot")?.optJSONObject("space") ?: doc?.optJSONObject("quest")?.optJSONObject("space"))
-            ?.optJSONObject("cells")?.optJSONObject(bag.toString())
+    /** Make Space's bags: the loot's, the quest's or (i182) the craft's */
+    private fun spaceDoc(): JSONObject? = doc?.optJSONObject("loot")?.optJSONObject("space")
+        ?: doc?.optJSONObject("quest")?.optJSONObject("space") ?: doc?.optJSONObject("craft")?.optJSONObject("space")
+
+    private fun lootCells(bag: Int): JSONObject? = spaceDoc()?.optJSONObject("cells")?.optJSONObject(bag.toString())
 
     /** a finger chose a bag slot: the app's cursor, and its tooltip asked for (the slot as the count, nothing in the game) */
     private fun lootPickBag(key: String) {
@@ -4105,19 +4184,57 @@ class InteractView(context: Context) : View(context) {
     private fun lootHoldFire() {
         val (bag, sl, id) = bagKey(cur ?: ltPick) ?: run { note("Choose an item first", false); return }
         if (id <= 0) { note("That slot is empty", false); return }
-        send("lootdelc $bag", lootCells(bag)?.optInt("del", -1) ?: -1, sl)
+        // the hold is complete: the delete's ONE tap, and (only when it went) the break from this moment
+        if (send("lootdelc $bag", lootCells(bag)?.optInt("del", -1) ?: -1, sl)) ltCommit("bag $bag $sl $id", fxClock())
     }
 
-    // ---- THE DELETE LANDS AND THE SLOT CHANGES (f-delete-hold-polish): the moment the hold is full, the Delete button gets the cast
+    // ---- THE DELETE LANDS AND THE SLOT CHANGES (f-delete-hold-polish): the moment the hold is complete, the Delete button gets the cast
     // bar's completion glow (UiKit.buttonCastFill) and the item breaks in half over its tile, which shows EMPTY at once, waiting for the
     // game's answer (the slot really empty, then the loot's own landing flies into it); a blue / purple item does not break (the game's
     // Yes / No comes first). No answer in DZ_WAIT_MS (refused: the strip's line says why) = the item shows again.
-    private var dzKey: String? = null
-    private var dzAt = 0L
-    private var dzRare = false
-    private var dzBox: RectF? = null
-    private var dzItem: JSONObject? = null
+    // fix/hold-delete-anim (the user on test 1610: "on the deleting Items though it like charges the bar and then it looks like nothing
+    // happens and then does it deleting after like a second of nothing"): the break started when the APP's bar was full, not when the
+    // delete went (the controller's delete goes on A's release, read by the add-on; the app's bar runs late by a document's trip), so it
+    // could play before the delete, or not at all when A was let go as the bar filled; then nothing until the landing, whose own puff
+    // showed the deleted item again (greyed, swelling) as "the delete", a second later. Now [ltEnd] ([HoldEnd]), keyed by the item
+    // ("bag <b> <s> <id>"): the break starts as the delete goes (our tap; the controller's release: its hold gone at full, or the
+    // add-on's answer), the slot stays empty with the kit's spinner while the game answers, the landing (or the slot changed) is the
+    // game's word and never puffs that item again, and a refusal or no word in DZ_WAIT_MS brings the item back (a fade).
     private val DZ_WAIT_MS = 3000L
+    private val LT_END_BACK_MS = 240L
+    private val ltEnd = HoldEnd(UiKit.ITEM_BREAK_MS, 0L, LT_END_BACK_MS, DZ_WAIT_MS)
+    private val ltEndItems = HashMap<String, JSONObject>()      // the item as it was when its delete went (its halves are drawn from it)
+    private val ltBroke = HashMap<String, Long>()               // "<bag> <slot>" -> when an item broke there (the landing puffs none)
+    private var dzFireAt = 0L                                   // the button's completion glow (a blue / purple's too, which does not break)
+
+    /** the item [key] ("bag <b> <s> <id>") as Make Space lists it now, or null */
+    private fun ltItemOf(sp: JSONObject?, key: String): JSONObject? {
+        val (b, sl, id) = bagKey(key) ?: return null
+        for (e in arr(sp, "bags")) if (e.optInt("bag") == b)
+            for (it in arr(e, "items")) if (it.optInt("slot") == sl && it.optInt("id", 0) == id) return it
+        return null
+    }
+
+    /** the delete of [key] went to the game at [now]: its button glows; it breaks (once) unless blue / purple (the Yes / No comes first) */
+    private fun ltCommit(key: String, now: Long) {
+        val it = ltItemOf(spaceDoc(), key) ?: return
+        dzFireAt = now
+        ltBroke.entries.removeAll { e -> now - e.value > 10_000L }
+        if (it.optInt("quality", 1) < 3 && ltEnd.start(key, now)) {
+            ltEndItems[key] = it
+            bagKey(key)?.let { (b, sl, _) -> ltBroke["$b $sl"] = now }
+        }
+        postInvalidateOnAnimation()
+    }
+
+    /** the game's word: the item in [bag] [slot] is gone (a landing there) */
+    private fun ltEndConfirmAt(bag: Int, slot: Int, now: Long) {
+        for (k in ltEnd.keys()) if (k.startsWith("bag $bag $slot ")) ltEnd.confirm(k, now)
+    }
+
+    private fun ltRefuseBag(bag: Int, now: Long) {
+        for (k in ltEnd.keys()) if (k.startsWith("bag $bag ") && ltEnd.pending(k, now)) ltEnd.refuse(k, now)
+    }
     /** the Delete button's completion glow after a full hold (the cast bar's flash, a little longer to be seen) */
     private val CAST_FINISH_MS = 450L
 
@@ -4171,6 +4288,9 @@ class InteractView(context: Context) : View(context) {
     private val LAND_FLY = 550L
     private val LAND_GLOW = 300L
     private val LAND_ALL = LAND_PUFF + LAND_FLY + LAND_GLOW + 50L + LOOT_GROW
+    /** a landing this soon after the item in its tile broke (its delete) does not puff that item again */
+    private val LAND_BROKE_MS = 5_000L
+    private var landBroke = false
 
     /**
      * THE COMPACT LOOT WINDOW + POP (LOOTWIN_SPEC 6; the user, 2026-10-01: smaller, glyph hints for buttons, B = the Home disc,
@@ -4281,7 +4401,7 @@ class InteractView(context: Context) : View(context) {
             val ty = max(r.top + 60f, ca.top - 10f)
             val layer = c.saveLayerAlpha(RectF(0f, 0f, full.width(), full.height()), (255 * ta).toInt())
             tipStack.draw(c, tx, ty, tw, shownItem?.optString("name", "") ?: "", shownItem?.optInt("q", 1) ?: 1, tp,
-                r.top + 30f, full.bottom - 20f, tx + tw + 10f, compareHeld = true, steps = tipTs, hint = false)
+                r.top + 30f, full.bottom - 20f, tx + tw + 10f, compareHeld = true, hint = false)
             c.restoreToCount(layer)
         }
         if (!closing) resultLine(c, r.left + 20f, r.right - 20f, r.bottom + 30f, now)
@@ -4469,7 +4589,7 @@ class InteractView(context: Context) : View(context) {
             val tx = x0 + cw + 26f
             val tw = (inner.right - 8f - tx - 14f) / 2f
             tipStack.draw(c, tx, r.top + 112f, tw, shownItem?.optString("name", "") ?: "", shownItem?.optInt("q", 1) ?: 1, t,
-                r.top + 112f, strip.top - 10f, tx + tw + 14f, compareHeld = true, steps = tipTs, hint = false)
+                r.top + 112f, strip.top - 10f, tx + tw + 14f, compareHeld = true, hint = false)
         }
         // the game's own footer as buttons: Loot (A), Loot All (X), Close (B)
         val e = shown?.let { s0 -> entries().firstOrNull { it.cmd == s0 } }
@@ -4609,7 +4729,8 @@ class InteractView(context: Context) : View(context) {
         msCardFade = -1; msCardAlpha = 255; msStripText = null
         hits.clear()
         val tile = msTiles[key]
-        if (tile != null) {
+        // fix/hold-delete-anim: an item that already broke there as its delete went is not deleted a second time in the picture
+        if (tile != null && !landBroke) {
             // 1900 .. 2100: the deleted item swells 0.82 -> 1.15 and fades; a grey ring puffs out
             if (t < LAND_PUFF + 50L) {
                 val x = (t.toFloat() / LAND_PUFF).coerceIn(0f, 1f)
@@ -4701,6 +4822,22 @@ class InteractView(context: Context) : View(context) {
     private var qSpaceGoneAt = 0L                        // when the quest's Make Space last went (a refusal within 2 s keeps its place)
     private var qStrip = RectF()                         // the quest page's strip, from its last draw
 
+    /**
+     * i182 (feat/professions-pass): the craft's Make Space as the loot's layout reads it: ONE card (what the craft makes, its count), the
+     * recipe's name over it ("For the craft"), and the Disenchant button (doc.craft.de, its iact cell `space.act.de`) when the character
+     * knows Disenchant. Make Space ending gives the room back on its recipe with Create ready; the craft waits for the player's A
+     */
+    private fun craftLt(cr: JSONObject, sp: JSONObject): JSONObject {
+        val items = JSONArray()
+        if (cr.optInt("icon", 0) > 0 || cr.optString("name").isNotEmpty())
+            items.put(JSONObject().put("i", -1).put("icon", cr.optInt("icon")).put("name", cr.optString("name", ""))
+                .put("q", cr.optInt("q", 1)).put("count", max(1, cr.optInt("count", 1))))
+        val out = JSONObject().put("items", items).put("space", sp).put("act", sp.optJSONObject("act") ?: JSONObject())
+            .put("wcCraft", cr.optString("title", "").ifEmpty { cr.optString("name", "The craft") })
+        if (cr.optBoolean("de") && slotOf(sp.optJSONObject("act") ?: JSONObject(), "de") >= 0) out.put("wcDe", true)
+        return out
+    }
+
     /** the quest's Make Space as the loot's layout reads it: one card (the quest's item), the quest's name, its cells / act */
     private fun questLt(q: JSONObject, sp: JSONObject): JSONObject {
         val want = sp.optJSONObject("want")
@@ -4746,7 +4883,13 @@ class InteractView(context: Context) : View(context) {
         // LEFT: what is still in the loot
         val ch = 80f; val cw = 420f; val x0 = inner.left + 14f
         val wq = lt.optString("wcQuest", "")
-        if (wq.isNotEmpty()) {
+        val wc = lt.optString("wcCraft", "")
+        if (wc.isNotEmpty()) {
+            // i182: "For the craft" over the recipe's name, then ONE card: what it makes (the quest's layout)
+            c.drawText(Tr.t("For the craft"), inner.left + 144f, top - 44f, UiKit.bodyPaint(22f, Theme.textDim))
+            c.drawText(Tr.t(fit(UiKit.bodyPaint(26f, Theme.gold), TipStack.strip(wc), cw - 130f)), inner.left + 144f, top - 12f,
+                UiKit.bodyPaint(26f, Theme.gold))
+        } else if (wq.isNotEmpty()) {
             // LOOTWIN 8: "For the quest" over the quest's name, then ONE card: the quest's item
             // right of the window's portrait ring, in the cards' text column (UI Art's check)
             c.drawText(Tr.t("For the quest"), inner.left + 144f, top - 44f, UiKit.bodyPaint(22f, Theme.textDim))
@@ -4801,7 +4944,10 @@ class InteractView(context: Context) : View(context) {
         // 1.0.9 (the user: "when deleting Items, some of them clip off the bottom, and I cannot see them, the menu should sort of
         // dynamically scroll"): THE BAG PANE SCROLLS. Its content is laid out first; the chosen tile is kept fully in view (with its
         // bag's name over a first row), eased (MS_SCROLL_TAU_MS); a finger drags it too; a gold arrow at an edge says there is more.
-        val paneTop = top - 34f
+        // i182: THE DISENCHANT BUTTON at the top of the bag pane (the craft's Make Space, Disenchant known): Up from the top row
+        // reaches it (the add-on's "lootde"); A or a finger ends Make Space for the Disenchant grid. The pane starts under it
+        val deBox = if (lt.optBoolean("wcDe")) RectF(gx - 6f, top - 38f, inner.right - 8f, top + 34f) else null
+        val paneTop = if (deBox != null) deBox.bottom + 10f else top - 34f
         val paneBot = inner.bottom - UiKit.STRIP - 8f
         var ly = 0f; var c0 = -1f; var c1 = -1f
         for (e in arr(sp, "bags")) {
@@ -4847,7 +4993,12 @@ class InteractView(context: Context) : View(context) {
             if (ltPadHoldAt > 0L) ((now - ltPadHoldAt) / 1000f).coerceIn(0f, 1f) else 0f)
         var chosenBox: RectF? = null
         var chosenItem: JSONObject? = null
-        if (dzKey != null && now - dzAt > DZ_WAIT_MS) { dzKey = null; dzBox = null }
+        // the breaks under way ([ltEnd]): a slot that no longer holds its item is the game's word (live documents only: a landing's
+        // frozen Make Space still shows it)
+        if (msStripText == null) for (k in ltEnd.keys()) if (ltItemOf(sp, k) == null) ltEnd.confirm(k, now)
+        ltEnd.prune(now)
+        ltEndItems.keys.retainAll(ltEnd.keys().toSet())
+        val breaking = ArrayList<Pair<RectF, String>>()
         UiKit.asNumber(bagPaints.count, shadow = false)
         for (e in arr(sp, "bags")) {
             val b = e.optInt("bag")
@@ -4863,16 +5014,22 @@ class InteractView(context: Context) : View(context) {
                 val it = byS[sl]
                 val key = "bag $b $sl ${it?.optInt("id", 0) ?: 0}"
                 msTiles["$b $sl"] = box
-                // the moment the hold is full: the flash starts on this tile, once per hold
-                if (key == chosen && heldE >= 1f && it != null && dzKey != key && msStripText == null) {
-                    dzKey = key; dzAt = now; dzBox = RectF(box); dzItem = it; dzRare = it.optInt("quality", 1) >= 3
-                }
-                val dzT = if (key == dzKey) now - dzAt else -1L
+                // this slot's break, by the item it held (the live list may already show the slot empty, or the landing's item in it)
+                val endKey = ltEnd.keys().firstOrNull { k -> k.startsWith("bag $b $sl ") && ltEnd.state(k, now) != null }
+                val st = endKey?.let { k -> ltEnd.state(k, now) }
+                if (endKey != null && st != null && st.phase != HoldEnd.Phase.BACK) breaking.add(RectF(box) to endKey)
                 when {
                     msHide == "$b $sl" || "$b $sl" in msHideSet -> BagsView.drawSlot(c, box, null, bagPaints)
-                    // the moment it is full the item breaks over its EMPTY slot (UiKit.itemBreak, drawn below), and the slot stays
-                    // empty while the game answers
-                    dzT >= 0 && !dzRare -> BagsView.drawSlot(c, box, null, bagPaints)
+                    // the delete went: the item breaks over its EMPTY slot (UiKit.itemBreak, drawn below), and the slot stays empty while
+                    // the game answers (the kit's spinner on it once the break is over)
+                    st != null && st.phase != HoldEnd.Phase.BACK -> BagsView.drawSlot(c, box, null, bagPaints)
+                    // refused (or no word): the item fades back into its slot
+                    st != null && it != null && endKey == key -> {
+                        BagsView.drawSlot(c, box, null, bagPaints)
+                        val sv = c.saveLayerAlpha(RectF(box).apply { inset(-4f, -4f) }, (255 * st.f).toInt().coerceIn(0, 255))
+                        BagsView.drawSlot(c, box, it, bagPaints)
+                        c.restoreToCount(sv)
+                    }
                     key == chosen && heldE > 0f && it != null -> {
                         // LOOTWIN 7 (900 .. 1900 ms): the item sinks to 0.82 and loses its colour with the hold
                         BagsView.drawSlot(c, box, null, bagPaints)
@@ -4883,7 +5040,7 @@ class InteractView(context: Context) : View(context) {
                         c.scale(sc, sc, box.centerX(), box.centerY())
                         BagsView.drawSlot(c, box, it, bagPaints)
                         c.restoreToCount(sv)
-                        if (dzT < 0) UiKit.holdTile(c, box, heldE)
+                        UiKit.holdTile(c, box, heldE)
                     }
                     else -> BagsView.drawSlot(c, box, it, bagPaints)
                 }
@@ -4900,6 +5057,13 @@ class InteractView(context: Context) : View(context) {
                 gx + 2f, y + 22f, UiKit.bodyPaint(20f, Theme.dim))
         chosenBox?.let { UiKit.focus(c, it) }
         c.restoreToCount(sc0)
+        deBox?.let { db ->
+            val on = cur == "lootde"
+            if (on) UiKit.button(c, db, "Disenchant", "rev_a", kitState("act:lootde"))
+            else UiKit.button(c, db, "Disenchant", kitState("act:lootde"))
+            if (on) UiKit.focus(c, db)
+            act?.let { slotOf(it, "de") }?.let { if (it >= 0) hits.add(db to "act:lootde|$it") }
+        }
         // more above / below: a soft shade at that edge and the kit's small gold arrow in it
         if (maxScroll > 1f) {
             val sh = Paint()
@@ -4920,16 +5084,17 @@ class InteractView(context: Context) : View(context) {
         // way"): to 0 in MS_TIP_FADE_MS from the hold's start, back as fast when it is let go early
         val dtT = if (msTipAt > 0L) (now - msTipAt).coerceIn(0L, 100L) else 0L
         msTipAt = now
-        val tipWant = if (heldE > 0f || dzKey != null) 0f else 1f
+        val tipWant = if (heldE > 0f || breaking.isNotEmpty()) 0f else 1f
         msTipA = if (tipWant < msTipA) max(tipWant, msTipA - dtT.toFloat() / MS_TIP_FADE_MS) else min(tipWant, msTipA + dtT.toFloat() / MS_TIP_FADE_MS)
         if (msTipA != tipWant) postInvalidateOnAnimation()
         // the item breaks in half, greys and fades (the user's pick for the items); a blue / purple one waits for the game's Yes / No
-        dzBox?.let { bx ->
-            val t = now - dzAt; val itm = dzItem
-            if (!dzRare && itm != null && t < UiKit.ITEM_BREAK_MS)
-                UiKit.itemBreak(c, bx, t.toFloat() / UiKit.ITEM_BREAK_MS) { cc -> BagsView.drawSlot(cc, bx, itm, bagPaints) }
+        for ((bx, key) in breaking) {
+            val st = ltEnd.state(key, now) ?: continue
+            val itm = ltEndItems[key] ?: continue
+            if (st.phase == HoldEnd.Phase.PLAY) UiKit.itemBreak(c, bx, st.f) { cc -> BagsView.drawSlot(cc, bx, itm, bagPaints) }
+            else if (st.phase == HoldEnd.Phase.WAIT && bx.bottom > msPane.top && bx.top < msPane.bottom) UiKit.waitOverlay(c, bx)
         }
-        if (dzKey != null) postInvalidateOnAnimation()
+        if (ltEnd.keys().any { ltEnd.state(it, now) != null } || now - dzFireAt < CAST_FINISH_MS) postInvalidateOnAnimation()
         // THE TOOLTIP BY THE CURSOR: beside the chosen slot, flipped left at the edge, raised above the strip, never cut
         val strip = UiKit.strip(c, inner)
         if (chosen != null && chosenBox != null && msStripText == null && msTipA > 0.01f && chosenBox!!.bottom > msPane.top &&
@@ -4945,7 +5110,7 @@ class InteractView(context: Context) : View(context) {
             }
             tipStack.draw(c, tx, ty, tw, chosenItem?.let { TipStack.strip(it.optString("name", "")) }?.takeIf { it.isNotEmpty() }
                 ?: (t.optJSONArray("lines")?.optJSONObject(0)?.optString("t") ?: ""), chosenItem?.optInt("quality", 1) ?: 1, t,
-                r.top + 112f, inner.bottom - UiKit.STRIP - 10f, tx, compareHeld = false, steps = tipTs, hint = false)
+                r.top + 112f, inner.bottom - UiKit.STRIP - 10f, tx, compareHeld = false, hint = false)
             c.restoreToCount(tl)
         }
         // the strip: the words; Hold to delete (A) with its ring; Back (B)
@@ -4953,7 +5118,14 @@ class InteractView(context: Context) : View(context) {
         val back = RectF(strip.right - 8f - bw, strip.centerY() - bh / 2f + 2f, strip.right - 8f, strip.centerY() + bh / 2f + 2f)
         val del = RectF(back.left - 16f - 340f, back.top, back.left - 16f, back.bottom)
         val holdId = sp.optJSONObject("hold")?.optString("id")
-        if (holdId != ltHoldSeen) { ltHoldSeen = holdId; ltHoldSeenAt = now }
+        if (holdId != ltHoldSeen) {
+            // fix/hold-delete-anim: the controller's hold let go after the app's own full second on the item still chosen: the add-on
+            // (whose second began before the app saw the hold) ran the delete on that release - its break starts now, not at the
+            // answer's later trip (the answer, a refusal or no word still decide: [holdAck], DZ_WAIT_MS)
+            val was = ltHoldSeen
+            if (holdId == null && was != null && now - ltHoldSeenAt >= 1000L && was == chosen && msStripText == null && docCurrent) ltCommit(was, now)
+            ltHoldSeen = holdId; ltHoldSeenAt = now
+        }
         val ctlHeld = if (holdId != null) ((now - ltHoldSeenAt) / 1000f).coerceIn(0f, 1f) else 0f
         val touchHeld = if (ltTouchHoldAt > 0L && pressed == "lt:hold") ((now - ltTouchHoldAt) / 1000f).coerceIn(0f, 1f) else 0f
         val padHeld = if (ltPadHoldAt > 0L) ((now - ltPadHoldAt) / 1000f).coerceIn(0f, 1f) else 0f
@@ -4969,9 +5141,9 @@ class InteractView(context: Context) : View(context) {
         // THE BUTTON FILLS LIKE THE GAME'S CAST BAR (the user's pick of three, 15 Oct: option 1): its plate fills left to right with the
         // cast bar's fill and spark as the hold goes, and the moment it is full the cast bar's completion glow lights the whole button
         // and fades (CAST_FINISH_MS); the item above breaks meanwhile (UiKit.itemBreak). The glyph and the words stay on top.
-        val finishT = if (dzKey != null) now - dzAt else -1L
+        val finishT = if (dzFireAt > 0L) now - dzFireAt else -1L
         val finish = if (finishT in 0 until CAST_FINISH_MS) finishT.toFloat() / CAST_FINISH_MS else -1f
-        UiKit.buttonCastFill(c, del, "Hold to delete", "rev_a",
+        UiKit.buttonCastFill(c, del, MakeSpaceFill.label(ctlHeld, padHeld), "rev_a",
             if (!canDel) UiKit.Button.DISABLED else if (held > 0f) UiKit.Button.DOWN else UiKit.Button.UP,
             if (finish >= 0f) 1f else held, finish)
         if (canDel) hits.add(del to "lt:hold")
@@ -4981,7 +5153,8 @@ class InteractView(context: Context) : View(context) {
         if (held in 0.001f..0.999f) postInvalidateOnAnimation()
         // what the game / the addon answered takes the words' place for its 4 s
         if (!resultLine(c, strip.left + 20f, del.left - 20f, strip.centerY() + 2f, now))
-            c.drawText(Tr.t("Choose what to delete to make space"), strip.left + 20f, strip.centerY() + 10f, UiKit.bodyPaint(26f, Theme.textDim))
+            c.drawText(Tr.t(if (wc.isNotEmpty()) "Make space for the craft" else "Choose what to delete to make space"), strip.left + 20f,
+                strip.centerY() + 10f, UiKit.bodyPaint(26f, Theme.textDim))
         UiKit.windowFrame(c, r, "Inventory is full.", Icons.get(133639), Color.rgb(255, 32, 32), close = false)
 
         // BLUE / PURPLE: one plain Yes / No after the hold
@@ -5020,9 +5193,22 @@ class InteractView(context: Context) : View(context) {
     // on Hold to abandon (for the row it chose), taps that row's abandon cell at the full second; a short tap only chooses and hints.
     private val QF_ROW = 88f
     private val QF_GAP = 8f
-    // the user, 2026-11-30: "When abandoning a quest do a little animation of the spot burning up and disappearing" ([QuestBurn]):
-    // the add-on's wait names the quest under way; the next list without it burns its row where it stood, then the gap closes
-    private val qfBurn = QuestBurn.Watch<QuestFull.Row> { it.id }
+    // the user, 2026-11-30: "When abandoning a quest do a little animation of the spot burning up and disappearing" ([QuestBurn]).
+    // fix/hold-delete-anim (the user on test 1610: "its like freezing and then just abanaoning the quest, if I accpect another quest
+    // right away it plays the burning animation of the old one at the strart of that"): the burn waited for the list to drop the quest,
+    // and the add-on closes this screen in that very document (the game took the quest: the offer is taken again), so it never showed;
+    // the quest stayed awaited, and the next Quest log full screen's first list (without it) burned it there. Now the burn STARTS as the
+    // hold completes (our tap went, or the add-on's wait / answer names the quest), keyed by the quest's id and by this screen ([qfSess]:
+    // a new screen forgets the last one's); it plays over the round trip; the row closes on the game's word (the list without it, the
+    // add-on's "gone", or the screen closing after it: [qfOut] keeps the screen on until the burn is over); "still" / a refusal / no word
+    // in [QF_END_WAIT_MS] brings the row back ([HoldEnd])
+    private val QF_END_WAIT_MS = 5_000L              // (the add-on answers within its QF_LATEST 3 s)
+    private val QF_END_BACK_MS = 240L
+    private val qfEnd = HoldEnd(QuestBurn.BURN_MS, QuestBurn.CLOSE_MS, QF_END_BACK_MS, QF_END_WAIT_MS)
+    private val qfEndRows = HashMap<Int, Pair<Int, QuestFull.Row>>()   // quest id -> its place when last listed, and its row as drawn
+    private var qfSess = Int.MIN_VALUE                // the screen's own count (doc.qfull.k): a new screen = nothing of the last one's
+    private var qfSaidSeen: String? = null            // the add-on's word (doc.qfull.said), as last seen: acted on once per change
+    private var qfOut: JSONObject? = null             // the screen as it closed with a burn still playing (drawn frozen until it ends)
     private var qfHoldSeen: Int? = null              // the add-on's hold (doc.qfull.hold) and since when the app saw it
     private var qfHoldSeenAt = 0L
     private var qfPadHoldAt = 0L                     // the controller's A held (Home's read-only reader), on a row
@@ -5084,9 +5270,111 @@ class InteractView(context: Context) : View(context) {
     private fun qfFire(id: Int) {
         val s = qfScreen() ?: return
         val row = s.rows.firstOrNull { it.id == id } ?: run { note("Choose a quest first", false); return }
-        qfFireAt = System.currentTimeMillis()
-        qfBurn.expect(row.id, fxClock())                 // (its row burns once the game's list drops it; never waited on)
-        send("qfdel ${row.id}", row.slot)
+        // the hold is complete: the abandon's ONE tap, and (only when it went) the burn from this moment
+        if (send("qfdel ${row.id}", row.slot)) qfCommit(row.id, fxClock(), s)
+    }
+
+    /** quest [id]'s abandon went to the game at [now] (our tap, or the add-on's wait / answer): its burn starts, once */
+    private fun qfCommit(id: Int, now: Long, s: QuestFull.Screen? = qfScreen()) {
+        val sc = s ?: return
+        val k = sc.rows.indexOfFirst { it.id == id }
+        if (k < 0) return
+        if (qfEnd.start(id.toString(), now)) {
+            qfEndRows[id] = k to sc.rows[k]
+            qfFireAt = now
+            postInvalidateOnAnimation()
+        }
+    }
+
+    /** a burn (or its close) is still on screen at [now]; a row coming back is not one */
+    private fun qfEndPlaying(now: Long): Boolean {
+        qfEnd.prune(now, QF_END_KEEP_MS)
+        return qfEnd.keys().any { qfEnd.state(it, now)?.let { st -> st.phase != HoldEnd.Phase.BACK } == true }
+    }
+    private val QF_END_KEEP_MS = 2_000L
+
+    /**
+     * The live screen [s] (its own count [sess]) at [now], for the burns: a new screen forgets the last one's; the add-on's wait names the
+     * quest whose abandon went out (the controller's release ran it: its burn starts if ours did not); the add-on's word, once per change
+     * ("still" = the game kept it: back; "gone" / "done" = gone); a burning quest the list no longer names = the game took it.
+     */
+    private fun qfEndsOnScreen(s: QuestFull.Screen, sess: Int, now: Long) {
+        if (sess != qfSess) { qfSess = sess; qfEnd.clear(); qfEndRows.clear(); qfSaidSeen = null; qfOut = null }
+        s.waitId?.let { qfCommit(it, now, s) }
+        val said = s.said?.let { "$it|${s.saidTitle}" }
+        if (said != qfSaidSeen) {
+            qfSaidSeen = said
+            when (s.said) {
+                QuestFull.Said.STILL -> qfEnd.refuseAll(now)
+                QuestFull.Said.GONE, QuestFull.Said.DONE -> qfEnd.confirmAll(now)
+                null -> {}
+            }
+        }
+        for (k in qfEnd.keys()) { val id = k.toInt(); if (s.rows.none { it.id == id }) qfEnd.confirm(k, now) }
+        for ((i, row) in s.rows.withIndex()) if (qfEndRows.containsKey(row.id)) qfEndRows[row.id] = i to row
+        qfEnd.prune(now, QF_END_KEEP_MS)
+        qfEndRows.keys.retainAll(qfEnd.keys().map { it.toInt() }.toSet())
+    }
+
+    /**
+     * fix/hold-delete-anim, at each document ([prevQf] = the Quest log full screen's part of the last one, [k] = what shows now): the
+     * screen closing while a burn is under way = the game took the quest (the add-on closes it then and takes the offer again), so that
+     * burn plays to its end over the screen as it last stood ([qfOut]); a screen gone with nothing playing forgets its burns; Make Space
+     * gone (no landing either) forgets its breaks.
+     */
+    private fun holdEndsOnDoc(prevQf: JSONObject?, msg: JSONObject, k: Kind) {
+        val now = fxClock()
+        val qf = msg.optJSONObject("qfull")
+        if (qf != null && prevQf != null && qf.optInt("k") != prevQf.optInt("k")) qfOut = null          // a new screen wins
+        if (prevQf != null && qf == null) {
+            qfEnd.confirmAll(now)
+            if (qfEndPlaying(now)) qfOut = prevQf else { qfEnd.clear(); qfEndRows.clear() }
+        }
+        if (k != Kind.QFULL && qfOut == null) { qfEnd.clear(); qfEndRows.clear(); qfSess = Int.MIN_VALUE }
+        val sp = msg.optJSONObject("loot")?.optJSONObject("space") ?: msg.optJSONObject("quest")?.optJSONObject("space")
+            ?: msg.optJSONObject("craft")?.optJSONObject("space")
+        if (sp == null && landing == null) { ltEnd.clear(); ltEndItems.clear() }
+    }
+
+    /** fix/hold-delete-anim Interact i189: a TEST build turns on Make Space's fire-at-fill (MakeSpaceFill; a release never taps it) */
+    private var fillSentAt = 0L
+    private fun fillSwitch(msg: JSONObject) {
+        if (dryRun) return
+        val sp = msg.optJSONObject("loot")?.optJSONObject("space") ?: msg.optJSONObject("quest")?.optJSONObject("space")
+            ?: msg.optJSONObject("craft")?.optJSONObject("space") ?: return
+        val cell = sp.optInt("fillCell", -1)
+        val now = System.currentTimeMillis()
+        if (!MakeSpaceFill.dueHere(sp.optBoolean("fill"), cell, now, fillSentAt)) return
+        fillSentAt = now
+        val ok = TapBridge.tap(context, msg.optJSONObject("pad") ?: padSource(), InteractRows.of(MakeSpaceFill.CMD), cell) { }
+        runCatching { android.util.Log.i("WCPROBE", "app sent FILL on (Make Space cell $cell, tap ${if (ok) "out" else "NOT sent"})") }
+    }
+
+    /** the add-on's answer to [cmd] (fresh): an abandon / delete it ran from the controller starts its end; a refusal brings it back */
+    private fun holdAck(cmd: String, ok: Boolean) {
+        val now = fxClock()
+        Regex("""^qfdel (\d+)$""").find(cmd)?.let { m ->
+            val id = m.groupValues[1].toInt()
+            if (ok) qfCommit(id, now) else qfEnd.refuse(id.toString(), now)
+            invalidate()
+            return
+        }
+        Regex("""^lootdel (\d+) (\d+) (\d+)$""").find(cmd)?.let { m ->
+            val key = "bag ${m.groupValues[1]} ${m.groupValues[2]} ${m.groupValues[3]}"
+            if (ok) ltCommit(key, now) else ltEnd.refuse(key, now)
+            invalidate()
+            return
+        }
+        // a finger's delete (the slot went as the count): refused = every break waiting in that bag comes back
+        Regex("""^lootdelc (\d+)$""").find(cmd)?.let { m -> if (!ok) { ltRefuseBag(m.groupValues[1].toInt(), now); invalidate() } }
+    }
+
+    /** our tap for [cmd] never reached the game: its end comes back */
+    private fun holdTapFailed(cmd: String) {
+        val now = fxClock()
+        Regex("""^qfdel (\d+)$""").find(cmd)?.let { qfEnd.refuse(it.groupValues[1], now) }
+        Regex("""^lootdelc (\d+)$""").find(cmd)?.let { ltRefuseBag(it.groupValues[1].toInt(), now) }
+        invalidate()
     }
 
     /** one Quest log full row's words in [box]: the level, the name, the zone and the hint, greying with the hold [rowHeld] */
@@ -5115,22 +5403,20 @@ class InteractView(context: Context) : View(context) {
         }
     }
 
-    private fun questFull(c: Canvas, r: RectF, o: JSONObject, now: Long) {
+    /** [frozen]: the screen as it closed, drawn while its burn ends ([qfOut]): nothing of it is read as news */
+    private fun questFull(c: Canvas, r: RectF, o: JSONObject, now: Long, frozen: Boolean = false) {
         val s = QuestFull.parse(o)
         val inner = UiKit.windowGround(c, r, marble = true)
         val top = r.top + 156f
         val waiting = QuestFull.waiting(s)
         val done = QuestFull.done(s)
-        // the burn ([QuestBurn]): the quest whose abandon is under way (the add-on's wait; our own hold's send), forgotten when the game
-        // kept it (said "still"); its row burns once a list comes without it
-        o.optJSONObject("wait")?.optInt("id", 0)?.let { qfBurn.expect(it, now) }
-        if (s.said == QuestFull.Said.STILL) qfBurn.refused()
-        qfBurn.onList(s.rows, now)
-        val burning = qfBurn.live(now)
-        if (burning.isNotEmpty()) postInvalidateOnAnimation()
-        // the add-on's hold and its short presses, as they arrive
-        if (s.holdId != qfHoldSeen) { qfHoldSeen = s.holdId; qfHoldSeenAt = now }
-        if (s.hint != qfHintSeen) { if (qfHintSeen >= 0 && s.hint > qfHintSeen) qfHintAt = now; qfHintSeen = s.hint }
+        if (!frozen) {
+            qfEndsOnScreen(s, o.optInt("k"), now)
+            // the add-on's hold and its short presses, as they arrive
+            if (s.holdId != qfHoldSeen) { qfHoldSeen = s.holdId; qfHoldSeenAt = now }
+            if (s.hint != qfHintSeen) { if (qfHintSeen >= 0 && s.hint > qfHintSeen) qfHintAt = now; qfHintSeen = s.hint }
+        }
+        if (qfEndPlaying(now) || qfEnd.keys().any { qfEnd.state(it, now) != null }) postInvalidateOnAnimation()
         // LEFT: the quest to accept (Make Space's "For the quest"), the giver, the count in the game's red, the order
         val lw = 380f
         c.drawText(Tr.t("To accept"), inner.left + 144f, top - 44f, UiKit.bodyPaint(22f, Theme.textDim))
@@ -5187,25 +5473,41 @@ class InteractView(context: Context) : View(context) {
         c.clipRect(msPane)
         val ground = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(120, 0, 0, 0) }
         var focusBox: RectF? = null
-        if (s.rows.isEmpty() && burning.isEmpty()) c.drawText(Tr.t("No quest here can be abandoned"), gx + 10f, paneTop + 50f, UiKit.bodyPaint(24f, Theme.textDim))
-        // the rows, a burning one standing in its old place (its height closing after the burn: the rows under it slide up)
+        // fix/hold-delete-anim: the rows whose abandon went out, by quest id ([qfEnd]): burning (from the hold's end), burnt away and
+        // waiting on the game (the gap kept), closing (the rows under it slide up), or coming back (refused: it fades in again)
+        val ends = HashMap<Int, HoldEnd.State>()
+        for (k in qfEnd.keys()) qfEnd.state(k, now)?.let { ends[k.toInt()] = it }
+        val listed = s.rows.mapTo(HashSet()) { it.id }
+        if (s.rows.isEmpty() && ends.isEmpty()) c.drawText(Tr.t("No quest here can be abandoned"), gx + 10f, paneTop + 50f, UiKit.bodyPaint(24f, Theme.textDim))
         var yAt = paneTop - msScroll
+        /** one row whose abandon went out, at [yAt]: its burn ([QuestBurn], [st].t since the hold's end), its height closing after */
+        fun burnRow(id: Int, row: QuestFull.Row, st: HoldEnd.State) {
+            val box = RectF(gx, yAt, inner.right - 8f, yAt + QF_ROW)
+            if (box.top <= paneBot && box.bottom >= paneTop)
+                QuestBurn.paint(c, box, st.t, id) { cc -> cc.drawRoundRect(box, 8f, 8f, ground); qfRow(cc, row, box, 0f) }
+            yAt += (QF_ROW + QF_GAP) * (if (st.phase == HoldEnd.Phase.CLOSE) 1f - QuestBurn.ease(st.f) else 1f)
+        }
+        // a burning quest the list no longer names stands in its old place
+        val ghostsByPlace = qfEndRows.entries.filter { it.key !in listed }.sortedBy { it.value.first }
         fun ghosts(at: Int, last: Boolean) {
-            for (g in burning) {
-                if (g.index != at && !(last && g.index > at)) continue
-                val t = now - g.at
-                val box = RectF(gx, yAt, inner.right - 8f, yAt + QF_ROW)
-                if (box.top <= paneBot && box.bottom >= paneTop)
-                    QuestBurn.paint(c, box, t, g.id) { cc -> cc.drawRoundRect(box, 8f, 8f, ground); qfRow(cc, g.row, box, 0f) }
-                yAt += (QF_ROW + QF_GAP) * QuestBurn.heightFactor(t)
+            for (g in ghostsByPlace) {
+                val place = g.value.first
+                if (place != at && !(last && place > at)) continue
+                val st = ends[g.key] ?: continue
+                if (st.phase == HoldEnd.Phase.BACK) continue               // refused, yet no longer listed: nothing to bring back
+                burnRow(g.key, g.value.second, st)
             }
         }
         for ((k, row) in s.rows.withIndex()) {
             ghosts(k, false)
+            val st = ends[row.id]
+            if (st != null && st.phase != HoldEnd.Phase.BACK) { burnRow(row.id, qfEndRows[row.id]?.second ?: row, st); continue }
+            if (st == null && qfEnd.confirmed(row.id.toString())) continue   // gone for good: a late list that still names it draws nothing
             val y = yAt
             yAt += QF_ROW + QF_GAP
             if (y > paneBot || y + QF_ROW < paneTop) continue
             val box = RectF(gx, y, inner.right - 8f, y + QF_ROW)
+            val backLayer = if (st != null) c.saveLayerAlpha(RectF(box).apply { inset(-2f, -2f) }, (255 * st.f).toInt().coerceIn(0, 255)) else -1
             c.drawRoundRect(box, 8f, 8f, ground)
             // the hold fills the row left to right in the cast bar's gold, the row's words greying with it (Make Space's tile sinks)
             val rowHeld = if (row.id == heldId) held else 0f
@@ -5215,7 +5517,8 @@ class InteractView(context: Context) : View(context) {
                 c.drawRoundRect(RectF(box.left, box.top, box.left + box.width() * rowHeld, box.bottom), 8f, 8f, fp)
             }
             qfRow(c, row, box, rowHeld)
-            if (!waiting && !done) {
+            if (backLayer >= 0) c.restoreToCount(backLayer)
+            if (!waiting && !done && !frozen) {
                 hits.add(RectF(box.left, max(box.top, msPane.top), box.right, min(box.bottom, msPane.bottom)) to "qf:row ${row.id}|${row.slot}")
                 ownPrefix.add("qf:row ")
             }
@@ -5265,7 +5568,7 @@ class InteractView(context: Context) : View(context) {
             hits.add(back to backHit)
         }
         val hinting = !done && !waiting && qfHintAt > 0L && now - qfHintAt < QuestFull.HINT_MS
-        if (hinting) postInvalidateDelayed(250)
+        if (hinting) redrawIn(250)
         val words = when {
             s.combat && !done -> "Not in a fight: abandon it after the fight"
             hinting -> QuestFull.HINT
@@ -5436,8 +5739,11 @@ class InteractView(context: Context) : View(context) {
             c.drawText(Tr.t("Cost:"), bkr.left + 22f, cy0 + 8f, gold24)
             UiKit.money(c, cost, bkr.left + 100f, cy0, 26f, if (cost <= purse) Theme.text else Theme.unusable)
             val pb = RectF(bkr.right - tabW - 250f, cy0 - 40f, bkr.right - tabW - 16f, cy0 + 40f)
-            UiKit.button(c, pb, "Purchase", "rev_x", if (cost <= purse) UiKit.Button.UP else UiKit.Button.DISABLED)
-            act?.let { slotOf(it, "box") }?.let { if (it >= 0 && cost <= purse) hits.add(pb to "act:bkbox|$it") }
+            // issue 667 (Interact i192): Purchase is ONE secure click of the game's own Purchase button (the add-on's itrain cell 2, armed
+            // only while it would buy this tab: bank.buy); the game asks its own "purchase a Bank tab" and the player's Yes there buys
+            val canBuy = bk.optBoolean("buy") && cost <= purse
+            UiKit.button(c, pb, "Purchase", "rev_x", kitState("sec:itrain|2", if (canBuy) UiKit.Button.UP else UiKit.Button.DISABLED))
+            if (canBuy) hits.add(pb to "sec:itrain|$BANK_BUY_COL")
         }
 
         // ---- right: your bags, in the Bags room's own tiles (BagsView.drawSlot), 7 to a row; they scroll with the cursor
@@ -5754,7 +6060,9 @@ class InteractView(context: Context) : View(context) {
             val buyable = e.kind != K_BUY || (o.optBoolean("buyable", true) && o.optInt("avail", -1) != 0)
             val n = if (e.kind == K_BUY) o.optInt("stack", 1) else o.optInt("n", 1)
             val unit = o.optLong("price", 0)
-            val price = if (o.optBoolean("ext")) -1L else if (e.kind == K_SELL) unit * max(1, n) else unit
+            // fix/trade-currency (Interact i194): a currency / item cost is drawn (icon + amount) beside any money part; red when short
+            val costs = if (e.kind == K_BUY && o.optBoolean("ext")) VendorCosts.of(o) else emptyList()
+            val price = if (o.optBoolean("ext") && costs.isEmpty()) -1L else if (e.kind == K_SELL) unit * max(1, n) else unit
             var name = o.optString("name", "Item")
             if (e.kind == K_BUY && o.optInt("avail", -1) > 0) name += " (${o.optInt("avail")})"
             // THE QUANTITY LIVES ON THE ITEM (user, 2026-09-29 11:36: "move the quantity buttons to live on
@@ -5769,9 +6077,10 @@ class InteractView(context: Context) : View(context) {
             // the press (a finger, or A on it: the user, b114 "Sell and buy with vendors still arent doing it") pushes the tile in
             UiKit.pressed(c, row, isPressed("sel:${e.cmd}")) {
                 UiKit.itemPlate(c, row, itemIcon(o), name, Theme.quality(o.optInt("q", 1)), if (q > 0) n * q else n, shown,
-                    affordable = e.kind == K_SELL || shown <= purse, selected = e.cmd == selected, unusable = !usable,
-                    available = buyable, qty = q, canLess = q > 1, canMore = q < most,
-                    lessGlyph = "rev_x".takeIf { pad && q > 0 }, moreGlyph = "rev_y".takeIf { pad && q > 0 })
+                    affordable = e.kind == K_SELL || (shown <= purse && VendorCosts.short(costs) == null), selected = e.cmd == selected,
+                    unusable = !usable, available = buyable, qty = q, canLess = q > 1, canMore = q < most,
+                    lessGlyph = "rev_x".takeIf { pad && q > 0 }, moreGlyph = "rev_y".takeIf { pad && q > 0 },
+                    costs = costs.takeIf { it.isNotEmpty() }?.map { Icons.getOrUnknown(it.icon.takeIf { i -> i > 0 }) to VendorCosts.num(it.n) })
                 if (cur == e.cmd) UiKit.focus(c, row)
             }
             ownPress.add("sel:${e.cmd}")
@@ -5830,8 +6139,9 @@ class InteractView(context: Context) : View(context) {
             qtyMost = mostOf(m, e, purse)
             qty = qty.coerceIn(1, qtyMost)
             val price = when (e.kind) { K_SELL -> unit * max(1, o.optInt("n", 1)); K_BUY -> unit * qty; else -> unit }
+            val short = if (e.kind == K_BUY && o.optBoolean("ext")) VendorCosts.short(VendorCosts.of(o), qty) else null
             val why = when {
-                e.kind == K_BUY && o.optBoolean("ext") -> "This costs more than money: buy it on the top screen"
+                short != null -> VendorCosts.shortWords(short)
                 e.kind == K_BUY && !o.optBoolean("buyable", true) -> "The vendor will not sell you this"
                 e.kind == K_BUY && o.optInt("avail", -1) == 0 -> "Sold out"
                 e.kind != K_SELL && price > purse -> "Not enough money"
@@ -5894,6 +6204,8 @@ class InteractView(context: Context) : View(context) {
     companion object {
         /** i161: the words fields X opens on the voice page (never To, the money or the level range) */
         val VOICE_FIELDS = setOf("mailsubject", "mailbody", "ahtext")
+        /** feat/text-input: the boxes the suggestion strip and autocorrect help (words, not numbers; To has its own name chips) */
+        val TYPING_FIELDS = setOf("mailsubject", "mailbody", "ahtext")
         /** a finger on a field's microphone: its voice page when the field opens this soon after */
         const val VOICE_WANT_MS = 4000L
         /** i177: B's hand-over of a mail box ([mailAfterField]): nothing runs after it */
@@ -5949,8 +6261,12 @@ class InteractView(context: Context) : View(context) {
         private const val K_CHOICE = 3; private const val K_BUY = 4; private const val K_SELL = 5
         /** i141: the pet trainer's secure Train click waits this long after the select */
         private const val PET_TRAIN_MS = 300L
+        /** issue 667 (Interact i192): the bank's Purchase, the add-on's itrain row's third cell (the game's own Purchase button) */
+        const val BANK_BUY_COL = 2
         /** i142: the gap between the game's row click and its Train button (the selection lands in between) */
         private const val PET_ROW_MS = 350L
+        /** feat/text-input: the auction house's search bar row over the categories and the results (its 84 px and the gap under it) */
+        const val AH_BAR_H = 96f
         private const val K_BACK = 6; private const val K_TRAIN = 7; private const val K_PET = 8; private const val K_MAIL = 9; private const val K_AH = 10; private const val K_TAXI = 11; private const val K_LOOT = 12
 
         private val DAYS_BEFORE = intArrayOf(0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)

@@ -31,8 +31,8 @@ check([p["key"] for p in sp["pkgs"]] == ["core", "quests", "places", "readables"
 check(sp["pkgs"][1]["follow"] == ("quests-audio/v", "SpokenQuestsAudioAll-"), "a pack's own track")
 check(pins["manners"]["repo"] == "fpsacha/Manners" and pins["manners"]["pkgs"][0]["follow"] == ("v", "Manners-v"), "Manners from its GitHub")
 fls = pins.get("foreverlootsparkles") or {"repo": None, "pkgs": [{}]}
-check(fls["repo"] == "svengabr/ForeverLootSparkles" and fls["pkgs"][0].get("tag") == "v2.1.0"
-      and fls["pkgs"][0].get("bytes") == 27113 and fls["pkgs"][0].get("follow") == ("v", "ForeverLootSparkles-v")
+check(fls["repo"] == "svengabr/ForeverLootSparkles" and fls["pkgs"][0].get("tag") == "v2.2.0"
+      and fls["pkgs"][0].get("bytes") == 28288 and fls["pkgs"][0].get("follow") == ("v", "ForeverLootSparkles-v")
       and fls["pkgs"][0].get("suffix") == "-forever.zip", "Forever Loot Sparkles from its GitHub, its zips' own suffix: %s" % fls["pkgs"])
 check(all(p.get("suffix") == ".zip" for a in pins.values() for p in a["pkgs"] if a["id"] != "foreverlootsparkles" and p["follow"]),
       "every other track ends .zip")
@@ -44,6 +44,12 @@ check(fsg["repo"] == "racha/forever-smart-graphics" and fsg["version"] == "1.1.0
       and fsg["pkgs"][0].get("asset") == "ForeverSmartGraphics-v1.1.0.zip" and fsg["pkgs"][0].get("bytes") == 220654
       and fsg["pkgs"][0].get("sha256") == FSG_SHA and fsg["pkgs"][0].get("follow") == ("v", "ForeverSmartGraphics-v")
       and fsg["pkgs"][0].get("suffix") == ".zip", "Forever Smart Graphics' pin and track: %s" % fsg["pkgs"])
+# LevelSmith (feat/levelsmith, PR 668 rebased by us; 1.13.0 since 2026-12-09): bare tags, its DS Forever zip
+ls = pins.get("levelsmith") or {"repo": None, "pkgs": [{}]}
+LS_SHA = "aa8f5d9d1891ff42824314a9e50d5c06de364b0eefab50c5b159158d64b3968b"
+check(ls["repo"] == "tsnider92/LevelSmith" and ls["pkgs"][0].get("tag") == "1.13.0"
+      and ls["pkgs"][0].get("asset") == "LevelSmith-DSForever-1.13.0.zip" and ls["pkgs"][0].get("bytes") == 144548
+      and ls["pkgs"][0].get("sha256") == LS_SHA, "LevelSmith's pin: %s" % ls["pkgs"])
 # a prerelease orders below its plain version; numbers padded (1.0 = 1.0.0)
 check(cap.vkey("1.1.0") > cap.vkey("1.1.0-beta.3") > cap.vkey("1.0.9") and cap.vkey("1.1.0-beta.4") > cap.vkey("1.1.0-beta.3")
       and cap.vkey("1.1.0-rc1") > cap.vkey("1.1.0-beta.9") and cap.vkey("1.0") == cap.vkey("1.0.0") and cap.vkey("0.4.10") > cap.vkey("0.4.9"),
@@ -75,15 +81,15 @@ RELS = {
     "/repos/rusty-key/spoken-wow/releases?per_page=100": [
         rel(p["tag"], p["asset"], size=p["bytes"], sha=(p["sha256"] if p["key"] != "core" else "d" * 64), by="rusty-key") for p in sp["pkgs"]],
     "/repos/fpsacha/Manners/releases?per_page=100": [],
-    # Forever Loot Sparkles: a newer 2.2.0 by its own zip name; a zip without the suffix and a prerelease are not its track
+    # Forever Loot Sparkles: a newer 2.3.0 by its own zip name; a zip without the suffix and a prerelease are not its track
     "/repos/svengabr/ForeverLootSparkles/releases?per_page=100": [
-        rel("v2.3.0", "ForeverLootSparkles-v2.3.0.zip", by="svengabr"),
-        rel("v2.2.1-beta.1", "ForeverLootSparkles-v2.2.1-beta.1-forever.zip", pre=True, by="svengabr"),
-        rel("v2.2.0", "ForeverLootSparkles-v2.2.0-forever.zip", size=28000, sha="e" * 64, by="svengabr"),
-        rel("v2.1.0", "ForeverLootSparkles-v2.1.0-forever.zip", size=27113,
-            sha="84feef6c7096fce387880bad14c3ba8ede5b8882e4d90de076bd2287629d06af", by="svengabr"),
+        rel("v2.4.0", "ForeverLootSparkles-v2.4.0.zip", by="svengabr"),
+        rel("v2.3.1-beta.1", "ForeverLootSparkles-v2.3.1-beta.1-forever.zip", pre=True, by="svengabr"),
+        rel("v2.3.0", "ForeverLootSparkles-v2.3.0-forever.zip", size=29000, sha="e" * 64, by="svengabr"),
+        rel("v2.2.0", "ForeverLootSparkles-v2.2.0-forever.zip", size=28288,
+            sha="b546e46b0bc1c70c6bfd506678f1ac7e82fe1be8814e0aeba9d06d7fac437aec", by="svengabr"),
     ],
-    "/repos/svengabr/ForeverLootSparkles/license?ref=v2.2.0": {"license": {"spdx_id": "GPL-3.0"}, "path": "LICENSE"},
+    "/repos/svengabr/ForeverLootSparkles/license?ref=v2.3.0": {"license": {"spdx_id": "GPL-3.0"}, "path": "LICENSE"},
     # Forever Smart Graphics: its plain pin, a newer beta on its track (never said for a plain pin), the old beta pin, an older plain
     # release, another add-on's zip
     "/repos/racha/forever-smart-graphics/releases?per_page=100": [
@@ -92,6 +98,11 @@ RELS = {
         rel("v1.1.0-beta.3", "ForeverSmartGraphics-v1.1.0-beta.3.zip", size=216166, sha=FSG_B3_SHA, pre=True, by="racha"),
         rel("v1.1.0-beta.2", "OtherAddon-v1.1.0-beta.2.zip", pre=True, by="racha"),
         rel("v1.0.0", "ForeverSmartGraphics-v1.0.0.zip", by="racha"),
+    ],
+    # LevelSmith (feat/levelsmith, PR 668): bare version tags, its DS Forever zip beside its plain one in each release
+    "/repos/tsnider92/LevelSmith/releases?per_page=100": [
+        rel("1.13.0", "LevelSmith-DSForever-1.13.0.zip", size=144548, sha=LS_SHA, by="github-actions[bot]"),
+        rel("1.12.0", "LevelSmith-DSForever-1.12.0.zip", by="github-actions[bot]"),
     ],
 }
 calls = []
@@ -121,16 +132,19 @@ check(by[("spoken", "quests")]["pin_check"] == "ok", "a pack's pin checked again
 check(by[("manners", "core")]["state"] == "no release on the track", "nothing on GitHub: said")
 check(by[("questtrail", "core")]["state"].startswith("pinned only"), "QuestTrail: pinned only, never looked up")
 f = by.get(("foreverlootsparkles", "core"), {})
-check(f.get("pin_check") == "ok" and f.get("state", "").startswith("NEWER: 2.2.0"), "Forever Loot Sparkles: its pin ok, 2.2.0 by its own "
-      "zip name (not 2.3.0's plain .zip, not the beta): %s / %s" % (f.get("pin_check"), f.get("state")))
-check(f.get("lines", [None])[0] == 'Pkg("v2.2.0", "ForeverLootSparkles-v2.2.0-forever.zip", 28_000L, "%s",' % ("e" * 64),
+check(f.get("pin_check") == "ok" and f.get("state", "").startswith("NEWER: 2.3.0"), "Forever Loot Sparkles: its pin ok, 2.3.0 by its own "
+      "zip name (not 2.4.0's plain .zip, not the beta): %s / %s" % (f.get("pin_check"), f.get("state")))
+check(f.get("lines", [None])[0] == 'Pkg("v2.3.0", "ForeverLootSparkles-v2.3.0-forever.zip", 29_000L, "%s",' % ("e" * 64),
       "its pin lines: %s" % f.get("lines"))
 check(f.get("license", "").startswith("GPL-3.0"), "its licence at the newest tag: %s" % f.get("license"))
 g = by.get(("foreversmartgraphics", "core"), {})
 check(g.get("pin_check") == "ok" and g.get("state") == "up to date" and "lines" not in g,
       "Forever Smart Graphics: its plain pin ok and up to date; the older plain 1.0.0 is not newer, a later beta never said: %s / %s"
       % (g.get("pin_check"), g.get("state")))
-check(sum(1 for c in calls if c.endswith("releases?per_page=100")) == 5, "one releases call per repo: %s" % calls)
+lsr = by.get(("levelsmith", "core"), {})
+check(lsr.get("pin_check") == "ok" and lsr.get("state") == "up to date", "LevelSmith: pin ok, up to date: %s / %s"
+      % (lsr.get("pin_check"), lsr.get("state")))
+check(sum(1 for c in calls if c.endswith("releases?per_page=100")) == 6, "one releases call per repo (LevelSmith the 6th): %s" % calls)
 check(all(c.startswith("/repos/") for c in calls), "only GitHub's read API paths")
 out = cap.report(rows)
 check("2 package(s) with a newer release" in out and "Polestar  pin v0.4.4.2" in out, "the report's lines")

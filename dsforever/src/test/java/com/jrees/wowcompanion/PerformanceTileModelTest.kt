@@ -39,7 +39,8 @@ class PerformanceTileModelTest {
      */
     @Test fun streamSettingsIsATile() {
         val on = M.slots(PerformanceTileModel.State(streamOn = true))
-        assertEquals(listOf(M.LIMIT, M.FG, M.MEM, M.INDOOR, M.STREAM), on.map { it.id })
+        // Sleep (2026-12-05) after it
+        assertEquals(listOf(M.LIMIT, M.FG, M.MEM, M.INDOOR, M.STREAM, M.SLEEP), on.map { it.id })
         val g = M.grid(on, 1240f, -1, 0f)
         assertEquals(2, M.rows(on, 1240f))
         assertEquals(16f, g.tiles[4].l, 0.01f)
@@ -92,7 +93,7 @@ class PerformanceTileModelTest {
         assertEquals(listOf("30 fps", "60 fps"), lines[2].words); assertEquals(1, lines[2].chosen)
         assertEquals("20 Mbps", lines[3].value); assertEquals(PerformanceTileModel.Kind.STEPPER, lines[3].kind); assertTrue(lines[3].off.isEmpty())
         assertEquals(listOf("Thor", "PC"), lines[4].words); assertEquals(0, lines[4].chosen)
-        assertEquals(listOf("Defaults", "Test connection"), lines[5].words); assertNull(lines[5].label)
+        assertEquals(listOf("Defaults", "Test connection", "Pair another PC"), lines[5].words); assertNull(lines[5].label)
         assertTrue(lines.drop(3).none { l -> l.kind == PerformanceTileModel.Kind.STEPPER && (0 until l.words.size).any { M.lit(l, it) } })
         assertEquals("1080p 60", M.value(M.STREAM, s))
         assertTrue(!M.dimmed(M.STREAM, s))
@@ -175,16 +176,17 @@ class PerformanceTileModelTest {
     }
 
     @Test fun frameLimitRestartOnlyWhileAChangeWaits() {
-        assertEquals(listOf(M.L_LIMIT, M.L_RENDER), keys(M.LIMIT, PerformanceTileModel.State(limit = 40)))
-        assertEquals(listOf(M.L_LIMIT, M.L_RENDER, M.L_RESTART), keys(M.LIMIT, PerformanceTileModel.State(limit = 60, limitWaits = true)))
+        // feat/recommended-settings: Use recommended settings (and its Undo) the band's first line
+        assertEquals(listOf(M.L_REC, M.L_LIMIT, M.L_RENDER), keys(M.LIMIT, PerformanceTileModel.State(limit = 40)))
+        assertEquals(listOf(M.L_REC, M.L_LIMIT, M.L_RENDER, M.L_RESTART), keys(M.LIMIT, PerformanceTileModel.State(limit = 60, limitWaits = true)))
         // terse: the Restart line and the hourglass say a change waits, no status line repeats it
         assertEquals("", M.status(M.LIMIT, PerformanceTileModel.State(limit = 60, limitWaits = true)))
         assertEquals("", M.status(M.FG, PerformanceTileModel.State(hasDll = true, fgOn = true, fgWaits = true, lastPick = "x")))
-        assertEquals(FrameGen.LIMITS.indexOf(60), M.lines(M.LIMIT, PerformanceTileModel.State(limit = 60))[0].chosen)
-        assertEquals(listOf("30", "40", "60", "Off"), M.lines(M.LIMIT, PerformanceTileModel.State())[0].words)
-        assertEquals(0, M.lines(M.LIMIT, PerformanceTileModel.State(limit = 30))[0].chosen)
+        assertEquals(FrameGen.LIMITS.indexOf(60), M.lines(M.LIMIT, PerformanceTileModel.State(limit = 60)).first { it.key == M.L_LIMIT }.chosen)
+        assertEquals(listOf("30", "40", "60", "Off"), M.lines(M.LIMIT, PerformanceTileModel.State()).first { it.key == M.L_LIMIT }.words)
+        assertEquals(0, M.lines(M.LIMIT, PerformanceTileModel.State(limit = 30)).first { it.key == M.L_LIMIT }.chosen)
         // a launcher-menu value: none lit, the status line says where it came from
-        assertEquals(-1, M.lines(M.LIMIT, PerformanceTileModel.State(limit = 45))[0].chosen)
+        assertEquals(-1, M.lines(M.LIMIT, PerformanceTileModel.State(limit = 45)).first { it.key == M.L_LIMIT }.chosen)
         assertEquals("45 fps, set in the launcher's menu", M.status(M.LIMIT, PerformanceTileModel.State(limit = 45)))
     }
 
@@ -196,16 +198,17 @@ class PerformanceTileModelTest {
         // the 1.0.34 merge: Map style when zoomed out (Terrain / Painted, Terrain by default) the fourth line
         // #56 G1 (2026-11-19): the Video memory cap the last line, on by default
         // 2026-11-23: Compress idle memory (PageOut) after it, off unless the Thor's default or the player says so
-        assertEquals(listOf(M.L_LIGHTER, M.L_LOWGFX, M.L_MAP, M.L_STYLE, M.L_VRAM, M.L_PAGEOUT), lines.map { it.key })
-        assertEquals(listOf(0, 1, 0, 0, 0, 1), lines.map { it.chosen })
-        assertTrue(lines.filter { it.key != M.L_STYLE }.all { it.label != null && it.words == listOf("On", "Off") })
+        // 2026-12-05: Sound path (Standard / Direct, Standard by default) the last line
+        assertEquals(listOf(M.L_LIGHTER, M.L_LOWGFX, M.L_MAP, M.L_STYLE, M.L_VRAM, M.L_PAGEOUT, M.L_SOUNDPATH), lines.map { it.key })
+        assertEquals(listOf(0, 1, 0, 0, 0, 1, 0), lines.map { it.chosen })
+        assertTrue(lines.filter { it.key != M.L_STYLE && it.key != M.L_SOUNDPATH }.all { it.label != null && it.words == listOf("On", "Off") })
         assertEquals(listOf("Terrain", "Painted"), lines.first { it.key == M.L_STYLE }.words)
         assertEquals(1, M.lines(M.MEM, s.copy(mapTerrain = false)).first { it.key == M.L_STYLE }.chosen)
         assertEquals(1, M.lines(M.MEM, s.copy(vramCap = false)).first { it.key == M.L_VRAM }.chosen)
         assertEquals("Video memory cap: from the next game start", M.status(M.MEM, s.copy(vramChanged = true)))
         // the 8 / 12 GB Thors: Lighter mode is the model's, its line not drawn; the status line says so
         val fixed = s.copy(lighterFixed = true)
-        assertEquals(listOf(M.L_LOWGFX, M.L_MAP, M.L_STYLE, M.L_VRAM, M.L_PAGEOUT), keys(M.MEM, fixed))
+        assertEquals(listOf(M.L_LOWGFX, M.L_MAP, M.L_STYLE, M.L_VRAM, M.L_PAGEOUT, M.L_SOUNDPATH), keys(M.MEM, fixed))
         assertEquals("Lighter mode: always on for this Thor", M.status(M.MEM, fixed))
         assertEquals("Lighter", M.value(M.MEM, fixed))
         assertEquals("Full map", M.value(M.MEM, PerformanceTileModel.State(mapFull = true)))
@@ -299,7 +302,7 @@ class PerformanceTileModelTest {
      *  under the picture on the left), the picture centred on them; the long labels ("Home map: full detail") on one line */
     @Test fun aThreeLineBandStacksBesideThePicture() {
         val mem = M.band(16f, 0f, 1208f, M.lines(M.MEM, PerformanceTileModel.State()))
-        assertEquals(6, mem.lines.size)                 // the 1.0.34 merge: + Map style when zoomed out; #56 G1: + Video memory cap; + Compress idle memory
+        assertEquals(7, mem.lines.size)                 // the 1.0.34 merge: + Map style when zoomed out; #56 G1: + Video memory cap; + Compress idle memory; + Sound path
         val x = mem.lines.map { it.label!!.l }.distinct()
         assertEquals("one column", 1, x.size)
         assertTrue("beside the picture", x.single() > mem.picture.r)

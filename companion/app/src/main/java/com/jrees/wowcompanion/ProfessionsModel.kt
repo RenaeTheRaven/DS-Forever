@@ -135,8 +135,9 @@ object ProfessionsModel {
                  val tip: List<Tip> = emptyList())
 
     /** the `profrec` document: one profession's recipe book */
+    /** [fav] (add-on p29): the recipes this character marked as favorites in this profession */
     class Book(val id: Int, val name: String, val rank: Int, val max: Int, val mod: Int, val foreign: Boolean,
-               val cats: List<Category>, val recipes: List<Recipe>, val waiting: Boolean) {
+               val cats: List<Category>, val recipes: List<Recipe>, val waiting: Boolean, val fav: Set<Int> = emptySet()) {
         private val byId = recipes.associateBy { it.id }
         fun recipe(id: Int?): Recipe? = id?.let { byId[it] }
     }
@@ -215,7 +216,8 @@ object ProfessionsModel {
                 o.str("desc"), out, reag, o.int("slot"), o.optInt("triv"), o.optInt("ilvl"), tip))
         }
         return Book(p.optInt("id"), p.str("name") ?: "", p.optInt("rank"), p.optInt("max"), p.optInt("mod"),
-            p.optBoolean("foreign"), cats, recipes, p.optBoolean("waiting"))
+            p.optBoolean("foreign"), cats, recipes, p.optBoolean("waiting"),
+            p.optJSONArray("fav")?.let { a -> (0 until a.length()).map { a.optInt(it) }.filter { it > 0 }.toSet() } ?: emptySet())
     }
 
     /** the tip lines the page shows: the first line left out when it is the name the page already shows above them */
@@ -332,6 +334,73 @@ object ProfessionsModel {
         return out
     }
 
+    // ---------------------------------------------------------------- THE CATEGORY RAIL
+    // feat/professions-pass (the user, 2026-12-07: "I HATE the collapsible tabs that we use in professions", then option A of three
+    // mockups: "a but also let me mark favorites"): the categories down a rail at the left, nothing folds; the chosen one's recipes at
+    // the right. "Favorites" first: the recipes this character marked here (add-on p29 `fav`); it stays on the rail with none (a hint)
+
+    /** the rail's Favorites entry */
+    const val FAVORITES = -1
+    /** recipes whose category never arrived: one "Other" entry at the end, never lost */
+    const val OTHER = -2
+    /**
+     * feat/levelsmith-hide (the user, 2026-12-10: "Level smith opens a window on the top screen. it should not do that it should be hidden
+     * and integrated into a tab on the bottom screen"; the pick "Hide it + a Guide tab"): LevelSmith's guide as the rail's first entry,
+     * only while its `lsguide` is here for this page. Its page is the current step in full (no recipes of its own)
+     */
+    const val GUIDE = -3
+
+    class RailEntry(val id: Int, val name: String, val count: Int)
+
+    private fun kept(book: Book, counts: Map<Int, Int>, live: Boolean, filter: Filter): List<Recipe> {
+        val q = filter.query.trim().lowercase()
+        return book.recipes.filter { r ->
+            val n = canMake(r, counts, live)
+            matches(r, q) && (!filter.onlyMakeable || n > 0) && (!filter.onlySkillUp || (r.diff in 0..2))
+        }
+    }
+
+    /**
+     * The rail: Favorites (always; its count the marked recipes the filter keeps), then every category with a recipe the filter keeps,
+     * in the game's order (`ord`, then the name; the game's own list drops categories with no recipe of their own the same way)
+     */
+    fun rail(book: Book, counts: Map<Int, Int>, live: Boolean, filter: Filter, guide: Guide? = null): List<RailEntry> {
+        val kept = kept(book, counts, live, filter)
+        val byCat = kept.groupBy { it.cat }
+        val out = ArrayList<RailEntry>()
+        if (guide != null) out.add(RailEntry(GUIDE, "Guide", 0))                    // LevelSmith's step, first (feat/levelsmith-hide)
+        out.add(RailEntry(FAVORITES, "Favorites", kept.count { it.id in book.fav }))
+        val known = book.cats.associateBy { it.id }
+        for (c in book.cats.filter { byCat.containsKey(it.id) }.sortedWith(catOrder)) out.add(RailEntry(c.id, c.name, byCat[c.id]!!.size))
+        val other = kept.count { !known.containsKey(it.cat) }
+        if (other > 0) out.add(RailEntry(OTHER, "Other", other))
+        return out
+    }
+
+    /** the recipes of the rail entry [cat] (Favorites: the marked ones, from every category), in the game's order */
+    fun railItems(book: Book, cat: Int, counts: Map<Int, Int>, live: Boolean, filter: Filter): List<Row.Item> {
+        val known = book.cats.associateBy { it.id }
+        return kept(book, counts, live, filter).filter { r ->
+            when (cat) { FAVORITES -> r.id in book.fav; OTHER -> !known.containsKey(r.cat); else -> r.cat == cat }
+        }.sortedWith(recipeOrder).map { Row.Item(it, canMake(it, counts, live), 0) }
+    }
+
+    /**
+     * The rail entry to show: [current] while the rail still has it (Favorites even when empty: its hint); else the chosen recipe's
+     * category [chosenCat]; else LevelSmith's Guide when the rail has it (feat/levelsmith-hide: the page opens on the step, where
+     * LevelSmith's own window used to come up beside the game's); else the first category with recipes (never an empty Favorites);
+     * Favorites when nothing else is left
+     */
+    fun railPick(rail: List<RailEntry>, current: Int?, chosenCat: Int?): Int {
+        if (current != null && rail.any { it.id == current }) return current
+        if (chosenCat != null && rail.any { it.id == chosenCat }) return chosenCat
+        if (rail.any { it.id == GUIDE }) return GUIDE
+        return rail.firstOrNull { it.id != FAVORITES && it.count > 0 }?.id ?: rail.firstOrNull { it.count > 0 }?.id ?: FAVORITES
+    }
+
+    /** p29: mark / unmark the selected recipe as a favorite (Select, or a finger held on it). null = an older add-on */
+    fun favTap(ov: Overview?): Tap? = ov?.let { ctlTap(it, "fav") }
+
     private fun isUnder(cat: Int, shut: Set<Int>, cats: Map<Int, Category>): Boolean {
         var c: Int? = cat
         var guard = 0
@@ -358,6 +427,18 @@ object ProfessionsModel {
     }
 
     /** "seen 2 h ago" beside the title of a book that is not live (UI Art's P2, seen); null while live */
+    /** a page header's skill: rank, max, modifier */
+    data class Skill(val rank: Int, val max: Int, val mod: Int)
+
+    /**
+     * THE PAGE'S SKILL BAR (issue 669, the player: "My proffessions are not advancing. its stuck on 194 but its actually above 225"):
+     * the open book's own line while it is live (the game's crafting window's bar), else the overview's - the game's
+     * GetProfessionInfo, read again on every SKILL_LINES_CHANGED. A book kept from an earlier visit never sets it: its rank is the
+     * day it was last seen. An overview with no rank (an older add-on, nothing read yet) leaves the kept book's.
+     */
+    fun pageSkill(prof: Profession, book: Book?, live: Boolean): Skill =
+        if (book != null && (live || prof.rank <= 0)) Skill(book.rank, book.max, book.mod) else Skill(prof.rank, prof.max, prof.mod)
+
     fun seenAgo(now: Long, seenAt: Long, live: Boolean): String? {
         if (live || seenAt <= 0L) return null
         val min = maxOf(0L, now - seenAt) / 60_000L
@@ -503,6 +584,12 @@ object ProfessionsModel {
     fun freeTap(ov: Overview?): Tap? = if (ov != null) ctlTap(ov, "free") else null
 
     /**
+     * p29 (feat/professions-pass): back from the Disenchant grid that Make Space's Disenchant button opened, the room asks again: room
+     * now = its recipe with Create ready (the player's A crafts), still full = Make Space again. Never a craft. null = an older add-on
+     */
+    fun spaceTap(ov: Overview?): Tap? = ov?.let { ctlTap(it, "space") }
+
+    /**
      * FORGET (add-on p23; the user, 2026-11-09: "buttons to forget professions", the pick "Forget, then Tap again"): the tap that
      * forgets the MAIN profession [p] (the game's own Unlearn exists only on the two main cards). Null: not a main profession, or an
      * add-on without the key. The room asks twice before it sends it.
@@ -609,6 +696,20 @@ object ProfessionsModel {
     fun follows(was: Int?, ov: Overview?, current: Boolean, prevCurrent: Boolean): Boolean =
         current && prevCurrent && ov != null && ov.open != null && ov.open != was && ov.openListed && !ov.foreign
 
+    /**
+     * The page the room lands on when it is entered (0 = the book). feat/professions-pass (the user, 2026-12-07: "when opening
+     * leatherworking its opening the base professions tab instead of the specific tradeskill window"): the game opened a profession
+     * (its spellbook, a key, the Spellbook room) and the host showed the room for it, but the entry, a frame later, always went to the
+     * book. Now, copying the game: a profession open in the game that the room can show (listed, the player's own, a tab of its own) is
+     * the page; nothing open is the book. [closing] = the room's own close tap is still on its way (left and entered again at once): the
+     * window it closes is not the page.
+     */
+    fun entryPage(ov: Overview?, closing: Boolean = false): Int {
+        val open = ov?.open ?: return 0
+        if (closing || !ov.openListed || ov.foreign) return 0
+        return if (ov.tabs.any { it.id == open }) open else 0
+    }
+
     /** the tabs as the game's tab indicators cycle them: the book (0), then every profession with a recipe window */
     fun tabOrder(ov: Overview?): List<Int> = listOf(0) + (ov?.tabs?.map { it.id } ?: emptyList())
 
@@ -617,5 +718,136 @@ object ProfessionsModel {
         val order = tabOrder(ov)
         val i = order.indexOf(viewed)
         return order.getOrNull((if (i < 0) 0 else i) + step)
+    }
+
+    // ---------------------------------------------------------------- the LevelSmith guide (add-on "LevelSmith: DS Forever", lsds1)
+
+    /**
+     * LEVELSMITH'S GUIDE (the add-on LevelSmith_DSForever, document `{"type":"lsguide","v":"lsds1"}`): what LevelSmith says to craft
+     * next for one profession, the materials it still needs, and the next training. Shown as a card at the top of that profession's
+     * recipe list; its recipe row is marked. Kept in memory only: the add-on repeats it every 15 s.
+     */
+    class GuideMat(val item: Int, val name: String?, val need: Int, val have: Int)
+    class GuideTrain(val rank: String, val status: String, val at: Int, val level: Int, val trainer: String?, val zone: String?,
+                     val how: String?)
+    class Guide(val who: String, val prof: String, val skill: Int, val total: Int, val done: Boolean, val stepNo: Int, val steps: Int,
+                val recipe: String?, val rid: Int?, val crafts: Int, val to: Int, val learned: Boolean, val get: String?,
+                val mats: List<GuideMat>, val train: GuideTrain?,
+                /** the game shows the step's recipe grey already (no more points): [alt] = LevelSmith's live advice */
+                val grey: Boolean = false, val alt: String? = null,
+                /** the step's skill range starts here (0 = not said); [diff] its difficulty word ("orange", "yellow", ...) */
+                val from: Int = 0, val diff: String? = null)
+
+    /** an `lsguide` message, or null when it is not one this room understands */
+    fun parseGuide(msg: JSONObject): Guide? {
+        if (msg.optString("type") != "lsguide") return null
+        val p = msg.optJSONObject("p") ?: return null
+        val prof = p.str("prof") ?: return null
+        val step = p.optJSONObject("step")
+        val mats = ArrayList<GuideMat>()
+        val ma = p.optJSONArray("mats")
+        if (ma != null) for (i in 0 until ma.length()) {
+            val m = ma.optJSONObject(i) ?: continue
+            val need = m.int("need") ?: continue
+            mats.add(GuideMat(m.int("id") ?: 0, m.str("name"), need, m.int("have") ?: 0))
+        }
+        val t = p.optJSONObject("train")
+        val train = t?.str("rank")?.let { rank ->
+            GuideTrain(rank, t.str("st") ?: "", t.int("at") ?: 0, t.int("lvl") ?: 0, t.str("who"), t.str("zone"), t.str("how"))
+        }
+        return Guide(msg.str("who") ?: "", prof, p.int("skill") ?: 0, p.int("total") ?: 300, p.optBoolean("done"),
+            p.int("n") ?: 0, p.int("of") ?: 0, step?.str("name"), step?.int("rid")?.takeIf { it > 0 }, step?.int("n") ?: 0,
+            step?.int("to") ?: 0, step?.optBoolean("learned", true) ?: true, step?.str("get"), mats, train,
+            step?.optBoolean("grey") ?: false, step?.str("alt"), step?.int("from") ?: 0, step?.str("diff"))
+    }
+
+    /** the guide for [prof]'s page: same profession (by name) and, when both say, the same character */
+    fun guideFor(g: Guide?, prof: Profession?, who: String): Guide? {
+        if (g == null || prof == null) return null
+        if (!g.prof.equals(prof.name, ignoreCase = true)) return null
+        if (g.who.isNotEmpty() && who.isNotEmpty() && g.who != who) return null
+        return g
+    }
+
+    /** the guide's recipe in [book], or null (not learned yet, or not matched) */
+    fun guideRecipe(g: Guide?, book: Book?): Recipe? {
+        if (g == null || book == null) return null
+        g.rid?.let { id -> book.recipe(id)?.let { return it } }
+        val name = g.recipe ?: return null
+        return book.recipes.firstOrNull { it.name.equals(name, ignoreCase = true) }
+    }
+
+    /** the card's lines: heading, what to craft, materials, training (the last two may be null) */
+    class GuideLines(val head: String, val main: String, val mats: String?, val matsShort: Boolean, val train: String?, val trainNow: Boolean)
+
+    /**
+     * The card's words go through [Tr] (es / fr: whole sentences, as plain words or templates, so a translation can reorder them);
+     * the heading is short (terse page text): "LevelSmith · Step 12/40 · 150/300".
+     */
+    fun guideLines(g: Guide): GuideLines {
+        val head = if (g.steps > 0 && !g.done) "LevelSmith  ·  " + Tr.t("Step ${g.stepNo}/${g.steps}") + "  ·  ${g.skill}/${g.total}"
+                   else "LevelSmith  ·  ${g.skill}/${g.total}"
+        val main = when {
+            g.done -> Tr.t("Route complete")
+            g.recipe == null -> Tr.t("Next step not matched yet")
+            g.crafts > 0 && g.to > 0 -> Tr.t("Craft ${g.recipe} ×${g.crafts} (to ${g.to})")
+            g.crafts > 0 -> Tr.t("Craft ${g.recipe} ×${g.crafts}")
+            else -> Tr.t("Craft ${g.recipe}")
+        }
+        val short = g.mats.filter { it.have < it.need }
+        val mats = when {
+            g.grey && !g.done -> g.alt ?: Tr.t("Grey now: no more points from this")
+            g.done || g.mats.isEmpty() -> null
+            short.isEmpty() -> Tr.t("Materials ready")
+            else -> Tr.t("Need " + short.joinToString(", ") { "${it.need - it.have} ${it.name ?: Tr.t("item ${it.item}")}" })
+        }
+        val t = g.train
+        val train = t?.let {
+            val where = listOfNotNull(it.trainer, it.zone).joinToString(", ")
+            val what = it.how ?: Tr.t("Train ${it.rank}")
+            when (it.status) {
+                "ready" -> if (where.isNotEmpty()) Tr.t("$what now: $where") else Tr.t("$what now")
+                "level" -> Tr.t("$what at level ${it.level}")
+                else -> Tr.t("$what at skill ${it.at}")
+            }
+        }
+        val mainShown = when {
+            !g.learned && !g.done && g.recipe != null -> Tr.t("$main (not learned)")
+            g.grey && !g.done -> Tr.t("$main (grey)")
+            else -> main
+        }
+        return GuideLines(head, mainShown, mats, short.isNotEmpty() || (g.grey && !g.done), train, t?.status == "ready")
+    }
+
+    // ---------------------------------------------------------------- the Guide tab (feat/levelsmith-hide)
+
+    /**
+     * THE GUIDE TAB's words (the rail's Guide entry: the current step in full; LevelSmith's own window stays off the top screen, Hub
+     * hub98). Every line through [Tr] (es / fr); null = not shown. [craft] how many more to make, [range] the step's skill range,
+     * [learn] the recipe is not learned yet (where to get it), [grey] + [alt] the game shows it grey already (LevelSmith's own advice
+     * in its words), [train] the next training as the card says it
+     */
+    class GuidePage(val step: String?, val craft: String?, val range: String?, val learn: String?, val grey: String?, val alt: String?,
+                    val train: String?, val trainNow: Boolean)
+
+    fun guidePage(g: Guide): GuidePage {
+        val lines = guideLines(g)
+        val live = !g.done
+        val step = if (g.steps > 0 && live) Tr.t("Step ${g.stepNo}/${g.steps}") else null
+        val craft = when {
+            !live -> Tr.t("Route complete")
+            g.recipe == null -> Tr.t("Next step not matched yet")
+            g.crafts > 0 -> Tr.t("Craft ${g.crafts} more")
+            else -> null
+        }
+        val range = when {
+            !live || g.to <= 0 -> null
+            g.from > 0 -> Tr.t("Skill ${g.from} to ${g.to}")
+            else -> Tr.t("Until skill ${g.to}")
+        }
+        val learn = if (live && !g.learned && g.recipe != null) (g.get?.let { Tr.t("Learn it first: $it") } ?: Tr.t("Learn it first")) else null
+        val grey = if (live && g.grey) Tr.t("Grey now: no more points from this") else null
+        val alt = if (live && g.grey) g.alt else null
+        return GuidePage(step, craft, range, learn, grey, alt, lines.train, lines.trainNow)
     }
 }

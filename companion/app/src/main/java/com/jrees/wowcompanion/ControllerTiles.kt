@@ -51,7 +51,9 @@ class ControllerTiles(context: Context, val group: SettingsTabs.Group, private v
     fun slots(): List<Slot> = when (group) {
         SettingsTabs.Group.BUTTONS -> listOfNotNull(Slot(ControllerPictures.ABXY), Slot(ControllerPictures.GLYPHS),
             Slot(ControllerPictures.PET_B).takeIf { PetRecall.shown(hub.petB()) }, Slot(ControllerPictures.SMART_Y, wide = true),
-            Slot(ControllerPictures.HOLD_TIME))                                  // m190: hold to cast's hold time (app-wide), last: Smart Y keeps its place
+            Slot(ControllerPictures.HOLD_TIME),                                  // m190: hold to cast's hold time (app-wide), last: Smart Y keeps its place
+            Slot(ControllerPictures.CD_NUMBERS),                                 // the user, 2026-12-05: Cooldown numbers (app-wide, off by default)
+            Slot(ControllerPictures.RETICLE_TIP))                                // issue 566: Tooltip at the reticle (app-wide, on by default)
         // one tile per wheel block (SettingsTabs.Block: a later radial adds a tile, not a redesign)
         // fix/lbrb-wheels: a class wheel's tile only for a class that has that wheel ([wheelClass]; design 0.4)
         SettingsTabs.Group.WHEELS -> SettingsTabs.blocks(SettingsTabs.Group.WHEELS).mapNotNull { WHEELS[it] }
@@ -71,6 +73,8 @@ class ControllerTiles(context: Context, val group: SettingsTabs.Group, private v
         ControllerPictures.ABXY -> CastSettings.abxyLocation.label
         ControllerPictures.GLYPHS -> CastSettings.buttonLayout.label
         ControllerPictures.HOLD_TIME -> CastSettings.holdTime.label
+        ControllerPictures.CD_NUMBERS -> onOff(CastSettings.cdNumbers)
+        ControllerPictures.RETICLE_TIP -> onOff(Settings.reticleTooltip)
         ControllerPictures.PET_B -> onOff(HomeSettings.petRecall(GameUi.character))
         ControllerPictures.SMART_Y -> hub.smartDoc()?.let { onOff(it.on) } ?: WAIT
         ControllerPictures.ATTACK_CAST -> HomeAttackSwitch.state?.let { onOff(it.on) } ?: WAIT
@@ -84,6 +88,8 @@ class ControllerTiles(context: Context, val group: SettingsTabs.Group, private v
         ControllerPictures.ABXY -> listOf(Line(id, null, LOCATIONS.map { it.label }, LOCATIONS.indexOf(CastSettings.abxyLocation)))
         ControllerPictures.GLYPHS -> listOf(Line(id, null, LAYOUTS.map { it.label }, LAYOUTS.indexOf(CastSettings.buttonLayout)))
         ControllerPictures.HOLD_TIME -> listOf(Line(id, null, HOLDS.map { it.label }, HOLDS.indexOf(CastSettings.holdTime)))
+        ControllerPictures.CD_NUMBERS -> listOf(onOffLine(id, CastSettings.cdNumbers, true))
+        ControllerPictures.RETICLE_TIP -> listOf(onOffLine(id, Settings.reticleTooltip, true))
         ControllerPictures.PET_B -> listOf(onOffLine(id, HomeSettings.petRecall(GameUi.character), GameUi.character != null))
         ControllerPictures.SMART_Y -> hub.smartDoc().let { d -> listOf(onOffLine(id, d?.on == true, d != null), Line(LIST, null, listOf("List"), -1)) }
         ControllerPictures.ATTACK_CAST -> HomeAttackSwitch.state.let { s -> listOf(onOffLine(id, s?.on == true, s != null && !s.paused).let {
@@ -117,6 +123,8 @@ class ControllerTiles(context: Context, val group: SettingsTabs.Group, private v
     /** the picture is dimmed: the choice is Off, or the game has not said */
     fun dimmed(id: String): Boolean = waiting(id) || when (id) {
         ControllerPictures.PET_B -> !HomeSettings.petRecall(GameUi.character)
+        ControllerPictures.CD_NUMBERS -> !CastSettings.cdNumbers
+        ControllerPictures.RETICLE_TIP -> !Settings.reticleTooltip
         ControllerPictures.SMART_Y -> hub.smartDoc()?.on != true
         ControllerPictures.ATTACK_CAST -> HomeAttackSwitch.state?.let { !it.on || it.paused } ?: true
         GameUi.SHOT_ID -> GameUi.shotMode() == 0
@@ -126,6 +134,8 @@ class ControllerTiles(context: Context, val group: SettingsTabs.Group, private v
 
     /** the band's one status line: state only (sent, refused, waiting, paused), never an explanation; null = none */
     fun status(id: String): String? = when (id) {
+        ControllerPictures.CD_NUMBERS -> CD_NUMBERS_LINE                      // its short description line (the brief's one)
+        ControllerPictures.RETICLE_TIP -> RETICLE_TIP_LINE                    // issue 566: takes effect at the next game start
         ControllerPictures.SMART_Y -> if (hub.smartDoc() == null) "Waiting for the game" else smartNote
         ControllerPictures.ATTACK_CAST -> HomeAttackSwitch.state.let { s -> when {
             s == null -> "Waiting for the game"; s.paused -> "Coming back later"; s.pending -> "Sent"; else -> null } }
@@ -151,6 +161,8 @@ class ControllerTiles(context: Context, val group: SettingsTabs.Group, private v
                     glideAt = SystemClock.uptimeMillis(); CastSettings.abxyLocation = it } }
                 ControllerPictures.GLYPHS -> LAYOUTS.getOrNull(k)?.let { if (CastSettings.buttonLayout != it) CastSettings.buttonLayout = it }
                 ControllerPictures.HOLD_TIME -> HOLDS.getOrNull(k)?.let { if (CastSettings.holdTime != it) { CastSettings.holdTime = it; HoldCast.holdTimeChanged() } }
+                ControllerPictures.CD_NUMBERS -> (k == 0).let { on -> if (CastSettings.cdNumbers != on) CastSettings.cdNumbers = on }
+                ControllerPictures.RETICLE_TIP -> (k == 0).let { on -> if (Settings.reticleTooltip != on) Settings.reticleTooltip = on }
                 ControllerPictures.PET_B -> HomeSettings.setPetRecall(GameUi.character, k == 0)
                 ControllerPictures.SMART_Y -> hub.smartDoc()?.let { d -> val on = k == 0; if (d.on != on) smartSend(SmartYModel.toggleTaps(d, on)) }
                 ControllerPictures.ATTACK_CAST -> HomeAttackSwitch.state?.let { s -> if (!s.paused) HomeAttackSwitch.turn(context, k == 0) }
@@ -213,6 +225,8 @@ class ControllerTiles(context: Context, val group: SettingsTabs.Group, private v
             ControllerPictures.ABXY -> ControllerPictures.Look(nintendo = CastSettings.faceSwap, prevNintendo = if (glide < 1f) glideFrom else CastSettings.faceSwap,
                 glide = glide, t = t)
             ControllerPictures.PET_B -> ControllerPictures.Look(on = HomeSettings.petRecall(GameUi.character), t = t)
+            ControllerPictures.CD_NUMBERS -> ControllerPictures.Look(on = CastSettings.cdNumbers, t = t)
+            ControllerPictures.RETICLE_TIP -> ControllerPictures.Look(on = Settings.reticleTooltip, t = t)
             ControllerPictures.SMART_Y -> ControllerPictures.Look(on = d?.on ?: true, t = t,
                 smartIcons = d?.let { doc -> doc.rows.indices.mapNotNull { SmartYModel.icons(doc, it).firstOrNull() } } ?: emptyList(),
                 smartDim = d?.let { doc -> doc.rows.mapIndexed { r, row -> r >= doc.max || (row.isBuff && row.ids.any { NoMana.has(it) }) } } ?: emptyList())
@@ -368,8 +382,8 @@ class ControllerTiles(context: Context, val group: SettingsTabs.Group, private v
         val t = (SystemClock.uptimeMillis() - t0) / 1000f
         drawBand(c, l.grid.band!!, band, l.grid.tiles[open], selected!!, l.lines, t)
         // the open band's picture moves (up to 30 fps, only while the room shows)
-        if (isShown && selected in ANIMATED) postInvalidateDelayed(33L)
-        else if (isShown && selected == ControllerPictures.ABXY && SystemClock.uptimeMillis() - glideAt < 520L) postInvalidateDelayed(16L)
+        if (isShown && selected in ANIMATED) redrawIn(33L)
+        else if (isShown && selected == ControllerPictures.ABXY && SystemClock.uptimeMillis() - glideAt < 520L) redrawIn(16L)
     }
 
     /** a picture in its well: the world's colour, the drawing (frame 0 on a tile; [t] in the band), the dim when Off or waiting */
@@ -580,11 +594,17 @@ class ControllerTiles(context: Context, val group: SettingsTabs.Group, private v
         /** the add-on's switches (their badges are the game's state, as on Top screen) */
         private val GAME_ROWS = setOf(GameUi.PMODE_ID, GameUi.SRES_ID, GameUi.ATK_ID, GameUi.SHOT_ID)
         /** the band pictures that move */
-        private val ANIMATED = WHEEL_IDS + setOf(ControllerPictures.PET_B, ControllerPictures.ATTACK_CAST, GameUi.SHOT_ID)
+        private val ANIMATED = WHEEL_IDS + setOf(ControllerPictures.PET_B, ControllerPictures.ATTACK_CAST, GameUi.SHOT_ID, ControllerPictures.CD_NUMBERS)
+
+        /** the Cooldown numbers band's one line (what the switch does: the terse rule's one sentence) */
+        const val CD_NUMBERS_LINE = "Seconds left on cooling buttons, both bars"
+        /** issue 566: the Tooltip at the reticle band's one line */
+        const val RETICLE_TIP_LINE = "Unit tooltip follows the camera stick"
 
         val NAMES: Map<String, String> = mapOf(
             ControllerPictures.ABXY to "ABXY location", ControllerPictures.GLYPHS to "Button glyphs", ControllerPictures.PET_B to PetRecall.ROW_ID,
-            ControllerPictures.HOLD_TIME to "Hold time",
+            ControllerPictures.HOLD_TIME to "Hold time", ControllerPictures.CD_NUMBERS to "Cooldown numbers",
+            ControllerPictures.RETICLE_TIP to "Tooltip at the reticle",
             ControllerPictures.SMART_Y to "Smart Y", ControllerPictures.PAUSE to "Pause menu", ControllerPictures.ITEM to "Item wheel",
             ControllerPictures.SPELL to "Spell wheel", ControllerPictures.CLASS_L to "Left class wheel", ControllerPictures.CLASS_R to "Right class wheel",
             GameUi.PMODE_ID to "Party mode", GameUi.SRES_ID to "Smart Res", GameUi.ATK_ID to "Start attack on hostile target",
