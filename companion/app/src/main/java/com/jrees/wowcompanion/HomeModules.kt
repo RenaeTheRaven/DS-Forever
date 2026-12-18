@@ -24,13 +24,19 @@ object HomeModules {
         Entry(EditStop.METER, "Damage meter", true, HomeLayout.ModSize.values().toList(), HomeLayout.ModId.METER),
         // HOME'S BAGS WIDGET (2026-12-08): off Home until "+" adds it; one size (its one row)
         Entry(EditStop.BAGS, "Bags", true, emptyList(), HomeLayout.ModId.BAGS),
+        // HOME'S TRACK PAD WIDGET (issue 552; the user 2026-12-13): off Home until "+" adds it; S / M / L
+        Entry(EditStop.TRACKPAD, "Track Pad", true, HomeLayout.ModSize.values().toList(), HomeLayout.ModId.TRACKPAD),
     )
-    fun of(s: EditStop): Entry? = ALL.firstOrNull { it.stop == s }
+    /** MORE BARS (issue 653): tap-to-cast bars 2 and 3 - in the picker only while More bars covers them (HomeLayout.moreBars) */
+    val XBARS: List<Entry> = listOf(Entry(EditStop.CAST_X2, "Tap-to-cast bar 2", true, emptyList()),
+        Entry(EditStop.CAST_X3, "Tap-to-cast bar 3", true, emptyList()))
+    fun of(s: EditStop): Entry? = ALL.firstOrNull { it.stop == s } ?: XBARS.firstOrNull { it.stop == s }
     /** the picker's list: every module but the map (it never leaves Home); [party] = the party list is offered (QOL > Party mode).
      *  HOME DOCKS (the user's pick 2026-12-03: "'+' is no longer needed to get Buffs; '+' lists it only while it's off Home"): with page
      *  [l] given, the Buffs card only while the module is in the trash ([HomeLayout.buffsOff]) - on Home it is grabbed on the map card */
     fun picker(party: Boolean, l: HomeLayout? = null): List<Entry> = ALL.filter { it.trashable && (party || it.stop != EditStop.PARTY) &&
-        (it.stop != EditStop.BUFFS || l == null || !onHome(EditStop.BUFFS, l)) }
+        (it.stop != EditStop.BUFFS || l == null || !onHome(EditStop.BUFFS, l)) } +
+        XBARS.filter { l != null && l.moreBars >= it.stop.xbar - 1 }
 
     /** module [s] is on page [l] now */
     fun onHome(s: EditStop, l: HomeLayout): Boolean = when (s) {
@@ -42,6 +48,8 @@ object HomeModules {
         EditStop.BUFFS -> l.buffsDock != null            // (HOME DOCKS: on the map counts - it is Home's from the start)
         EditStop.METER -> l.mod(HomeLayout.ModId.METER) != null
         EditStop.BAGS -> l.mod(HomeLayout.ModId.BAGS) != null
+        EditStop.TRACKPAD -> l.mod(HomeLayout.ModId.TRACKPAD) != null
+        EditStop.CAST_X2, EditStop.CAST_X3 -> l.xOn(s.xbar)
         else -> false
     }
 
@@ -66,6 +74,13 @@ object HomeModules {
     const val CARD_LEAST = 80f
     /** the Buffs module's inner margin (the icons inside the module's edge) */
     const val BUFFS_IN = 10f
+
+    /** the Track Pad widget's height by size ([TrackpadView]'s compact layout: the well over its 88 px of click buttons) */
+    fun trackpadH(size: HomeLayout.ModSize): Float = when (size) {
+        HomeLayout.ModSize.S -> 220f
+        HomeLayout.ModSize.M -> 300f
+        HomeLayout.ModSize.L -> 400f
+    }
 
     /** the damage meter's rows by size (PR 627's list cut to them; S = its one line) */
     fun meterRows(size: HomeLayout.ModSize): Int = when (size) {

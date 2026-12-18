@@ -70,9 +70,24 @@ object PadMapModel {
                     val holdCombat: Ref? = null,
                     /** m230 THE SKILL ALERT (the padmap's `al`): In combat's alert on the press ([alertMain]) and on the hold / double
                      *  tap ([alertAlt]); null = none */
-                    val alertMain: SkillAlert.Look? = null, val alertAlt: SkillAlert.Look? = null) {
+                    val alertMain: SkillAlert.Look? = null, val alertAlt: SkillAlert.Look? = null,
+                    /** m240 THE MELEE / RANGE SWAP -> THE IN MELEE ROW (the user, 2026-12-13: "I want you to really think about how
+                     *  to integrate this for all classes and build it into our settings and controller menus in an intuitive way", then
+                     *  "No wrong this needs to be in combat ONLY"): what the place casts instead while the target is in melee range in a
+                     *  fight - In combat's (`xc`); [swap] (`x`, Out of combat's) only from an add-on before in-combat-only, never shown;
+                     *  null = none */
+                    val swap: Ref? = null, val swapCombat: Ref? = null,
+                    /** p76: the In melee spell's own skill alert (the padmap's `al.xm`: its gear's page) */
+                    val alertMelee: SkillAlert.Look? = null,
+                    /** PadMap m204 / PadTabCtl p64, the 1667 review: a chosen FORM's entry ([formSlot]) - its PLACE may take a hold (the
+                     *  add-on's holdOk reads the bar's own slot there, never the form's entry); null = the slot's own kind says ([holdable]) */
+                    val placeHold: Boolean? = null) {
+        /** m240: the swap of tab [combat] (In combat / Out of combat) */
+        fun swapOf(combat: Boolean): Ref? = if (combat) swapCombat else swap
         /** the alert of side [alt] (the Hold row's) */
         fun alertOf(alt: Boolean): SkillAlert.Look? = if (alt) alertAlt else alertMain
+        /** the alert of side [side]: 1 the Press skill's, 2 the Hold skill's, 3 the In melee spell's (p76) */
+        fun alertOfSide(side: Int): SkillAlert.Look? = when (side) { 2 -> alertAlt; 3 -> alertMelee; else -> alertMain }
         /** the hold spell of tab [combat] (In combat / Out of combat) */
         fun holdOf(combat: Boolean): Ref? = if (combat) holdCombat else hold
     }
@@ -188,13 +203,34 @@ object PadMapModel {
         /** m202: the app's session bump the add-on's fire point holds (`hold.hb`, 0-3 steps of HoldRelease.BUMP_STEP_MS: its ring fills
          *  to the app's own fire point); null = an add-on before m202 (nothing sent) */
         val holdHb: Int? = null,
+        /** m240 THE MELEE / RANGE SWAP: this character's In melee spells On ("near": a button's In melee spell is cast while the target
+         *  is in melee range, in a fight; "far", an older add-on's At range, is On too) or "off" (none: the room has no row); null = an
+         *  add-on before m240 */
+        val swapWay: String? = null,
+        /** m240: the class's own way round (what Settings' "Class default" means): "near" for Hunter, Mage, Priest, Warlock; "far" for
+         *  the rest */
+        val swapClassWay: String? = null,
+        /** PadMap m242 B'S BACK ON A DOUBLE TAP (the user, 2026-12-14: "I want to be able to change the B buttons back from hold to double
+         *  tap as an option"): the padmap's `bd` - [ButtonModes.Mode.dt] = B's Back on a double tap (its binding casts on the press, a
+         *  second B inside [ButtonModes.window] goes Back), else a Hold (as before); one choice per character, used by B in fights and in
+         *  Party mode; null = a Hold with nothing of its own (or an add-on before m242) */
+        val bBack: ButtonModes.Mode? = null,
     ) {
+        /** m242: B's Back is a double tap */
+        val bBackDt: Boolean get() = bBack?.dt == true
+        /** m240: the swap may be set (an add-on with it, and its way not Off) */
+        val swapOn: Boolean get() = swapWay == "near" || swapWay == "far"
         /** m55: the form the character is in now (null: none / caster) */
         val activeForm: Form? get() = forms.firstOrNull { it.on }
         /** what the D-pad's In-combat picture follows: the faces' switch, or the combat flag from an older add-on */
         val fight: Boolean get() = fightSwitch ?: combat
         val faceArmed: Set<Int> get() = faceArmedLayer.keys
     }
+
+    /** m240 THE MELEE / RANGE SWAP for Settings' tile: the character's [way] round ("near" / "far" / "off"), the class's own
+     *  ([classWay]), and whether a fight is on ([combat]: the add-on refuses a change then) */
+    data class SwapDoc(val way: String, val classWay: String?, val combat: Boolean)
+    fun swapDoc(m: Map?): SwapDoc? = m?.swapWay?.let { SwapDoc(it, m.swapClassWay, m.combat) }
 
     /** m177: one of the player's saved macros: its [name] (how every put names it) and [icon] */
     data class Mac(val name: String, val icon: Int)
@@ -252,7 +288,9 @@ object PadMapModel {
                         ref(o.optJSONObject("c")), ref(o.optJSONObject("o")), ref(o.optJSONObject("cf")), o.optBoolean("sa", false), key = textOrNull(o, "key"),
                         ov = o.optBoolean("ov", false), overMacro = o.optBoolean("um", false), hold = ref(o.optJSONObject("h")), holdCombat = ref(o.optJSONObject("hc")),
                         alertMain = SkillAlert.parseLook(o.optJSONObject("al")?.optJSONObject("m")),
-                        alertAlt = SkillAlert.parseLook(o.optJSONObject("al")?.optJSONObject("a")))
+                        alertAlt = SkillAlert.parseLook(o.optJSONObject("al")?.optJSONObject("a")),
+                        alertMelee = SkillAlert.parseLook(o.optJSONObject("al")?.optJSONObject("xm")),          // p76
+                        swap = ref(o.optJSONObject("x")), swapCombat = ref(o.optJSONObject("xc")))                                 // m240
                 })
             },
             general = count(macros?.optJSONObject("general")),
@@ -280,6 +318,9 @@ object PadMapModel {
             holdN = m.optJSONObject("hold")?.optInt("n", 0)?.takeIf { it in 2..4 },                                              // m194
             holdLooks = m.optJSONObject("hold")?.takeIf { it.has("lk") }?.optInt("lk", 0),                                        // m194
             holdHb = m.optJSONObject("hold")?.takeIf { it.has("hb") }?.optInt("hb", 0)?.coerceIn(0, 3),                           // m202
+            swapWay = textOrNull(m, "xw")?.takeIf { it == "near" || it == "far" || it == "off" },                                // m240
+            swapClassWay = textOrNull(m, "xcw")?.takeIf { it == "near" || it == "far" },
+            bBack = ButtonModes.parse(m.optJSONObject("bd")),                                                                // m242
             forms = objects(m.optJSONArray("forms")).mapNotNull { o ->
                 val id = o.optInt("id", 0)
                 if (id <= 0) null else Form(o.optInt("x", 0), id, o.optString("n", ""), o.optInt("i", 0), o.optBoolean("on", false),
@@ -474,9 +515,16 @@ object PadMapModel {
      * m190 HOLD TO CAST: the `holdcd` message - each hold spell's running cooldown by its place ("<layer>:<pos>", layer bare / lt / rt /
      * ltrt) -> the key layer * 8 + position - 1 (Home's band index); EMPTY = none runs. Null when it is not one. The whole state each time.
      */
-    fun parseHoldCd(msg: JSONObject): kotlin.collections.Map<Int, FaceCd>? {
+    fun parseHoldCd(msg: JSONObject): kotlin.collections.Map<Int, FaceCd>? = parsePlaceCds(msg, "k")
+
+    /** PadMap m243 (the user, 2026-12-14: "finish those other things"): the same `holdcd` message's `x` - each place's IN MELEE spell's
+     *  own running cooldown (In combat's; a spell, a macro's spell now) by the same keys; EMPTY = none runs (an add-on before m243 too).
+     *  Home's face wearing the In melee spell sweeps by it, never by its Press's ([CastView.swapCooldowns]) */
+    fun parseSwapCd(msg: JSONObject): kotlin.collections.Map<Int, FaceCd>? = parsePlaceCds(msg, "x")
+
+    private fun parsePlaceCds(msg: JSONObject, field: String): kotlin.collections.Map<Int, FaceCd>? {
         if (msg.optString("type") != "holdcd") return null
-        val k = msg.optJSONObject("k") ?: return emptyMap()
+        val k = msg.optJSONObject(field) ?: return emptyMap()
         val out = HashMap<Int, FaceCd>()
         for (place in k.keys()) {
             val parts = place.split(':')
@@ -512,9 +560,9 @@ object PadMapModel {
     /** m190 (the user, 2026-11-24: "You should only be able to bind a hold on a button that has something already"): the button does
      *  something - its own spell / item / macro / command, an In combat entry, or a base face's game action (PadMap holdOk). m194: never
      *  a game binding there (Bind's "a binding on a button": its chord is the game's own command, the add-on's router never hears that
-     *  press, so a hold could never fire) and never B */
-    fun holdable(sl: Slot?): Boolean = sl != null && sl.pos != 7 && sl.kind != Kind.BIND &&
-        (sl.kind != Kind.NONE || sl.fight != null || sl.combat != null)
+     *  press, so a hold could never fire) and never B. A chosen form's entry: its place's ([Slot.placeHold], the 1667 review) */
+    fun holdable(sl: Slot?): Boolean = sl != null && sl.pos != 7 && (sl.placeHold ?: (sl.kind != Kind.BIND &&
+        (sl.kind != Kind.NONE || sl.fight != null || sl.combat != null)))
 
     /** m190: the hold spell at set (1-4) / position (1-8) of [map] (its slot's `h`), or null */
     fun holdAt(map: Map, set: Int, pos: Int): Ref? = slot(map, set, pos)?.hold
@@ -646,7 +694,9 @@ object PadMapModel {
                        /** p26 (b-bind-combat-toggle): the chooser puts on the In combat layout (true) or the normal one; null = an older add-on */
                        val fight: Boolean? = null,
                        /** p59 HOLD TO CAST: the chooser puts the button's HOLD spell (Y on a button) */
-                       val hold: Boolean = false)
+                       val hold: Boolean = false,
+                       /** p75 THE MELEE / RANGE SWAP: the chooser puts the button's SWAP (p76: its In melee row, In combat only) */
+                       val swap: Boolean = false)
 
     /** A box the controller opened: [kind] "replace" / "make" / "clear" / "full"; [what] a spell id as text or a command key;
      *  [thing] "spell" / "command" / "clear". */
@@ -684,12 +734,18 @@ object PadMapModel {
         val rplate: Int = 1,
         val rrow: Int = 1,
         /** feat/button-modes (PadTabCtl p68) -> feat/ctl-skill-gear (p71): the gear under the controller's cursor while the focus is
-         *  "modes" (1 the Press row's, 2 the Hold row's), 0 none */
+         *  "modes" (its place in the gears' list), 0 none */
         val mrow: Int = 0,
-        /** p74 THE SKILLS: the skill under the controller's cursor while the focus is "skills" (1 Press, 2 Hold), 0 none */
+        /** p76: that gear's own row (the doc's `mg`: 1 the Press row's, 2 the Hold row's, 3 the In melee row's), 0 none / an older add-on */
+        val mg: Int = 0,
+        /** p74 THE SKILLS: the skill under the controller's cursor while the focus is "skills" (1 Press, 2 Hold, p75 / p76: 3 In melee),
+         *  0 none */
         val krow: Int = 0,
-        /** p71 THE SKILL'S PAGE: open by the controller (focus "sheet"): 1 the Press skill's, 2 the Hold skill's (0 none), and its row
-         *  under the cursor (1-based, PadTabPage.sheetRows' order) */
+        /** p75 / p76: the chosen button has the In melee row (the doc's `xr`: the In combat tab, the character's In melee spells On, not
+         *  B, not a stick, not a binding) */
+        val xr: Boolean = false,
+        /** p71 THE SKILL'S PAGE: open by the controller (focus "sheet"): 1 the Press skill's, 2 the Hold skill's, 3 the In melee spell's
+         *  (p76; 0 none), and its row under the cursor (1-based, PadTabPage.sheetRows' order) */
         val sheet: Int = 0,
         val srow: Int = 0,
         val rbox: String? = null,
@@ -754,11 +810,12 @@ object PadMapModel {
             page = c.optInt("page", 1).coerceIn(1, 3),
             chooser = ch?.let { Chooser(it.optString("list", "spells").let { l -> if (l == "commands" || l == "dstool") "extra" else l },   // p58: DS is Extra's
                 it.optInt("row", 1).coerceAtLeast(1), textOrNull(it, "id"), it.optBoolean("tabs", false),
-                if (it.has("fight")) it.optBoolean("fight", false) else null, hold = it.optBoolean("hold", false)) },   // p59
+                if (it.has("fight")) it.optBoolean("fight", false) else null, hold = it.optBoolean("hold", false),   // p59
+                swap = it.optBoolean("swap", false)) },                                                                 // p75
             box = bx?.let { b -> textOrNull(b, "kind")?.let { Box(it, textOrNull(b, "what"), textOrNull(b, "thing")) } },
             swap = c.optString("lay", "swap") != "plain",
             note = textOrNull(c, "note"),
-            view = when (c.optString("view", "normal")) { "combat" -> "combat"; "ds" -> "ds"; "radial" -> "radial"; "party" -> "party"; "castbar" -> "castbar"; "cbfight" -> "cbfight"; "pbar" -> "pbar"; else -> "normal" },
+            view = when (c.optString("view", "normal")) { "combat" -> "combat"; "ds" -> "ds"; "radial" -> "radial"; "party" -> "party"; "castbar" -> "castbar"; "cbfight" -> "cbfight"; "pbar" -> "pbar"; "castbar2" -> "castbar2"; "castbar3" -> "castbar3"; else -> "normal" },
             tcur = c.optInt("tcur", 1).coerceIn(1, TABS.size),
             sw = c.optInt("sw", 1).coerceAtLeast(1),
             scur = c.optInt("scur", 2).coerceIn(2, 4),
@@ -778,8 +835,10 @@ object PadMapModel {
             rplate = c.optInt("rplate", 1).coerceIn(1, 7),
             rrow = c.optInt("rrow", 1).coerceIn(1, 4),
             mrow = c.optInt("mrow", 0).coerceIn(0, 3),
-            krow = c.optInt("krow", 0).coerceIn(0, 2),
-            sheet = c.optInt("sheet", 0).coerceIn(0, 2),
+            mg = c.optInt("mg", 0).coerceIn(0, 3),
+            krow = c.optInt("krow", 0).coerceIn(0, 3),
+            xr = c.optInt("xr", 0) == 1,
+            sheet = c.optInt("sheet", 0).coerceIn(0, 3),
             srow = c.optInt("srow", 0).coerceIn(0, 9),
             rbox = textOrNull(c, "rbox"),
             revn = c.optInt("revn", 0),
@@ -799,10 +858,10 @@ object PadMapModel {
     }
 
     /** p55: a view's top tab (its situation); p56: a situation's bar view belongs to it ("pbar" = Party mode's) */
-    fun topOf(view: String): String = when (view) { "castbar", "ds" -> "normal"; "cbfight" -> "combat"; "pbar" -> "party"; else -> view }
+    fun topOf(view: String): String = when (view) { "castbar", "castbar2", "castbar3", "ds" -> "normal"; "cbfight" -> "combat"; "pbar" -> "party"; else -> view }
     /** p56: the bar view of situation [top] (null: the Spell radial has none) and its controller view */
     fun barOf(top: String): String? = when (top) { "normal" -> "castbar"; "combat" -> "cbfight"; "party" -> "pbar"; else -> null }
-    fun isBar(view: String): Boolean = view == "castbar" || view == "cbfight" || view == "pbar"
+    fun isBar(view: String): Boolean = view == "castbar" || view == "cbfight" || view == "pbar" || view == "castbar2" || view == "castbar3"
 
     /** A note the addon writes for a TOUCH pick or action (the app's own): the app's open chooser or box stays. Any other note is the
      *  controller's, and the controller wins. */
@@ -905,17 +964,30 @@ object PadMapModel {
         st.slots.filter { it.pos in 1..8 && it.pos != 7 && it.holdOf(combat) != null }.map { (st.set - 1) * 8 + (it.pos - 1) to it.holdOf(combat)!! }
     }.toMap()
 
+    /** p75 THE MELEE / RANGE SWAP (PadMap m240): every place's swap on the tab the press takes now ([combat]: In combat's), keyed as
+     *  [holdRefs] (layer * 8 + position - 1); never B (the add-on has none there); Home draws them while the add-on's `swap` word is on */
+    fun swapRefs(map: Map, combat: Boolean = false): kotlin.collections.Map<Int, Ref> = map.sets.filter { it.set in 1..4 }.flatMap { st ->
+        st.slots.filter { it.pos in 1..8 && it.pos != 7 && it.swapOf(combat) != null }.map { (st.set - 1) * 8 + (it.pos - 1) to it.swapOf(combat)!! }
+    }.toMap()
+
     /** m55: form [form]'s own In-combat spell on bare-set position [pos], or null; PadMap m204: on set [set] (every layer has its own) */
     fun formFight(map: Map, form: Int, pos: Int, set: Int = 1): Ref? =
         map.formFights.firstOrNull { it.form == form && it.pos == pos && it.set == set }?.ref
 
     /** PadMap m204 / PadTabCtl p64: the Controller room's In combat button [p] of set [s] with form [form] chosen - that form's own entry
-     *  (empty = the caster's fights there); B on the bare set stays the game's Back (null: the bar's own slot) */
+     *  (empty = the caster's fights there); B on the bare set stays the game's Back (null: the bar's own slot). The 1667 review: its
+     *  Press is the form's, and everything the add-on keeps by PLACE (OV.hold.key, whatever the form) is the place's own - its hold
+     *  spells with their settings (`h` / `hc`), its skill alerts (`al`: the press's, the hold's, the In melee spell's), its In melee
+     *  spell (`xc`) - and whether the place may take a hold (holdOk: the bar's own slot), so the In melee row, the Hold row, their gears,
+     *  pages and the choosers' Clear say what the add-on does */
     fun formSlot(map: Map, form: Int, s: Int, p: Int): Slot? {
         if (s == 1 && p == 7) return null
         val r = formFight(map, form, p, s)
-        return if (r != null) Slot(p, null, Kind.COMBAT, r.id, r.name, r.icon, combat = r, ov = true)
-               else Slot(p, null, Kind.NONE, null, null, 0)
+        val own = if (r != null) Slot(p, null, Kind.COMBAT, r.id, r.name, r.icon, combat = r, ov = true)
+                  else Slot(p, null, Kind.NONE, null, null, 0)
+        val place = slot(map, s, p)
+        return own.copy(hold = place?.hold, holdCombat = place?.holdCombat, alertMain = place?.alertMain, alertAlt = place?.alertAlt,
+            swap = place?.swap, swapCombat = place?.swapCombat, alertMelee = place?.alertMelee, placeHold = holdable(place))
     }
 
     /** b27 / p13: LB, tapped by the app on the bumper's release (LB is the game's emulated Ctrl on this device: the capture never hears it) */
@@ -1090,7 +1162,17 @@ object PadMapModel {
     fun holdModeCells(v: Int): List<Pair<String, Int>> = page4(P4_HOLD_MODE) + (ROW_PADTAB to v)
     /** m230 THE SKILL ALERT (Book b108): code 37, then 20 (the Press skill's) / 21 (the Hold skill's), then the op (PadMap OV.alert.OPS:
      *  0 off, 1 on, 2-5 the style, 6-11 the colour, 12-14 the intensity, 15-17 the speed, 18 ready, 19 a buff missing) */
-    fun alertCells(alt: Boolean, op: Int): List<Pair<String, Int>> = page4(P4_HOLD_MODE) + (ROW_PADTAB to (if (alt) 21 else 20)) + (ROW_PADTAB to op)
+    fun alertCells(alt: Boolean, op: Int): List<Pair<String, Int>> = alertSideCells(if (alt) 2 else 1, op)
+    /** p76 (Book b110): the alert of side [side] - 1 the Press skill's (20), 2 the Hold skill's (21), 3 the In melee spell's (27) - op [op] */
+    fun alertSideCells(side: Int, op: Int): List<Pair<String, Int>> =
+        page4(P4_HOLD_MODE) + (ROW_PADTAB to (when (side) { 2 -> 21; 3 -> 27; else -> 20 })) + (ROW_PADTAB to op)
+    /** p75 THE MELEE / RANGE SWAP (Book b109, PadMap m240): code 37, then 22 = the add-on's swap chooser on the button the room's cursor
+     *  is on (the In melee row's Bind chip: the controller walks it as A does; p76: the In combat tab only) */
+    const val SWAP_OPEN = 22
+    fun swapOpenCells(): List<Pair<String, Int>> = page4(P4_HOLD_MODE) + (ROW_PADTAB to SWAP_OPEN)
+    /** m240: code 37, then 23 / 26 = this character's In melee spells On / Off (Settings > Controller > "In melee spells"; Book b110:
+     *  [way] "off" Off, anything else On). Out of combat only (the add-on refuses it in a fight: "swapway" not ok) */
+    fun swapWayCells(way: String?): List<Pair<String, Int>> = page4(P4_HOLD_MODE) + (ROW_PADTAB to (if (way == "off") 26 else 23))
     /** feat/button-modes THE LT / RT PROBE (test builds only; the user's pick 2026-12-07: "Probe it on the Thor first"): Book's
      *  fourth-page code 38 starts PadMap's read-only probe (LtRtProbe: sent by a test build only) */
     const val P4_LTRT_PROBE = 38
@@ -1114,6 +1196,9 @@ object PadMapModel {
         "hold modes" to P4_HOLD_MODE..P4_HOLD_MODE, "ltrt probe" to P4_LTRT_PROBE..P4_LTRT_PROBE,
         "choose" to P4_CHOOSE..P4_CHOOSE, "general's sections" to P4_GEN_FOLD0..P4_GEN_FOLD_LAST,
         "legacy" to P4_LEGACY..P4_LEGACY_LAST, "collections" to P4_COLL_OPEN..P4_COLL_LAST,
+        // MORE BARS (issue 653): P2.cbEdit (bar 1's own edits since cb20, bars 2 and 3 since cb24, the More bars count as its first
+        // operand 25-27: CastStripModel.MORE_OP0)
+        "cast bar edit" to CastStripModel.P4_EDIT..CastStripModel.P4_EDIT,
         "tooltip stick hold" to P4_TIP_HOLD..P4_TIP_HOLD)
     /** THE TOOLTIP'S STICK HOLD (feat/tooltip-scroll: Book b107, Interact i190; the user's pick 2026-12-08: "contextual, hold the camera if
      *  the tooltip calls for it"): page-4 code 39 (free again since b106), then the NEXT padtab column 1 = a room's cut tooltip scrolls by
@@ -1133,9 +1218,11 @@ object PadMapModel {
     fun fightCastCells(top: Boolean): List<Pair<String, Int>> = page3(if (top) P3_CAST_ON else P3_CAST_OFF)
     fun fightSwingCells(on: Boolean): List<Pair<String, Int>> = page3(if (on) P3_SWING_ON else P3_SWING_OFF)
     /** the tab's index (1-4) by its name */
-    fun tabOf(view: String) = when (view) { "ds" -> 2; "combat" -> 3; "radial" -> 4; "party" -> 5; "castbar" -> 6; "cbfight" -> 7; "pbar" -> 8; else -> 1 }
+    fun tabOf(view: String) = when (view) { "ds" -> 2; "combat" -> 3; "radial" -> 4; "party" -> 5; "castbar" -> 6; "cbfight" -> 7; "pbar" -> 8
+        "castbar2" -> 9; "castbar3" -> 10; else -> 1 }
     /** the room's tabs in order (PadTabCtl's TABS; p33: the 5th, Party mode; p53: the 6th, the Cast bar, opened by padtab 39 then 29) */
-    val TABS = listOf("normal", "ds", "combat", "radial", "party", "castbar", "cbfight", "pbar")   // p55: the 7th, In combat > Tap to cast; p56: Party mode's bar
+    val TABS = listOf("normal", "ds", "combat", "radial", "party", "castbar", "cbfight", "pbar",   // p55: the 7th, In combat > Tap to cast; p56: Party mode's bar
+        "castbar2", "castbar3")                                                                     // MORE BARS (issue 653): hidden, bar pages of 8
 
     /** The cells that put command [index] (1-based, the list's order): a pick first for 12 and up, then the ONE action */
     fun commandCells(index: Int): List<Pair<String, Int>> =

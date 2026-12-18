@@ -114,9 +114,9 @@ LTA = 20                                    # LT + A's slot on page 1 (set 2, po
 
 # ---------------------------------------------------------------- (0) the tags
 pm, bk, ptc = SRC['padmap'], SRC['book'], SRC['padtabctl']
-check('local PV = "m239"' in pm and 'm226 BUTTON MODES' in pm and 'm225 JUMP ON THE PRESS' in pm, '0. PadMap m226 (m225 kept)')
-check('local BV = "b108"' in bk and 'b101 BUTTON MODES' in bk and 'P2.P4[37] = function() P2.p4m = GetTime() end' in bk, '0. Book b101: code 37')
-check('local CV = "p74"' in ptc and 'holdMode = function(col)' in ptc and 'local function pressModes(key)' in ptc, '0. PadTabCtl p68: holdMode, the chips by the D-pad')
+check('local PV = "m248"' in pm and 'm226 BUTTON MODES' in pm and 'm225 JUMP ON THE PRESS' in pm, '0. PadMap m226 (m225 kept)')
+check('local BV = "b111"' in bk and 'b101 BUTTON MODES' in bk and 'P2.P4[37] = function() P2.p4m = GetTime() end' in bk, '0. Book b101: code 37')
+check('local CV = "p79"' in ptc and 'holdMode = function(col)' in ptc and 'local function pressModes(key)' in ptc, '0. PadTabCtl p68: holdMode, the chips by the D-pad')
 
 # ---------------------------------------------------------------- (1) the store
 L = world()
@@ -461,7 +461,7 @@ r = pk(C, PM + '.placeRing(6, 1)')
 check(r[1] is False and abs((r[2] or 0) - a(C, PM + '.holdSecs()')) < 1e-9, '12. a place with nothing of its own: Settings\' point', dict(r))
 ab = open(os.path.join(HERE, '..', 'companion', 'app', 'src', 'main', 'assets', 'companion', 'addons', 'WowCompanion', 'ActionBar.lua'),
           encoding='utf-8').read()
-check('V = "nbar53"' in ab and 'pm.placeRing' in ab and 'b.hdDbl' in ab, '12. ActionBar nbar47 reads it at the press (b.hdDbl: no ring)')
+check('V = "nbar56"' in ab and 'pm.placeRing' in ab and 'b.hdDbl' in ab, '12. ActionBar nbar47 reads it at the press (b.hdDbl: no ring)')
 
 # ---------------------------------------------------------------- (13) THE SKILL ALERT (PadMap m230, Book b108, PadTabCtl p71; the user,
 # 2026-12-09: "visually alerts the player when the skill is ready, and usable (or if its used for buffs then it should flash if they
@@ -565,7 +565,7 @@ check(alof(AL, LTA)['m']['st'] == st0, '13. in a fight: the setting is refused',
 AL.execute('COMBAT = false; fire("PLAYER_REGEN_ENABLED"); advance(1)')
 check(a(AL, 'WowCompanion.padMap.alertSpells()[403] ~= nil') is True, '13. alertSpells: the top bar\'s list by spell id')
 ab2 = open(os.path.join(HERE, '..', 'companion', 'app', 'src', 'main', 'assets', 'companion', 'addons', 'WowCompanion', 'ActionBar.lua'), encoding='utf-8').read()
-check('V = "nbar53"' in ab2 and 'function NB.alertTick(fight)' in ab2 and 'pm.alertPlaces' in ab2 and 'isActive' in ab2,
+check('V = "nbar56"' in ab2 and 'function NB.alertTick(fight)' in ab2 and 'pm.alertPlaces' in ab2 and 'isActive' in ab2,
       '13. ActionBar nbar48 draws it on the top bar (usable + isActive, the missing buff)')
 # m231 EACH BUTTON ITS OWN: the same spell on two places, each its own look (the salert's `pl`, the top bar's alertPlaces)
 AL.execute('ACTIONINFO[32] = { "spell", 403 }; advance(0.3)')         # LT + RT... set 3 (ZR) + A: slot 32 on page 1
@@ -581,12 +581,14 @@ check(p28 is not None and p38 is not None and p28['id'] == 403 and p38['id'] == 
 d = docs(AL, n0, 'salert')[-1]
 pl = {(x['s'], x['p']): x for x in d.get('pl', [])}
 check((2, 8) in pl and (3, 8) in pl and pl[(3, 8)]['m']['c'] == 5 and pl[(2, 8)]['ida'] == 324, '13. "salert" pl: the places of the page, each its own', d.get('pl'))
-check('local PV = "m239"' in pm and 'local BV = "b108"' in bk and 'local CV = "p74"' in ptc, '13. the tags m230 / b108 / p71')
+check('local PV = "m248"' in pm and 'local BV = "b111"' in bk and 'local CV = "p79"' in ptc, '13. the tags m230 / b108 / p71')
 
 # ---------------------------------------------------------------- (14) THE SKILLS (PadTabCtl p74; the user on test 1642: "make it an A
 # to select the button and then the cursor moves over to the right"): A on a button = its skills (krow 1 Press, 2 Hold when a hold can
-# go there); Up / Down between them, Right the row's gear, B from the gear back to the skills, B / Left from the skills to the grid, Y a
-# carry (focus back on the grid); X / Y on the buttons nothing on the Out of combat / In combat tabs
+# go there); Up / Down between them, Right the row's gear, B from the gear back to the skills, B / Left from the skills to the grid; p76
+# (the user, 2026-12-13: "move the move button out of that menu and above the select button before pressing A and put it on x"): X on
+# a button is Move again (a carry, the cursor on the grid), the skills' X / Y move nothing; Y on the buttons nothing; the In combat tab's
+# buttons a third row, In melee (krow 3, the doc's xr)
 K = world()
 K.execute(PM + '.putHold(1, 1, 8, "spell", 1); advance(1)')
 K.execute('local ctl = WowCompanion._spellsBook.ctl; ctl.croom, ctl.ctrlTab, ctl.onTabs = true, true, true; WowCompanion.padTabCtl.enter()')
@@ -594,7 +596,8 @@ K.execute('local t = WowCompanion.padTabCtl.state(); t.pos, t.focus = 8, "button
 c = press(K, 'PAD4')
 check(c.get('focus') == 'buttons' and not c.get('chooser') and not c.get('carry'), '14. Y on a button (Out of combat): nothing (no hold chooser)', c)
 c = press(K, 'PAD3')
-check(c.get('focus') == 'buttons' and not c.get('carry'), '14. X on a button (Out of combat): nothing (no carry)', c)
+check(c.get('focus') == 'buttons' and not c.get('carry') and c.get('note') == 'locked',
+      '14. X on the bare A (Out of combat): Move - the Jump is fixed, "locked", nothing carried', c)
 c = press(K, 'PAD1')
 check(c.get('focus') == 'skills' and c.get('krow') == 1 and c.get('pos') == 8 and c.get('note') == 'to-skills' and not c.get('chooser'),
       '14. A on a button: its skills, the Press row (no chooser yet)', c)
@@ -603,7 +606,7 @@ check(c.get('focus') == 'skills' and c.get('krow') == 1, '14. Up on the Press ro
 c = press(K, 'PADDDOWN')
 check(c.get('focus') == 'skills' and c.get('krow') == 2, '14. Down: the Hold row (a hold can go on the bare A)', c)
 c = press(K, 'PADDDOWN')
-check(c.get('krow') == 2, '14. Down on the Hold row: stays (two rows)', c)
+check(c.get('krow') == 2 and not c.get('xr'), '14. Down on the Hold row: stays (two rows Out of combat: no In melee row there)', c)
 c = press(K, 'PADDRIGHT')
 check(c.get('focus') == 'modes' and c.get('mrow') == 2 and c.get('pos') == 8, '14. Right on the Hold row: its own gear (mrow 2)', c)
 c = press(K, 'PAD2')
@@ -633,14 +636,17 @@ check(c.get('focus') == 'skills' and (c.get('chooser') or {}).get('list') is not
       '14. A on a changeable button\'s Press row: the chooser (the old A)', c)
 press(K, 'PAD2')
 c = press(K, 'PAD4')
-check(c.get('focus') == 'skills' and not c.get('carry') and c.get('note') == 'nothing-to-move',
-      '14. Y on an empty button\'s skills: nothing to move (the old X), the cursor stays', c)
+check(c.get('focus') == 'skills' and not c.get('carry') and c.get('note') == 'move-x',
+      '14. Y on the skills: nothing (p76: Move is X on the button), the cursor stays', c)
 press(K, 'PAD2')
 K.execute('ACTIONINFO[1] = { "spell", 403 }; advance(0.5)')
 press(K, 'PAD1')
-c = press(K, 'PAD4')
+c = press(K, 'PAD3')
+check(c.get('focus') == 'skills' and not c.get('carry') and c.get('note') == 'move-x', '14. X on the skills: nothing either (p76)', c)
+press(K, 'PAD2')
+c = press(K, 'PAD3')
 check(c.get('focus') == 'buttons' and (c.get('carry') or {}).get('pos') == 1 and c.get('note') == 'carry',
-      '14. Y on the skills: a carry of the button, the cursor back on the grid (the old X)', c)
+      '14. X on the button: a carry of it, the cursor on the grid (p76: "put it on x")', c)
 c = press(K, 'PAD2')
 check(not c.get('carry') and c.get('focus') == 'buttons', '14. B: the carry put back', c)
 # a button with no Hold row (B on the Out of combat tab: its hold is Back, no hold chooser): Down stays on the Press row
@@ -656,9 +662,15 @@ K.execute('local t = WowCompanion.padTabCtl.state(); t.pos, t.focus = 8, "button
 c = press(K, 'PAD4')
 check(c.get('view') == 'combat' and c.get('focus') == 'buttons' and not c.get('chooser'), '14. Y on a button (In combat tab): nothing', c)
 c = press(K, 'PAD3')
-check(c.get('focus') == 'buttons' and not c.get('carry'), '14. X on a button (In combat tab): nothing', c)
+check(c.get('focus') == 'buttons' and not c.get('carry') and c.get('note') == 'locked',
+      '14. X on the bare A (In combat tab): Move - the Jump is fixed, "locked", nothing carried', c)
 c = press(K, 'PAD1')
-check(c.get('focus') == 'skills' and c.get('krow') == 1, '14. A on a button (In combat tab): its skills', c)
+check(c.get('focus') == 'skills' and c.get('krow') == 1 and c.get('xr') == 1, '14. A on a button (In combat tab): its skills (the doc\'s xr: an In melee row)', c)
+press(K, 'PADDDOWN')
+c = press(K, 'PADDDOWN')
+check(c.get('focus') == 'skills' and c.get('krow') == 3, '14. Down, Down (In combat tab): the third row, In melee (p76)', c)
+c = press(K, 'PADDDOWN')
+check(c.get('krow') == 3, '14. Down on it: stays (three rows)', c)
 K.execute('WowCompanion.padTabCtl.leave(); advance(1)')
 
 # ---------------------------------------------------------------- (9) no trace

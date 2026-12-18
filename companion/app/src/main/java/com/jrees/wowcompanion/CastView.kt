@@ -101,6 +101,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         var unable = false         // an "Unable..." cursor / crosshair: drawn faded
         var c = -1                 // 1.0.19: the add-on's touch-cast cell on row "tcast" (-1 = none)
         var ds = false             // holds one of the companion's "DS Bar ..." macros (drives the bottom screen)
+        var swapped = false        // p75: the melee / range swap's picture (the press casts the swap now): its reach mark
         var kit: String? = null    // a UiKit picture drawn in the slot (the D-pad toolbar's map / chat / Home swirl)
         var kitScale = 0.62f       // ... its size inside the slot
         var wheel = false          // the D-pad toolbar's consumables radial: a mini radial wheel
@@ -756,6 +757,34 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
      * cooldown over its icon until it runs out. A new call replaces the old one (a longer cooldown after a GCD, a reset).
      * [pos] = game position 5 / 6 / 8. durMs <= 0 clears it.
      */
+    // ================================================================ p75 THE MELEE / RANGE SWAP (PadMap m240; the user, 2026-12-13: "I
+    // want you to really think about how to integrate this for all classes and build it into our settings and controller menus in an
+    // intuitive way", then "No wrong this needs to be in combat ONLY"): while the swap is on (the add-on's `swap` word: in a fight, the
+    // target in melee range) a place with an In melee spell wears its picture and the reach mark - the press casts it now, as the router
+    // does (p76: and that spell's own skill alert, SkillAlert.forPlace's In melee look)
+    /** every place's swap (PadMapModel.swapRefs: layer * 8 + position - 1, the tab the press takes now); null = none / Off */
+    var swapRefs: Map<Int, PadMapModel.Ref>? = null
+        set(v) { if (field != v) { field = v; swapBtns.fill(null); invalidate() } }
+    /** the swap is on now (the add-on's `swap` word) */
+    var swapLive = false
+        set(v) { if (field != v) { field = v; invalidate() } }
+    private val swapBtns = arrayOfNulls<Btn>(32)
+    private fun swapOverride(li: Int, src: Int): Btn? {
+        if (!swapLive || li !in 0 until STATE_LAYERS || src == 6) return null
+        if (li == N && ((barArrows && (src == 0 || src == 2)) || (roomBarLive() && src <= 3))) return null   // the room bar's (no swap there)
+        val at = li * 8 + src
+        val r = swapRefs?.get(at) ?: return null
+        val icon = r.icon.takeIf { it > 0 } ?: return null
+        val cached = swapBtns[at]
+        if (cached != null && cached.icon == icon) { if (cached.shader == null) resolve(cached, src >= 4); return cached }
+        val b = Btn().apply { p = src + 1; k = if (r.item || r.layer == "item") "item" else "spell"; this.icon = icon; e = true; id = r.stateId ?: 0; swapped = true }
+        classify(b)
+        resolve(b, src >= 4)
+        b.rk = r.spellId ?: 0
+        swapBtns[at] = b
+        return b
+    }
+
     // ================================================================ m190 HOLD TO CAST (the user's pick 2026-11-24, "A: corner badge")
     /** every place's hold spell (PadMapModel.holdRefs: layer * 8 + position - 1); the button wears it as a corner badge (HoldArt) */
     var holdRefs: Map<Int, PadMapModel.Ref>? = null
@@ -802,6 +831,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     /** tcd1: the fight-cooldown fraction for the slot drawn at layer [li], position [src] with override [fb]: the bare layer's fight
      *  faces (facecd), else a trigger layer's own slot or In-combat spell (trigcd); nothing for a command / Party mode / toolbar picture */
     private fun slotFightCd(li: Int, src: Int, fb: Btn?, now: Long): Float = when {
+        fb != null && fb.swapped -> swapCdLeft(li * 8 + src, now)              // the 1667 review: the In melee spell's own, never its Press's
         fb != null && isRadialCmd(fb) -> radialCmdCd(fb.id, li, src, now)
         fb != null && fb.k == "spell" && !isTrigFight(fb) -> fightCdLeft(src, now)
         li in 1 until STATE_LAYERS && (fb == null || isTrigFight(fb)) -> trigCdLeft(li * 8 + src, now)
@@ -816,6 +846,34 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         val len = RadialModel.Cd.len(id)
         if (len > 0.0) RadialModel.Cd.left(id).let { l -> return fcSaidS(l, len, (l / len).toFloat().coerceIn(0f, 1f)) }
         return if (li in 1 until STATE_LAYERS) trigCdLeft(li * 8 + src, now) else fcNone()
+    }
+
+    /** PadMap m243 (the user, 2026-12-14: "finish those other things"): every CURRENT `holdcd`'s `x` - each place's In melee spell's own
+     *  cooldown (a spell, a macro's spell now) on the app's clock, the key as [swapRefs]' */
+    private val swapCdStart = LongArray(32)
+    private val swapCdDur = LongArray(32)
+    fun swapCooldowns(cds: Map<Int, PadMapModel.FaceCd>, arrivalMs: Long) {
+        swapCdDur.fill(0L)
+        for ((key, cd) in cds) if (key in 0..31) { swapCdStart[key] = PadMapModel.cdStartMs(cd, arrivalMs); swapCdDur[key] = PadMapModel.cdDurMs(cd) }
+        invalidate()
+    }
+    /** the 1667 review: the face wearing the In melee spell ([swapOverride]) never shows its PRESS's cooldown (facecd / trigcd are the
+     *  press's place's); the In melee spell's own: m243 a spell's from `holdcd`'s `x` ([swapCooldowns]), an item's (or a macro's item
+     *  now) from the `itemcd` document, as a bag item's hold has - else none */
+    private fun swapCdLeft(key: Int, now: Long): Float {
+        val r = swapRefs?.get(key) ?: return fcNone()
+        val d = swapCdDur.getOrNull(key) ?: 0L
+        if (d > 0L) {
+            val left = swapCdStart[key] + d - now
+            if (left > 0L) return fcSaid(left, d, (left.toFloat() / d).coerceIn(0f, 1f))
+        }
+        val item = when {
+            r.layer == "item" -> r.key?.removePrefix("i:")?.toIntOrNull()
+            r.item -> r.id
+            else -> r.mt
+        } ?: return fcNone()
+        val len = ItemCd.len(item); val l = ItemCd.left(item)
+        return if (len > 0.0 && l > 0.0) fcSaidS(l, len, (l / len).toFloat().coerceIn(0f, 1f)) else fcNone()
     }
 
     private fun holdCdLeft(key: Int, now: Long): Float {
@@ -880,11 +938,19 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         val alk = if (ba > 0.004f) SkillAlert.forPlace(li + 1, pos, alt = true, id = ref.stateId ?: 0,
             usable = hst == null || hst.u == 1, cooling = (hst != null && hst.cd == 1) || sw > 0f) else null
         if (alk != null) next = min(next, 33L)
+        // fix/hold-ring-full THE BEAT (the user on 1667: "the charging effect does not go 100% around the icon, it stops short"): from the
+        // fire the complete ring stays STILL round the badge at its corner, the badge's picture in it, then fades
+        // (HoldCast.Watch.flashAlpha) - the morph below runs from the fire as ever, out of it (the casting look never waits)
+        val fl = if (heldHere) w.flashAlpha(pos, up) else 0f
+        if (fl > 0f) {
+            holdBeat(c, cbx, cby, cr, icon, fl, hst?.let { HoldArt.stateFilter(it.u, it.m, it.r, cooling = sw > 0f) })
+            next = min(next, 16L)
+        }
         if (ba > 0.004f) {
             val lr = if (alk != null) SkillAlert.SMALL_GLOW * r else 2f * r
             val bs = if (ba < 1f) c.saveLayerAlpha(bx - lr, by - lr, bx + lr, by + lr, (255 * ba).toInt()) else -1
             alk?.let { SkillAlert.draw(c, bx, by, r, true, it, now, small = true) }
-            HoldArt.badge(c, bx, by, r, icon, sw, lit = ch >= 0f, filter = hst?.let { HoldArt.stateFilter(it.u, it.m, it.r) })
+            HoldArt.badge(c, bx, by, r, icon, sw, lit = ch >= 0f, filter = hst?.let { HoldArt.stateFilter(it.u, it.m, it.r, cooling = sw > 0f) })
             if (bs >= 0) c.restoreToCount(bs)
         }
         // fix/charge-ring (the user on test 1540: "So for some reason with the new hold to cast animation we removed the charge up
@@ -893,7 +959,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         // FILLS it is drawn round the badge's corner at its own size in full - int/1539's look, whatever the morph is doing; from the
         // fill (charged, and the takeover THIS press's fill started: not a previous one still on the face) it rides the moving circle
         // and hands its gold to the checked face's ring as that fades in (1 - its share, [HoldMorph.faceShare])
-        if (ch >= 0f) {
+        if (ch >= 0f && fl <= 0f) {
             val t = HoldCast.takeover
             val own = charged && t.pos == pos && t.startedAt >= now - (up - w.pressedAt(pos))
             if (!own) HoldArt.chargeRing(c, cbx, cby, cr, ch, charged)
@@ -906,6 +972,15 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         if (sw > 0f) next = min(next, 33L)
         if (tm > 0f || HoldCast.takeover.morphing(now)) next = min(next, HoldCast.takeover.morphNextMs(now))
         return next
+    }
+
+    /** fix/hold-ring-full THE BEAT: the complete charge ring round a still copy of the badge at ([x], [y]) radius [r], at alpha [a] */
+    private fun holdBeat(c: Canvas, x: Float, y: Float, r: Float, icon: android.graphics.Bitmap?, a: Float, filter: android.graphics.ColorFilter? = null) {
+        val lr = 2.2f * r
+        val s = if (a < 1f) c.saveLayerAlpha(x - lr, y - lr, x + lr, y + lr, (255 * a).toInt()) else -1
+        HoldArt.badge(c, x, y, r, icon, -1f, lit = true, filter = filter)
+        HoldArt.chargeRing(c, x, y, r, 1f, true)
+        if (s >= 0) c.restoreToCount(s)
     }
 
     /** feat/hold-morph: the morph over the tap's slot at [src] on layer [li] now (0 = none: the tap as ever) - only where a takeover's
@@ -1207,6 +1282,9 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     private val fightCt = HashMap<Int, Int>()
     private fun fightStateOf(fb: Btn?, src: Int): St? {
         if (fb != null && isRadialCmd(fb)) return fightStates[fb.id]             // q9: a spell radial's command: its shown spell's
+        // the 1667 review: the face wearing the In melee spell takes THAT spell's state by its id (hudS.fs lists the In melee spells:
+        // PadMap's padMapFightSpells, m240), as a hold's badge does - it was drawn with none (never tinted), and never the press's
+        if (fb != null && fb.swapped) return fb.id.takeIf { it > 0 }?.let { fightStates[it] }
         if (fb == null || fb.k != "spell") return null
         val ti = trigBtns.indexOfFirst { it === fb }
         if (ti >= 0) return trigFights?.get(ti)?.second?.takeIf { it > 0 }?.let { fightStates[it] }
@@ -1771,6 +1849,18 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     init { context.atHostEnd(MemWatch.source("cast") { swirlCache.values.sumOf { it.byteCount.toLong() } + iconReady.values.sumOf { it.byteCount.toLong() } }) }
 
     /** the companion mark on a "DS Bar" slot: a dark gold-rimmed disc with two small stacked screens in it */
+    /** p75: the melee / range swap's mark (the Controller room's badge, small): a dark disc, a gold dashed reach ring, the foe's red dot */
+    private val swapDash = android.graphics.DashPathEffect(floatArrayOf(3f, 2.4f), 0f)
+    private fun drawSwapMark(c: Canvas, cx: Float, cy: Float, r: Float) {
+        pFill.color = Color.argb(230, 20, 16, 10)
+        c.drawCircle(cx, cy, r, pFill)
+        pStroke.color = Theme.gold; pStroke.strokeWidth = max(1f, r * 0.14f)
+        pStroke.pathEffect = swapDash
+        c.drawCircle(cx, cy, r * 0.7f, pStroke)
+        pStroke.pathEffect = null
+        pFill.color = Color.rgb(200, 50, 36)
+        c.drawCircle(cx + r * 0.16f, cy - r * 0.1f, r * 0.24f, pFill)
+    }
     private fun drawDsMark(c: Canvas, cx: Float, cy: Float, r: Float) {
         pFill.color = Color.argb(230, 20, 16, 10)
         c.drawCircle(cx, cy, r, pFill)
@@ -2587,7 +2677,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         val li = layer
         if (li >= STATE_LAYERS || pos !in 0 until 8) return -1
         val src = srcOf[pos]
-        val fb = partyOverride(h, src) ?: dpadFightOverride(li, src) ?: roomOverride(li, src) ?: fightOverride(li, src) ?: trigFightOverride(li, src) ?: commandOverride(li, src) ?: fishOverride(li, src)
+        val fb = partyOverride(h, src) ?: swapOverride(li, src) ?: dpadFightOverride(li, src) ?: roomOverride(li, src) ?: fightOverride(li, src) ?: trigFightOverride(li, src) ?: commandOverride(li, src) ?: fishOverride(li, src)
         if (fb != null) return -1
         return h.layers[li][src]?.c ?: -1
     }
@@ -2804,7 +2894,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         var flashing = false
         for (pos in 0 until 8) {
             val src = srcOf[pos]                 // drawn at slot pos, taken from Blizzard position src
-            val fb = dpadFightOverride(li, src) ?: fightOverride(li, src) ?: trigFightOverride(li, src) ?: commandOverride(li, src) ?: fishOverride(li, src)
+            val fb = swapOverride(li, src) ?: dpadFightOverride(li, src) ?: fightOverride(li, src) ?: trigFightOverride(li, src) ?: commandOverride(li, src) ?: fishOverride(li, src)
             val b = fb ?: h.layers[li][src]
             val st = if (fb == null && li < STATE_LAYERS && hasState) state[li][h.indexOfPos[li][src]] else fightStateOf(fb, src)
             // pushed: a touch on the replica, or the PHYSICAL button at this position held
@@ -2823,7 +2913,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             alertSet = if (li < STATE_LAYERS) li + 1 else 0; pos0 = src          // m231: the place drawn (its own alert)
             next = min(next, drawSlot(c, pos, ox + px * k, oy - py * k, pos >= 4,
                 b, st, if (li < STATE_LAYERS) li * 8 + src else -1, now, pressed, flash, null,
-                if (li in 1 until STATE_LAYERS || (fb != null && isRadialCmd(fb))) slotFightCd(li, src, fb, now) else -1f))      // tcd1: the trigger layers' cooldowns; q9 a radial's
+                if (li in 1 until STATE_LAYERS || (fb != null && (isRadialCmd(fb) || fb.swapped))) slotFightCd(li, src, fb, now) else -1f))      // tcd1: the trigger layers' cooldowns; q9 a radial's; the 1667 review: an In melee spell's own
             alertSet = 0
         }
         if (trig) drawTriggers(c, li, now, false)
@@ -2963,7 +3053,8 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
                          st: St?, memKey: Int, now: Long, pressed: Boolean, flash: Float,
                          keyText: String?, fightCd: Float = -1f): Long {
         val next = drawSlot0(c, pos, cx, cyIn, circle, b, st, memKey, now, pressed, flash, keyText, fightCd)
-        if (b?.holdBack == true && !drawCollapsed && keyText == null) drawHoldBack(c, cx, cyIn, b.p)  // m232: B's hold badge: the red Home swirl
+        if (b?.holdBack == true && !drawCollapsed && keyText == null && bBackDt()) drawBackDt(c, cx, cyIn, b.p)   // m242: ... on a double tap
+        if (b?.holdBack == true && !drawCollapsed && keyText == null) return min(next, drawHoldBack(c, cx, cyIn, b.p))  // m232: B's hold badge: the red Home swirl
         return next
     }
     private fun drawSlot0(c: Canvas, pos: Int, cx: Float, cyIn: Float, circle: Boolean, b: Btn?,
@@ -3007,7 +3098,9 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         // check - while the buff was missing at the fight's start (SkillAlert)
         if (!empty && b != null) {
             val sid = if (b.rk > 0) b.rk else if (b.k == "spell") b.id else 0
-            val usable = st == null || st.u == 1; val cooling = st != null && st.cd == 1
+            // the 1667 review: the In melee spell's face is ready by ITS state ([fightStateOf]) and its own cooldown ([swapCdLeft]), as
+            // a hold's badge is - never its Press's
+            val usable = st == null || st.u == 1; val cooling = (st != null && st.cd == 1) || (b.swapped && fightCd > 0f)
             // m231 each button its own: a controller place's own look (the band's layer and position). The side (test 1636): the big
             // face wears its PRESS's look only - a hold's look is its small circle's ([drawHold]); not a place (a takeover's face, a legacy
             // key): none - never by spell (another button with the same spell is not this one)
@@ -3080,9 +3173,13 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
             next = min(next, 33L)
             cdLeftS = fcLeftMs / 1000.0; cdTotS = fcDurMs / 1000.0                    // its helper said them as it answered
         }
-        // COOLDOWN NUMBERS (CastSettings.cdNumbers, off by default): the seconds over a cooling button - not the GCD's, not an empty or
-        // unusable one; the words kept by CdNumbers, the redraws the sweep's own
-        val cdWords = if (cdLeftS > 0.0 && !empty && (st == null || st.u == 1) && CastSettings.cdNumbers) CdNumbers.words(cdLeftS, cdTotS) else null
+        // issue 720: the button's OWN cooldown runs (the add-on's cd bit - never the GCD - or a fight face's): a reactive spell (Revenge)
+        // reads not usable all through it, and the grey under the sweep hid the cooldown - while it runs the icon is drawn as a cooling
+        // usable spell (CoolingLook)
+        val ownCooling = !empty && ((st != null && st.cd == 1) || fightCd > 0f)
+        // COOLDOWN NUMBERS (CastSettings.cdNumbers, off by default): the seconds over a cooling button - not the GCD's, not an empty
+        // one; since issue 720 an unusable one cooling its own cooldown too; the words kept by CdNumbers, the redraws the sweep's own
+        val cdWords = if (cdLeftS > 0.0 && CoolingLook.numbers(ownCooling, CastSettings.cdNumbers)) CdNumbers.words(cdLeftS, cdTotS) else null
 
         // ---- content
         if (empty) {
@@ -3092,7 +3189,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
                 shape(c, cx, cy, half * 0.36f, corner * 0.5f, circle, pStroke)
             }
         } else if (b != null) {
-            val usable = st == null || st.u == 1
+            val usable = st == null || CoolingLook.usable(st.u, ownCooling)     // issue 720: cooling its own cooldown = drawn usable
             val mana = st != null && st.m == 1
             val filter: ColorFilter? = when {
                 mana -> if (dim) cfManaDim else cfMana
@@ -3260,6 +3357,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         // its page arrows): the press goes to Party mode / the room there, never to the slot's macro or our overlay on it
         val over = memKey >= 0 && overMacro?.contains(memKey) == true && !(drawCollapsed && keyText == null) && overSlotDrawn(b)
         if (over) UiKit.overMark(c, cx - iconHalf * 0.62f, cy + iconHalf * 0.62f, iconHalf * 0.36f)
+        else if (b != null && b.swapped && !(drawCollapsed && keyText == null)) drawSwapMark(c, cx - iconHalf * 0.62f, cy + iconHalf * 0.62f, iconHalf * 0.34f)
         else if (b != null && b.ds) drawDsMark(c, cx - iconHalf * 0.62f, cy + iconHalf * 0.62f, iconHalf * 0.34f)
         // #471 the rank badge, top LEFT (the glyph is top right, a reagent count bottom right, the DS mark a macro's): a ranked spell only
         if (b != null && !empty && (b.k == "spell" || isRadialCmd(b)) && !(drawCollapsed && keyText == null)) SpellRanks.of(if (b.rk > 0) b.rk else b.id)?.let { rb ->
@@ -3835,7 +3933,7 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         val src = srcOf[pos]
         // in a fight a D-pad In-combat spell beats DS Forever's layout picture (that press casts it)
         // PARTY MODE first (PARTY_BUILD.md 4.3): its pictures beat every other override while it is on
-        val fb = partyOverride(h, src) ?: dpadFightOverride(li, src) ?: roomOverride(li, src) ?: fightOverride(li, src) ?: trigFightOverride(li, src) ?: commandOverride(li, src) ?: fishOverride(li, src)
+        val fb = partyOverride(h, src) ?: swapOverride(li, src) ?: dpadFightOverride(li, src) ?: roomOverride(li, src) ?: fightOverride(li, src) ?: trigFightOverride(li, src) ?: commandOverride(li, src) ?: fishOverride(li, src)
         if (fb != null && fb.icon > 0 && fb.shader == null) resolve(fb, pos >= 4)   // built now, at this frame's scale
         val b = fb ?: h.layers[li][src]
         val st = if (fb == null && li < STATE_LAYERS && hasState) state[li][h.indexOfPos[li][src]] else fightStateOf(fb, src)
@@ -5093,13 +5191,51 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
     /** m232 B BOUND: under B's binding the cue that its hold is Back ("Hold B Back", where B's red Back showed) */
     /** m232 B BOUND (the user on test 1634: "For the hold b back it should show the little red home spiral as its hold icon"): B's hold
      *  badge, as any button's hold spell wears it ([drawSetHold]'s corner and size), with the bar Home button's red swirl in it */
-    private fun drawHoldBack(c: Canvas, cx: Float, cy: Float, drawn: Int) {
+    /** fix/hold-ring-full (test 1668; the user on 1667: "the charging hold effect is missing on the B button"): B's charge ring round its
+     *  swirl while B's press is kept for its hold (HoldCast.watch: the holdmap's bare:7, B's Back on HOLD - a double tap draws none, the
+     *  watch's own check), filling to the moment letting go surely runs Back, full ("charged") from there while held, gone AT the
+     *  release (the 1668 review: no beat after it). Its big face never changes (Back is no spell: no takeover is drawn). The ms to the
+     *  next frame it needs */
+    private fun drawHoldBack(c: Canvas, cx: Float, cy: Float, drawn: Int): Long {
         val s = c.save()
         c.translate(cx, cy)
         val iconHalf = 38f * k / 2f - 3f * k
         val (ox, oy) = HoldArt.outer(drawn)
-        HoldArt.badge(c, ox * 0.703f * iconHalf, oy * 0.581f * iconHalf, 0.486f * iconHalf, HoldArt.bBackIcon(), -1f, lit = false)
+        val bx = ox * 0.703f * iconHalf; val by = oy * 0.581f * iconHalf; val br = 0.486f * iconHalf
+        val w = HoldCast.watch
+        val up = SystemClock.uptimeMillis()
+        val pos = HoldRelease.posOfCtl(HoldRelease.B)
+        // the 1668 review: only while B is HELD - gone at the release (no beat after it: Back has run, nothing is left to show), and
+        // full ("charged") while still held after B's own fire at F (its Back ran then)
+        val mine = w.pressedAt(pos) >= 0L && !w.waiting(pos, up)               // (let go and waiting for its fire: up, gone)
+        val fh = mine && w.firedHeld(pos)
+        val ch = if (!mine) -1f else if (fh) 1f else w.charge(pos, up)
+        HoldArt.badge(c, bx, by, br, HoldArt.bBackIcon(), -1f, lit = ch >= 0f)
+        if (ch >= 0f) HoldArt.chargeRing(c, bx, by, br, ch, fh || w.charged(pos, up))
         c.restoreToCount(s)
+        return if (mine) 16L else Long.MAX_VALUE
+    }
+
+    /** PadMap m242 B'S BACK ON A DOUBLE TAP (the user, 2026-12-14: "I want to be able to change the B buttons back from hold to double tap
+     *  as an option"): the holdmap's md says the bare B's Back is a double tap now (fights and Party mode: [HoldCast.modes], bare:7 d 1) */
+    private fun bBackDt(): Boolean = HoldCast.modes[HoldCast.key(0, 7)]?.dbl == true
+    private val pBDt = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = android.graphics.Typeface.DEFAULT_BOLD }
+    /** m242: B's cue on a double tap ([DT_B_BACK]: "2x" beside the red swirl badge - double-tap B for Back), never a ring there */
+    private fun drawBackDt(c: Canvas, cx: Float, cy: Float, drawn: Int) {
+        val iconHalf = 38f * k / 2f - 3f * k
+        val (ox, oy) = HoldArt.outer(drawn)
+        val r = 0.486f * iconHalf
+        val bx = cx + ox * 0.703f * iconHalf
+        val by = cy + oy * 0.581f * iconHalf
+        val word = Tr.t(DT_B_BACK)
+        pBDt.textSize = r * 1.15f
+        // left of the badge (below it runs off the band's bottom), its middle on the badge's
+        val tx = bx - r - pBDt.measureText(word) / 2f - 2f * k
+        val ty = by + pBDt.textSize * 0.36f
+        pBDt.style = Paint.Style.STROKE; pBDt.strokeWidth = 2.6f * k / 3f + 1.5f; pBDt.color = 0xFF14100C.toInt()
+        c.drawText(word, tx, ty, pBDt)
+        pBDt.style = Paint.Style.FILL; pBDt.color = Theme.parchment
+        c.drawText(word, tx, ty, pBDt)
     }
 
     /** the controller reader is down: a small crossed-out pad, top right */
@@ -5223,6 +5359,8 @@ class CastView(context: Context, private val onCast: (String) -> Unit) : View(co
         private const val STATE_LAYERS = 4
         /** m232: B's cue under its binding, and how far below the slot's middle it sits (dp before k) */
         const val HOLD_B_BACK = "Hold B Back"
+        /** PadMap m242: B's cue when its Back is a double tap (two taps: Back) */
+        const val DT_B_BACK = "2x"
         private val LAYER_KEYS = arrayOf("n", "lt", "rt", "lr", "fr", "ho", "sc")
 
         // ActionBarStyles.lua, expanded bar: D-pad squares 40u (L, U, R, D), face circles 38u (L, T, R, B)

@@ -80,15 +80,28 @@ enum class EditStop {
     /** HOME'S BAGS WIDGET (a player, relayed 2026-12-08: "user has requested a new home screen widget that acts as bags"; [HomeBags]): a
      *  widget like the damage meter - A lifts it, Left / Right carry it to the foot of the chat's or the map's column, A drops, B puts it
      *  back; a finger drags it; X its menu (Place). Off Home until "+" adds it; the trash takes it. One size (no Y) */
-    BAGS;
+    BAGS,
+    /** HOME'S TRACK PAD WIDGET (issue 552; the user 2026-12-13: "The track pad should be a new home widget"; [HomeTrackpadView]): as the
+     *  Bags widget - the foot of the chat's or the map's column - with S / M / L (Y; X its menu: Place, Size). Off Home until "+" adds it */
+    TRACKPAD,
+    /** MORE BARS (issue 653; the user, 2026-12-15: "We would need a setting to turn them on and then menus support for them"): tap-to-cast
+     *  bars 2 and 3 - a widget each while More bars covers it and its tab places it: X its menu (Place, Edit slots), the trash takes it
+     *  off THIS tab ("+" offers it back). Resume of 653 (the brief's item 2): lifted and dragged as bar 1 is - a column's top or foot,
+     *  across at the top or the foot; its menu's Place and edge rows as bar 1's ([HomeEditModel.nextDock] / [HomeEditModel.dockUnder]) */
+    CAST_X2, CAST_X3;
+    /** MORE BARS: the More bar (2 / 3) this stop is, else 0 */
+    val xbar: Int get() = when (this) { CAST_X2 -> 2; CAST_X3 -> 3; else -> 0 }
     /** one of the top bar's pieces (the band's own left-to-right walk: [HomeEditModel.BAND_ORDER]) */
     val band: Boolean get() = this == PAD_PEN || this == FACE_PEN || this == LOOK || this == EXTRAS || this == FIGHT_PEN
     /** a widget a finger or A can lift and dock elsewhere */
-    val movable: Boolean get() = this == CHAT || this == MAP || this == QUEST || this == CAST || this == PARTY || this == METER || this == BUFFS || this == BAGS
+    val movable: Boolean get() = this == CHAT || this == MAP || this == QUEST || this == CAST || this == PARTY || this == METER || this == BUFFS || this == BAGS || this == TRACKPAD ||
+        this == CAST_X2 || this == CAST_X3
     /** a widget with the red X chip (it can be taken off Home and brought back with "+") */
-    val removable: Boolean get() = this == QUEST || this == CAST || this == CHAT || this == PARTY || this == METER || this == BUFFS || this == BAGS
+    val removable: Boolean get() = this == QUEST || this == CAST || this == CHAT || this == PARTY || this == METER || this == BUFFS || this == BAGS || this == TRACKPAD ||
+        this == CAST_X2 || this == CAST_X3
     /** a widget with a menu (X; on the room bar X hides the room under the cursor instead) */
-    val hasMenu: Boolean get() = this == CHAT || this == MAP || this == QUEST || this == CAST || this == PARTY || this == METER || this == BUFFS || this == BAGS || this == PAD_PEN ||
+    val hasMenu: Boolean get() = this == CHAT || this == MAP || this == QUEST || this == CAST || this == PARTY || this == METER || this == BUFFS || this == BAGS || this == TRACKPAD ||
+        this == CAST_X2 || this == CAST_X3 || this == PAD_PEN ||
         this == FACE_PEN || this == FIGHT_PEN || this == PARTY_PEN
     /** a pencil: its menu is a speech bubble popping out of its part (the band's pieces, the party list's) */
     val pencil: Boolean get() = this == PAD_PEN || this == FACE_PEN || this == FIGHT_PEN || this == PARTY_PEN
@@ -105,10 +118,15 @@ enum class EditStop {
         BUFFS -> HomeEditMotion.BUFFS
         TRASH -> HomeEditMotion.TRASH
         BAGS -> HomeEditMotion.BAGS
+        TRACKPAD -> HomeEditMotion.TRACKPAD
+        // MORE BARS: the two keys left under HomeEditMotion.KEYS after the Track Pad's
+        CAST_X2 -> HomeEditMotion.CAST_X2
+        CAST_X3 -> HomeEditMotion.CAST_X3
     }
     /** the tag drawn on its dashed frame (terse: the widget's name; the bar's rooms none) */
     val tag: String get() = when (this) {
-        CHAT -> "Chat"; MAP -> "Map"; QUEST -> "Quest"; CAST -> "Tap-to-cast"; PARTY -> "Party"; METER -> "Meter"; BUFFS -> "Buffs"; BAGS -> "Bags"
+        CHAT -> "Chat"; MAP -> "Map"; QUEST -> "Quest"; CAST -> "Tap-to-cast"; PARTY -> "Party"; METER -> "Meter"; BUFFS -> "Buffs"; BAGS -> "Bags"; TRACKPAD -> "Track Pad"
+        CAST_X2 -> "Tap-to-cast bar 2"; CAST_X3 -> "Tap-to-cast bar 3"
         else -> ""
     }
 }
@@ -311,7 +329,9 @@ class HomeEditModel(
     val plusShown: Boolean get() = true
     /** the picker's list (HOME MODULES: every module but the map, on Home or not - HomeModules.picker; the party list while Party mode
      *  is allowed) */
-    val picker: List<HomeModules.Entry> get() = HomeModules.picker(partyTabShown, page)
+    val picker: List<HomeModules.Entry> get() = HomeModules.picker(partyTabShown, page).filter { it.stop.xbar == 0 || moreBarsOffered }
+    /** MORE BARS: the add-on has bars 2 and 3 (its castbar document's xl; the host's): else "+" offers neither, whatever the record holds */
+    var moreBarsOffered: Boolean = true
     /** the modules off Home now (the picker's "Off Home" cards; the old Add tray's list) */
     val removed: List<EditStop> get() = picker.map { it.stop }.filter { !HomeModules.onHome(it, page) }
     /** HOME MODULES: the lifted widget hovers over the trash (the pad: Up at its ladder's top; a finger: [Drag.overTrash]) - A drops it
@@ -335,6 +355,8 @@ class HomeEditModel(
         object EditSlots : Fx()
         /** the chat's filters: the Chat room's checklist (edit mode waits there as for the slots) */
         object Filters : Fx()
+        /** MORE BARS: More bar [bar]'s slots - the Controller room's Tap-to-cast page on that bar (page-4 code 15, operand 30) */
+        data class EditSlotsBar(val bar: Int) : Fx()
         /** refused (a dimmed choice, Fighter before phase 3): one red pulse on the stop */
         data class Refuse(val stop: EditStop?) : Fx()
         /** the lift changed (scale 1.0 <-> LIFT_SCALE, the shadow: HomeEditMotion's spring) */
@@ -745,6 +767,15 @@ class HomeEditModel(
                     else castLadder(l.cast, d < 0)
                 if (to == null || to == l.cast) null else l.copy(cast = to)
             }
+            // MORE BARS (resume of 653): a More bar as bar 1 - Left / Right the column on that side (its edge kept), Up / Down its ladder
+            // ([xLadder], no wrap)
+            EditStop.CAST_X2, EditStop.CAST_X3 -> {
+                val cur = l.xdock(s.xbar)
+                if (cur == HomeLayout.XDock.OFF) return null
+                val to = if (horizontal) cur.withColumn(if (side == l.chatSide) HomeModule.CHAT else HomeModule.MAP)
+                    else xLadder(cur, d < 0, l.cast.column ?: barColumn)
+                if (to == null || to == cur) null else l.withXdock(s.xbar, to)
+            }
             // the party list: Left / Right the column on that side (its edge kept), Up / Down the top or the foot of its column (no wrap)
             EditStop.PARTY -> {
                 val to = if (horizontal) l.party.withColumn(if (side == l.chatSide) HomeModule.CHAT else HomeModule.MAP) else l.party.withTop(d < 0)
@@ -759,6 +790,13 @@ class HomeEditModel(
             // the Bags widget: as the damage meter - Left / Right the foot of the column on that side
             EditStop.BAGS -> {
                 val m = l.mod(HomeLayout.ModId.BAGS) ?: return null
+                if (!horizontal || l.chatOff) return null
+                val to = HomeLayout.ModDock.foot(if (side == l.chatSide) HomeModule.CHAT else HomeModule.MAP)
+                if (to == m.dock) null else l.withMod(m.id, m.copy(dock = to))
+            }
+            // the Track Pad widget: as the Bags widget
+            EditStop.TRACKPAD -> {
+                val m = l.mod(HomeLayout.ModId.TRACKPAD) ?: return null
                 if (!horizontal || l.chatOff) return null
                 val to = HomeLayout.ModDock.foot(if (side == l.chatSide) HomeModule.CHAT else HomeModule.MAP)
                 if (to == m.dock) null else l.withMod(m.id, m.copy(dock = to))
@@ -840,6 +878,17 @@ class HomeEditModel(
         HomeLayout.CastDock.OFF -> null
     }
 
+    /** MORE BARS: a More bar's Up / Down ladder (no wrap), bar 1's ([castLadder]) with With bar 1 where Split is: Across at the top <->
+     *  Above x <-> Under x <-> Across <-> With bar 1; from Across (either edge) into a column: [col] (bar 1's column, else the chat's) */
+    fun xLadder(c: HomeLayout.XDock, up: Boolean, col: HomeModule): HomeLayout.XDock? = when (c) {
+        HomeLayout.XDock.ACROSS_TOP -> if (up) null else HomeLayout.XDock.ABOVE_CHAT.withColumn(col)
+        HomeLayout.XDock.ABOVE_CHAT, HomeLayout.XDock.ABOVE_MAP -> if (up) HomeLayout.XDock.ACROSS_TOP else c.withTop(false)
+        HomeLayout.XDock.UNDER_CHAT, HomeLayout.XDock.UNDER_MAP -> if (up) c.withTop(true) else HomeLayout.XDock.ACROSS
+        HomeLayout.XDock.ACROSS -> if (up) HomeLayout.XDock.UNDER_CHAT.withColumn(col) else HomeLayout.XDock.WITH
+        HomeLayout.XDock.WITH -> if (up) HomeLayout.XDock.ACROSS else null
+        HomeLayout.XDock.OFF -> null
+    }
+
     /** Y: the widget's size step (chat / map width, the card folded, the bar's slots; the band's rest look is Settings') */
     fun sizeStep(s: EditStop): List<Fx> = when (s) {
         EditStop.CHAT -> change(page.copy(chatShare = SHARES[(SHARES.indexOf(page.chatShare) + 1) % SHARES.size]), Motion.MODULE_OPEN)
@@ -852,8 +901,8 @@ class HomeEditModel(
         EditStop.CAST -> if (page.cast == HomeLayout.CastDock.OFF || !tab.fight) emptyList()
             else change(page.copy(grow = !page.grow), Motion.MODULE_OPEN)
         // HOME MODULES: the new modules' S -> M -> L (a line in the party list or the chat is one size: refused)
-        EditStop.BUFFS, EditStop.METER -> {
-            val id = if (s == EditStop.BUFFS) HomeLayout.ModId.BUFFS else HomeLayout.ModId.METER
+        EditStop.BUFFS, EditStop.METER, EditStop.TRACKPAD -> {
+            val id = when (s) { EditStop.BUFFS -> HomeLayout.ModId.BUFFS; EditStop.TRACKPAD -> HomeLayout.ModId.TRACKPAD; else -> HomeLayout.ModId.METER }
             val m = if (id == HomeLayout.ModId.BUFFS) page.buffs else page.mod(id)
             val sizes = m?.let { id.sizes(it.dock) }.orEmpty()
             if (m == null || sizes.size < 2) listOf(Fx.Refuse(s))
@@ -989,6 +1038,9 @@ class HomeEditModel(
             // HOME MODULES: a new module's size (S / M / L) and the Buffs module's place
             K_BAGS_PLACE -> l.mod(HomeLayout.ModId.BAGS)?.let { m -> change(l.withMod(m.id, m.copy(dock = HomeLayout.ModDock.foot(
                 if (k == 0) HomeModule.CHAT else HomeModule.MAP))), Motion.MODULE_OPEN) } ?: emptyList()
+            K_TRACKPAD_PLACE -> l.mod(HomeLayout.ModId.TRACKPAD)?.let { m -> change(l.withMod(m.id, m.copy(dock = HomeLayout.ModDock.foot(
+                if (k == 0) HomeModule.CHAT else HomeModule.MAP))), Motion.MODULE_OPEN) } ?: emptyList()
+            K_TRACKPAD_SIZE -> l.mod(HomeLayout.ModId.TRACKPAD)?.let { m -> change(l.withMod(m.id, m.copy(size = HomeLayout.ModSize.values()[k])), Motion.MODULE_OPEN) } ?: emptyList()
             K_METER_SIZE -> l.mod(HomeLayout.ModId.METER)?.let { m -> change(l.withMod(m.id, m.copy(size = HomeLayout.ModSize.values()[k])), Motion.MODULE_OPEN) } ?: emptyList()
             K_CARD_SIZE -> change(l.copy(cardSize = HomeLayout.ModSize.values()[k]), Motion.MODULE_OPEN)
             // HOME DOCKS: the card's place one step along [HomeWidgetMenus.CARD_STEPS] (k 0 = back, 1 = on), the places of a column or a
@@ -1014,10 +1066,27 @@ class HomeEditModel(
             K_GROW -> change(l.copy(grow = k == 0), Motion.MODULE_OPEN)
             BottomTiles.COMBAT -> HomeWidgetMenus.COMBAT_BARS.getOrNull(k)?.let { fightPick(l.copy(fight = it), fight = true) } ?: emptyList()
             BottomTiles.FIGHT_CAST -> HomeLayout.FightCast.values().getOrNull(k)?.let { fightPick(l.copy(fightCast = it), fight = false) } ?: emptyList()
-            K_SLOTS -> { menu = null; listOf(Fx.EditSlots) }
+            K_SLOTS -> { menu = null; if (s.xbar > 1) listOf(Fx.EditSlotsBar(s.xbar)) else listOf(Fx.EditSlots) }
+            // MORE BARS: a More bar's place on this tab, and how many More bars (shared by the tabs: HomeLayout.withMoreBars)
+            // (Chat / Map / Across keep the bar's edge, as bar 1's Place row; resume of 653)
+            K_XPLACE -> if (s.xbar > 1) HomeWidgetMenus.X_DOCKS.getOrNull(k)?.let { d0 ->
+                val cur = l.xdock(s.xbar)
+                val d = d0.column?.let { cur.withColumn(it) } ?: if (d0 == HomeLayout.XDock.ACROSS) d0.withTop(cur.top) else d0
+                change(l.withXdock(s.xbar, d), Motion.MODULE_OPEN).also { offed(s, s, d == HomeLayout.XDock.OFF) } } ?: emptyList() else emptyList()
+            K_XEDGE -> if (s.xbar > 1) change(l.withXdock(s.xbar, l.xdock(s.xbar).withTop(k == 0)), Motion.MODULE_OPEN) else emptyList()
+            K_MORE_BARS -> moreBars(k)
             K_FILTERS -> { menu = null; listOf(Fx.Filters) }
             else -> listOf(Fx.Press(r.key, k))
         }
+    }
+
+    /** MORE BARS: [n] More bars (0-2) for the whole record (the switch is the character's, not a tab's): a bar newly covered and Off on
+     *  every tab goes next to bar 1 on the In combat tab ([HomeLayout.withMoreBars]); lowered, the docks are kept for next time */
+    private fun moreBars(n: Int): List<Fx> {
+        val rec = draft.withMoreBars(n)
+        if (rec == draft) return emptyList()
+        draft = rec
+        return listOf(Fx.Relay(Motion.MODULE_OPEN), Fx.Press(K_MORE_BARS, n))
     }
 
     /** fix round 1: the widget [w] turned Off from its OWN menu ([s] = w): the menu closes and the cursor goes where remove() puts it
@@ -1110,7 +1179,7 @@ class HomeEditModel(
         if (s == null || parked) return emptyList()
         if (HomeModules.onHome(s, page)) { cursor = s; return emptyList() }
         val fx = addBack(s)
-        if (fx.isEmpty()) return fx
+        if (fx.isEmpty() || !s.movable) return fx
         return fx + lift(s)
     }
 
@@ -1122,6 +1191,8 @@ class HomeEditModel(
         sheet = null
         val l = page
         val fx = when (s) {
+            // MORE BARS: back next to bar 1 on this tab (only while More bars covers it: the picker offers it then)
+            EditStop.CAST_X2, EditStop.CAST_X3 -> if (draft.moreBars >= s.xbar - 1) change(l.withXdock(s.xbar, HomeLayout.XDock.WITH), Motion.MODULE_OPEN) else emptyList()
             EditStop.CAST -> change(l.copy(cast = lastCast), Motion.MODULE_OPEN)
             EditStop.QUEST -> change(l.copy(card = if (l.chatOff && lastCard == HomeLayout.CardDock.ABOVE_CHAT) HomeLayout.CardDock.ON_MAP else lastCard), Motion.MODULE_OPEN)
             EditStop.CHAT -> change(l.copy(chatOff = false), Motion.MODULE_OPEN)
@@ -1132,6 +1203,9 @@ class HomeEditModel(
                 HomeLayout.ModDock.foot(if (l.chatOff) HomeModule.MAP else HomeModule.CHAT), HomeLayout.ModSize.M)), Motion.MODULE_OPEN)
             // the Bags widget: as the damage meter, at the chat's foot (the map's, the chat off)
             EditStop.BAGS -> change(l.withMod(HomeLayout.ModId.BAGS, HomeLayout.Mod(HomeLayout.ModId.BAGS,
+                HomeLayout.ModDock.foot(if (l.chatOff) HomeModule.MAP else HomeModule.CHAT), HomeLayout.ModSize.M)), Motion.MODULE_OPEN)
+            // the Track Pad widget: as the Bags widget, at size M
+            EditStop.TRACKPAD -> change(l.withMod(HomeLayout.ModId.TRACKPAD, HomeLayout.Mod(HomeLayout.ModId.TRACKPAD,
                 HomeLayout.ModDock.foot(if (l.chatOff) HomeModule.MAP else HomeModule.CHAT), HomeLayout.ModSize.M)), Motion.MODULE_OPEN)
             else -> emptyList()
         }
@@ -1158,6 +1232,7 @@ class HomeEditModel(
         // HOME MODULES (the owner's pick "All except the map"): the chat, the party list and the new modules leave Home too
         val l = page
         val fx = when (s) {
+            EditStop.CAST_X2, EditStop.CAST_X3 -> change(l.withXdock(s.xbar, HomeLayout.XDock.OFF), Motion.MODULE_OPEN)   // (Off on THIS tab)
             EditStop.CAST -> change(l.copy(cast = HomeLayout.CastDock.OFF), Motion.MODULE_OPEN)
             EditStop.QUEST -> change(l.copy(card = HomeLayout.CardDock.OFF), Motion.MODULE_OPEN)
             EditStop.CHAT -> change(l.copy(chatOff = true), Motion.MODULE_OPEN)
@@ -1165,6 +1240,7 @@ class HomeEditModel(
             EditStop.BUFFS -> change(l.withBuffsOff(true), Motion.MODULE_OPEN)    // (HOME DOCKS: the map shows no aura rows then)
             EditStop.METER -> change(l.withMod(HomeLayout.ModId.METER, null), Motion.MODULE_OPEN)
             EditStop.BAGS -> change(l.withMod(HomeLayout.ModId.BAGS, null), Motion.MODULE_OPEN)
+            EditStop.TRACKPAD -> change(l.withMod(HomeLayout.ModId.TRACKPAD, null), Motion.MODULE_OPEN)
             else -> return dropped + Fx.Refuse(s)
         }
         if (cursor == s) cursor = EditStop.PLUS
@@ -1433,6 +1509,33 @@ class HomeEditModel(
                 }
                 l.copy(cast = dock)
             }
+            // MORE BARS (resume of 653): a More bar as bar 1 - the left / right column (above it in the columns' upper half, under it in
+            // the lower) or across in the middle third (at the top in the upper half; at the foot With bar 1 stays With bar 1)
+            EditStop.CAST_X2, EditStop.CAST_X3 -> {
+                val cur = l.xdock(d.stop.xbar)
+                if (cur == HomeLayout.XDock.OFF) return null
+                val third = geo.w / 6f
+                val b1 = div - third; val b2 = div + third
+                val zone = when (cur.column) {
+                    HomeModule.CHAT -> if (l.chatSide == HomeLayout.Side.LEFT) -1 else 1
+                    HomeModule.MAP -> if (mapSide == HomeLayout.Side.LEFT) -1 else 1
+                    else -> 0
+                }
+                val h = HYSTERESIS_PX
+                val midY = (geo.colTop + geo.colBottom) / 2f
+                val up = when { d.cy < midY - h -> true; d.cy > midY + h -> false; else -> cur.top }
+                val to = when (zone) {
+                    -1 -> if (cx > b2 + h) 1 else if (cx > b1 + h) 0 else -1
+                    1 -> if (cx < b1 - h) -1 else if (cx < b2 - h) 0 else 1
+                    else -> if (cx < b1 - h) -1 else if (cx > b2 + h) 1 else 0
+                }
+                val dock = when (to) {
+                    0 -> if (up) HomeLayout.XDock.ACROSS_TOP else if (cur == HomeLayout.XDock.WITH) cur else HomeLayout.XDock.ACROSS
+                    -1 -> (if (l.chatSide == HomeLayout.Side.LEFT) HomeLayout.XDock.UNDER_CHAT else HomeLayout.XDock.UNDER_MAP).withTop(up)
+                    else -> (if (l.chatSide == HomeLayout.Side.RIGHT) HomeLayout.XDock.UNDER_CHAT else HomeLayout.XDock.UNDER_MAP).withTop(up)
+                }
+                l.withXdock(d.stop.xbar, dock)
+            }
             // the party list: the column under its centre (past the divider by the hysteresis), the top in the columns' upper half, the
             // foot in the lower (the edge kept within the hysteresis)
             EditStop.PARTY -> {
@@ -1450,6 +1553,13 @@ class HomeEditModel(
             // the Bags widget: the foot of the column under its centre, as the damage meter
             EditStop.BAGS -> {
                 val m = l.mod(HomeLayout.ModId.BAGS) ?: return null
+                if (l.chatOff) return null
+                val to = sideOver(if (m.dock.column == HomeModule.CHAT) l.chatSide else mapSide)
+                l.withMod(m.id, m.copy(dock = HomeLayout.ModDock.foot(if (to == l.chatSide) HomeModule.CHAT else HomeModule.MAP)))
+            }
+            // the Track Pad widget: as the Bags widget
+            EditStop.TRACKPAD -> {
+                val m = l.mod(HomeLayout.ModId.TRACKPAD) ?: return null
                 if (l.chatOff) return null
                 val to = sideOver(if (m.dock.column == HomeModule.CHAT) l.chatSide else mapSide)
                 l.withMod(m.id, m.copy(dock = HomeLayout.ModDock.foot(if (to == l.chatSide) HomeModule.CHAT else HomeModule.MAP)))
@@ -1583,7 +1693,8 @@ class HomeEditModel(
         const val K_PLACE = "place"
         /** the stops whose box can go while edit mode is open (the cursor on one is moved by [cursorCheck]) */
         val GONE_CHECKED = setOf(EditStop.QUEST, EditStop.CAST, EditStop.PARTY, EditStop.PAD_PEN, EditStop.FACE_PEN, EditStop.LOOK,
-            EditStop.EXTRAS, EditStop.FIGHT_PEN, EditStop.PARTY_PEN, EditStop.METER, EditStop.BUFFS, EditStop.CHAT, EditStop.BAGS)
+            EditStop.EXTRAS, EditStop.FIGHT_PEN, EditStop.PARTY_PEN, EditStop.METER, EditStop.BUFFS, EditStop.CHAT, EditStop.BAGS, EditStop.TRACKPAD,
+            EditStop.CAST_X2, EditStop.CAST_X3)
         /** the top bar's pieces left to right (P1 - P4): at rest the D-pad's pencil, the Look chip, the extras, the ABXY's pencil; with the
          *  fight preview the D-pad's pencil, the fight pencil, the ABXY's pencil (the Thin row has no extras) */
         val BAND_ORDER = listOf(EditStop.PAD_PEN, EditStop.LOOK, EditStop.FIGHT_PEN, EditStop.EXTRAS, EditStop.FACE_PEN)
@@ -1603,6 +1714,9 @@ class HomeEditModel(
         const val K_BUFFS_PLACE = "buffsplace"
         /** the Bags widget's Place row (the foot of the chat's or the map's column) */
         const val K_BAGS_PLACE = "bagsplace"
+        /** the Track Pad widget's Place and Size rows */
+        const val K_TRACKPAD_PLACE = "trackpadplace"
+        const val K_TRACKPAD_SIZE = "trackpadsize"
         /** the quest card's Size row (ONE S / M / L setting: the page's HomeLayout.cardSize; the map's menu and the card's own) */
         const val K_CARD_SIZE = "cardsize"
         /** HOME DOCKS: the quest card's own menu, its place stepped (− / +) */
@@ -1614,6 +1728,11 @@ class HomeEditModel(
         const val K_CAST_FIGHT = "castfight"
         const val K_CAST_PARTY = "castparty"
         const val K_SLOTS = "slots"
+        /** MORE BARS: a More bar's Place row and bar 1's "More bars" row (None / 1 / 2) */
+        const val K_XPLACE = "xplace"
+        /** MORE BARS (resume of 653): a More bar's edge in its column / across - Above / Below, as bar 1's [K_CAST_EDGE] */
+        const val K_XEDGE = "xedge"
+        const val K_MORE_BARS = "morebars"
         const val K_FILTERS = "filters"
 
         /**
@@ -1706,6 +1825,11 @@ object HomeWidgetMenus {
         val fightCast: HomeLayout.FightCast = HomeLayout.FightCast.BOTTOM, val cc: Int? = null,
         /** the fight preview is on (the party list's bubble's Preview row: Fight) */
         val fightPreview: Boolean = false,
+        /** MORE BARS: the add-on has bars 2 and 3 (the castbar document's xl): the "More bars" row is offered only then (else dimmed,
+         *  "Needs the newer add-on") */
+        val xl: Boolean = false,
+        /** the placed More bars the page found no room for (HomeLayoutSolver.Result.xUnlaid): their Place row's one-line note */
+        val xUnlaid: Set<Int> = emptySet(),
     )
 
     /** the card's Place row (HOME DOCKS, 2026-12-03: every place it may take; terse words) */
@@ -1766,6 +1890,18 @@ object HomeWidgetMenus {
             if (l.cast != HomeLayout.CastDock.OFF && tab.fight)
                 add(MenuRow(HomeEditModel.K_GROW, "Slots", SLOTS_WORDS, if (l.grow) 0 else 1))
             add(MenuRow(HomeEditModel.K_SLOTS, "Edit slots", listOf("Edit slots"), -1, MenuRow.Kind.BUTTON))
+            // MORE BARS (the user's pick 2026-12-15: the switch in "Edit Home + Settings"): how many More bars (the whole record's)
+            add(moreBarsRow(l.moreBars, v.xl))
+        }
+        // MORE BARS: a More bar's place on this tab (Off = the trash's) and its slots
+        EditStop.CAST_X2, EditStop.CAST_X3 -> buildList {
+            val d = l.xdock(s.xbar)
+            add(MenuRow(HomeEditModel.K_XPLACE, "Place", X_WORDS, X_DOCKS.indexOf(d.withTop(false)),
+                note = if (s.xbar in v.xUnlaid) X_UNLAID_NOTE else null))
+            // (resume of 653: the top as bar 1's - a column's place or Across, above or below)
+            if (d.hasEdge) add(MenuRow(HomeEditModel.K_XEDGE, when (d.column) { HomeModule.CHAT -> "Chat"; HomeModule.MAP -> "Map"; else -> "Across" },
+                EDGE_WORDS, if (d.top) 0 else 1))
+            add(MenuRow(HomeEditModel.K_SLOTS, "Edit slots", listOf("Edit slots"), -1, MenuRow.Kind.BUTTON))
         }
         // the party list (after 1518): its column and its edge there, as the bar's Place and edge rows
         EditStop.PARTY -> listOf(
@@ -1782,6 +1918,12 @@ object HomeWidgetMenus {
         EditStop.BAGS -> buildList {
             val m = l.mod(HomeLayout.ModId.BAGS)
             if (!l.chatOff && m != null) add(MenuRow(HomeEditModel.K_BAGS_PLACE, "Place", PARTY_WORDS, if (m.dock.column == HomeModule.CHAT) 0 else 1))
+        }
+        // the Track Pad widget (issue 552): its column (the foot of the chat's or the map's) and its size
+        EditStop.TRACKPAD -> buildList {
+            val m = l.mod(HomeLayout.ModId.TRACKPAD)
+            if (!l.chatOff && m != null) add(MenuRow(HomeEditModel.K_TRACKPAD_PLACE, "Place", PARTY_WORDS, if (m.dock.column == HomeModule.CHAT) 0 else 1))
+            m?.let { add(MenuRow(HomeEditModel.K_TRACKPAD_SIZE, "Size", SIZE_WORDS, it.size.ordinal)) }
         }
         // HOME MODULES: the Buffs module - where (the party list's line, the chat's top line, a column's foot) and its size (S / M / L
         // for a module of its own; a line is one size)
@@ -1827,6 +1969,28 @@ object HomeWidgetMenus {
         EditStop.PARTY_PEN -> partySizingRows(l)
         else -> emptyList()
     }
+    /** MORE BARS: a More bar's places ([HomeEditModel.K_XPLACE]) and their words */
+    val X_DOCKS = listOf(HomeLayout.XDock.OFF, HomeLayout.XDock.WITH, HomeLayout.XDock.UNDER_CHAT, HomeLayout.XDock.UNDER_MAP, HomeLayout.XDock.ACROSS)
+    val X_WORDS = listOf("Off", "With bar 1", "Chat", "Map", "Across")
+    /** "More bars": None / 1 / 2 (bars 2 and 3) */
+    val MORE_BARS_WORDS = listOf("None", "1", "2")
+    const val MORE_BARS_LABEL = "More bars"
+    const val MORE_BARS_NOTE = "Needs the newer add-on"
+    /** a placed More bar with no room on this page (it would squash the chat or the map) */
+    const val X_UNLAID_NOTE = "No room here. Pick another place."
+    /** MORE BARS, outside Edit Home (resume of 653): Settings' More bars line when a placed bar finds no room on Home
+     *  (HomeLayoutSolver.xNoRoom) - else its help line */
+    const val MORE_BARS_HELP = "Up to two more bars. Place them in Edit Home."
+    val X_NO_ROOM_WORDS = mapOf(setOf(2) to "Bar 2 has no room on Home. Move it in Edit Home.",
+        setOf(3) to "Bar 3 has no room on Home. Move it in Edit Home.",
+        setOf(2, 3) to "Bars 2 and 3 have no room on Home. Move them in Edit Home.")
+    /** the line under Settings' More bars row: the add-on's note (no bars 2 and 3), the no-room note, or the help */
+    fun moreBarsLine(xl: Boolean, noRoom: Set<Int>): String =
+        if (!xl) MORE_BARS_NOTE else X_NO_ROOM_WORDS[noRoom.filter { it in 2..CastStripModel.BARS }.toSet()] ?: MORE_BARS_HELP
+    /** the "More bars" row (bar 1's menu, Settings' line): dimmed with its note while the add-on has no bars 2 and 3 */
+    fun moreBarsRow(n: Int, xl: Boolean): MenuRow = MenuRow(HomeEditModel.K_MORE_BARS, MORE_BARS_LABEL, MORE_BARS_WORDS, n.coerceIn(0, 2),
+        enabled = xl, note = if (xl) null else MORE_BARS_NOTE)
+
     /** EDIT TABS: "Combat bars" (the user, 2026-11-24: "toggle top screen or bottom screen or no grow"): Top screen = the Wings (the band
      *  slides up), Bottom screen = the band grows (today's Grow, the default), No grow = today's Same size */
     val COMBAT_BARS = listOf(HomeLayout.FightBand.TOP, HomeLayout.FightBand.GROW, HomeLayout.FightBand.SAME)
@@ -1877,6 +2041,8 @@ object HomeWidgetMenus {
     fun title(s: EditStop): String = when (s) {
         EditStop.CHAT -> "Chat"; EditStop.MAP -> "Map"
         EditStop.QUEST -> "Quest card"; EditStop.CAST -> "Tap-to-cast bar"; EditStop.PARTY -> "Party"; EditStop.METER -> "Damage meter"; EditStop.BUFFS -> "Buffs"; EditStop.BAGS -> "Bags"
+        EditStop.TRACKPAD -> "Track Pad"
+        EditStop.CAST_X2 -> "Tap-to-cast bar 2"; EditStop.CAST_X3 -> "Tap-to-cast bar 3"
         EditStop.PAD_PEN -> "D-pad"; EditStop.FACE_PEN -> "Buttons"; EditStop.FIGHT_PEN -> "Fight"; EditStop.PARTY_PEN -> "Party list"
         else -> ""
     }

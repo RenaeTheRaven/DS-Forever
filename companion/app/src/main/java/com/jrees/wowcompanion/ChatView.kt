@@ -11,6 +11,7 @@ import android.text.Editable
 import android.text.SpannableStringBuilder
 import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -75,6 +76,8 @@ private class Line(o: JSONObject) {
     val out: Boolean = o.optString("dir", "") == "out"
     val me: Boolean = o.optBoolean("me", false)
     val hm: String = o.optString("hm", "")
+    /** issue 716: Chat.lua marked this system line as the answer to the player's own whisper ("No player named ..."): it shows anyway */
+    val bounce: Boolean = o.optBoolean("bounce", false)
     /** what the text links (Chat.lua chat11: items, spells, quests, players), in the order they stand */
     val links: List<ChatLinks.Link> = o.optJSONArray("links")?.let { a ->
         (0 until a.length()).mapNotNull { k ->
@@ -372,9 +375,13 @@ class ChatView(c: Context, @Suppress("UNUSED_PARAMETER") onSend: (String) -> Uni
     /** a pick on Home's pop-up: the room's tab too (they stay in step) */
     fun pickTab(id: String) = openTab(id)
 
-    /** a line of Home's pane shows on the tab open now (All: the checklist) */
-    fun tabShows(ch: String, chan: String, who: String): Boolean =
-        ChatTabs.shows(tabNow(), ch, chan, who) { c, n -> ChatFilter.shows(c, n) }
+    /** a line of Home's pane shows on the tab open now (All: the checklist); issue 716: a [bounce] line also on All / a Whisper tab */
+    fun tabShows(ch: String, chan: String, who: String, bounce: Boolean = false): Boolean =
+        (bounce && bounceShows(tabNow())) || ChatTabs.shows(tabNow(), ch, chan, who) { c, n -> ChatFilter.shows(c, n) }
+
+    /** issue 716: the game's "No player named ..." answer to the player's own whisper shows on All and the Whisper tabs, whatever the
+     *  checklist says (System unticked included); every other system line follows the checklist */
+    private fun bounceShows(tab: ChatTabs.Tab) = tab.kind == ChatTabs.Kind.ALL || tab.kind == ChatTabs.Kind.WHISPER
 
     /** the tabs, the tab open or a dot changed (Home's pane redraws) */
     var onTabs: () -> Unit = {}
@@ -395,7 +402,7 @@ class ChatView(c: Context, @Suppress("UNUSED_PARAMETER") onSend: (String) -> Uni
     // ---- the add-on's half
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private val tips = ChatLinks.Tips<JSONObject>(300)
-    private val stream = ChatStream({ cells, gap -> tapper(cells, gap) })
+    private val stream = ChatStream({ cells, gap -> tapper(cells, gap) }, streaming = { PlayGate.streamingNow() })
     private var notice = ""
     private var noticeUntil = 0L
 
@@ -784,7 +791,7 @@ class ChatView(c: Context, @Suppress("UNUSED_PARAMETER") onSend: (String) -> Uni
 
     /** issue 693: the open tab's lines; the checklist only on All (the owner's pick: a specific tab shows all of its own) */
     private fun lineShows(l: Line, tab: ChatTabs.Tab = tabNow()): Boolean =
-        ChatTabs.shows(tab, l.ch, l.chan, l.who) { ch, chan -> ChatFilter.shows(ch, chan) }
+        (l.bounce && bounceShows(tab)) || ChatTabs.shows(tab, l.ch, l.chan, l.who) { ch, chan -> ChatFilter.shows(ch, chan) }
 
     private fun refill() {
         shown.clear()
@@ -986,6 +993,25 @@ class ChatView(c: Context, @Suppress("UNUSED_PARAMETER") onSend: (String) -> Uni
         openTab("WHISPER:$who")
         viewOpen = false
         if (keyboard && sendEnabled) { setBoard(Board.KEYS); pad.focus = Focus.Field }      // writing to a person: the keyboard
+        afterAct()
+        return true
+    }
+
+    /**
+     * Issue 712: Link in Chat (the Quests room's More, the Bags room's Y): "[name]" into the composer at the caret, on the tab already
+     * open (the player picks General / Guild with the chip as usual). The add-on swaps it for the game's link at Send. [name] is the
+     * game's own (never translated). False (and a word why) when it cannot be typed or there is no room.
+     */
+    fun insertLink(name: String): Boolean {
+        val tok = ChatLinkToken.token(name) ?: run { say("This name can't be typed in chat"); return false }
+        keyboard.caret.sync(typed)
+        val (t, at) = ChatLinkToken.insert(typed, keyboard.caret.at, tok)
+            ?: run { say("No room for the link in this message"); return false }
+        viewOpen = false
+        quickFill = -1
+        if (sendEnabled) { setBoard(Board.KEYS); pad.focus = Focus.Field }
+        keyboard.caret.set(t, at)
+        setTyped(t)
         afterAct()
         return true
     }
@@ -1420,6 +1446,13 @@ class ChatView(c: Context, @Suppress("UNUSED_PARAMETER") onSend: (String) -> Uni
     }
 
     private fun onStream(e: ChatStream.Event) {
+        // issue 708: one WCCHAT line a refusal (reason, type, step, re-types, ms, stream or local; never the text), kept for the report
+        // issue 714: under ProblemReport.CHAT_DIAG_TAG (the one chat tag the report keeps: only this line, codes and numbers), with the
+        // press route at the time (Desktop clicks or touch on the stream) and the last answer heard before the give-up
+        if (e is ChatStream.Event.Refused) stream.lastRefusal?.let { r ->
+            val route = runCatching { ChatRefusals.routeWord(DeskClicks.route()) }.getOrDefault("")
+            runCatching { Log.w(ProblemReport.CHAT_DIAG_TAG, "not sent: " + ChatRefusals.note(r, stream.type, route = route)) }
+        }
         if (talkDone != null) {
             // the hold's own send: the chat it went to (the panel's tab) becomes the last used one; the composer is not touched
             when (e) {
@@ -1468,7 +1501,7 @@ class ChatView(c: Context, @Suppress("UNUSED_PARAMETER") onSend: (String) -> Uni
             "chatt", "chatq" -> stream.heard(ChatStream.Heard(t, msg.optString("op"), msg.optBoolean("ok"),
                 if (msg.has("why")) msg.optString("why") else null, msg.optString("ty", "SAY"),
                 msg.optInt("len", -1), msg.optInt("h", -1), msg.optInt("tlen", -1), msg.optInt("th", -1), msg.optString("into"),
-                if (msg.has("top")) msg.optBoolean("top") else null, msg.optBoolean("cmd", false)))
+                if (msg.has("top")) msg.optBoolean("top") else null, msg.optBoolean("cmd", false), msg.optInt("n", -1)))
             "chatlink" -> {
                 val key = msg.optString("key")
                 val tip = msg.optJSONObject("tip") ?: return

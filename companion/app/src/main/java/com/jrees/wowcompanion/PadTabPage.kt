@@ -122,6 +122,7 @@ class PadTabPage(
         object Uncombat : Thing()       // take a button's combat spell away (its Otherwise spell comes back)
         object Unface : Thing()         // take a base X / Y / A's fight spell away (it is the game's own again in fights)
         object Unhold : Thing()         // p59 HOLD TO CAST: take the button's hold spell away
+        object Unswap : Thing()         // p75 THE MELEE / RANGE SWAP: take the button's swap away
     }
 
     private class Box(val kind: String, val thing: Thing)
@@ -211,7 +212,6 @@ class PadTabPage(
         if (PadInput.isHeld(fresh, PadInput.SLOT_FACE_TOP) && padButton("PAD4") == DOWN_TALK) talkY()
         if (fresh != 0) padLed = true                                   // p74b: the pad leads the pane's buttons now
         if (PadInput.isHeld(fresh, PadInput.SLOT_FACE_LEFT) && padButton("PAD3") == DOWN_MOVE) localFirst(DOWN_MOVE)
-        if (PadInput.isHeld(fresh, PadInput.SLOT_FACE_TOP) && padButton("PAD4") == DOWN_MOVE) localFirst(DOWN_MOVE)   // p74: Y Move on a skill
         if (PadInput.isHeld(fresh, PadInput.SLOT_FACE_RIGHT) && padButton("PAD2") == DOWN_CANCEL) localFirst(DOWN_CANCEL)
     }
 
@@ -226,18 +226,21 @@ class PadTabPage(
         if (chooserList() != null || view == "ds") return null
         if (carryNow() != null) return when (key) { "PAD1" -> DOWN_PLACE; "PAD2" -> DOWN_CANCEL; else -> null }
         if (key == "PAD4" && k.focus == "buttons" && talkKind() != TALK_NONE) return DOWN_TALK          // m170: the talk rows (fights too)
-        // p74 THE SKILLS: A binds the skill under the cursor, Y moves the button's spell; on the buttons A only selects (no X / Y)
+        // p74 THE SKILLS: A binds the skill under the cursor (p75: krow 3 the In melee row's chooser); on the buttons A selects and, p76
+        // (the user, 2026-12-13: "move the move button out of that menu and above the select button before pressing A and put it on x"),
+        // X moves the button; the skills' X / Y do nothing
         if (k.focus == "skills" && !m.combat) {
-            val sk = slotOf(m, shown(), pos)
-            val movable = sk != null && sk.kind != PadMapModel.Kind.NONE && sk.kind != PadMapModel.Kind.FIXED && sk.kind != PadMapModel.Kind.BIND
             return when (key) {
-                "PAD1" -> if (k.krow == 2) (if (holdButtonShown(m)) DOWN_HOLD else null) else DOWN_CHANGE
-                "PAD4" -> if (movable) DOWN_MOVE else null
+                "PAD1" -> if (k.krow == 3) DOWN_SWAP else if (k.krow == 2) (if (holdButtonShown(m)) DOWN_HOLD else null) else DOWN_CHANGE
                 else -> null
             }
         }
         if (k.focus != "buttons" || m.combat) return null
-        if (view == "normal" || view == "combat") return if (key == "PAD1" && padPane(m) == PP_SELECT) DOWN_SELECT else null
+        if (view == "normal" || view == "combat") return when (key) {
+            "PAD1" -> if (padPane(m) == PP_SELECT) DOWN_SELECT else null
+            "PAD3" -> if (xMovable(slotOf(m, shown(), pos))) DOWN_MOVE else null      // (an add-on before p76: nothing, [xMoveOn])
+            else -> null
+        }
         if (toolAt(shown(), pos) != null) return null                                       // p34: the toolbar's
         if (view == "radial") return when (key) { "PAD1" -> DOWN_CHANGE; "PAD3" -> if (radId(pos) != 0) DOWN_MOVE else null; else -> null }   // p16
         val sl = slotOf(m, shown(), pos) ?: return null
@@ -431,7 +434,7 @@ class PadTabPage(
     /** m150 STICK BUTTONS (GitHub #78): L3 / R3 are WoW Defaults' only (In combat, the radial and Party show the eight) */
     private fun sticksShown() = cv() == "normal"
     /** p56: the situation's CONTROLLER view (the page draws it whether the cursor is on the controller or on the bar) */
-    private fun cv(): String = when (view) { "castbar" -> "normal"; "cbfight" -> "combat"; "pbar" -> "party"; else -> view }
+    private fun cv(): String = when (view) { "castbar", "castbar2", "castbar3" -> "normal"; "cbfight" -> "combat"; "pbar" -> "party"; else -> view }
     /** the chosen button is a stick (p52: its chooser is the eight's, all five tabs; no Move: no bar slot) */
     private fun stickHere() = sticksShown() && PadMapModel.isStick(pos)
 
@@ -476,6 +479,9 @@ class PadTabPage(
         if (c.note == "locked") say("The game keeps that button for itself")
         if (c.note == "hold-b") say(B_HOLD_LOCKED)                       // p74: A on B's locked Hold row
         if (c.note == "nothing-to-move") say("Nothing on this button to move")
+        if (c.note == "move-x") say(MOVE_X)                                  // p76: X on the button moves it, never the skills
+        if (c.note == "swap-combat-tab") say(SWAP_COMBAT_TAB)                // p76: the In melee row is the In combat tab's
+        if (c.note == "swap-off") say(SWAP_OFF_LINE)
         // m34 / p15: a binding where the router cannot reach, and a binding never moves
         if (c.note == "bind-layer") say("Only on a button with no trigger, or with ${setWord(2)}")
         if (c.note == "bind-dpad bar") say("The DS WoW toolbar has the plain D-pad")
@@ -489,6 +495,7 @@ class PadTabPage(
         if (c.note == "cb-hidden") say(HIDDEN_LINE)                                                 // p55 (D5): Show in combat off
         if (c.note == "cb-phidden") say(PARTY_OFF_LINE)                                             // p56: Bar in Party mode off
         if (c.note == "cb-off") say("Bar is off")                                                   // p55 (D2)
+        if (c.note == "cb-one-bar") say("Turn on More bars to switch bars")                          // p79: Y with bar 1 the only bar on
         if (c.note == "move-refused") say("The game did not move it")
         if (c.note == "not-on-radial") say("The spell radial takes spells only")
         if (c.note == "paused") say(PAUSED_LINE)                            // m40 / p18
@@ -641,14 +648,40 @@ class PadTabPage(
     private fun castBar() = PadMapModel.isBar(view)
     /** p56: the situation on show and its bar's layer ("castbar" own, "cbfight" the fight layer, "pbar" Party mode's) */
     private fun top() = PadMapModel.topOf(view)
-    private fun barView(): String? = PadMapModel.barOf(top())
+    /** (MORE BARS, issue 653: a More bar's page - "castbar2" / "castbar3" - is its own bar view) */
+    private fun barView(): String? = if (CastStripModel.barOfView(view) > 1) view else PadMapModel.barOf(top())
+    /** MORE BARS: the bar (1-3) the section shows */
+    private fun barNo(): Int = barView()?.let { CastStripModel.barOfView(it) } ?: 1
+    /** MORE BARS: the More bars on (the add-on has them: xl) - the section's bar chips while any is on (Out of combat only) */
+    private fun moreOn(): Int = if (top() == "normal") CastStripModel.moreBarsNow(HomeSettings.moreBars, CastStripModel.Live.bar) else 0
+    /** the slots of bar [b] (bar 1: its layer for the situation; a More bar: its one set) */
+    private fun barSlots(bv: String): List<CastStripModel.Slot>? {
+        val bar = CastStripModel.Live.bar
+        val b = CastStripModel.barOfView(bv)
+        return if (b > 1) CastStripModel.xbar(bar, b)?.slots else when (bv) { "cbfight" -> bar?.fslots; "pbar" -> bar?.pslots; else -> bar?.slots }
+    }
+    /** MORE BARS: chip [b]'s place on the section's heading line (bars 1 to 1 + [moreOn]), right-aligned to the rule's end */
+    private fun barChip(b: Int, n: Int): RectF {
+        val w = 64f; val g = 10f
+        val x1 = SituationPage.RULE_X1 - (n - b) * (w + g)
+        return RectF(x1 - w, SituationPage.BAR_HEAD_Y - 24f, x1, SituationPage.BAR_HEAD_Y + 24f)
+    }
+    /** a finger on bar chip [b]: that bar's page (bar 1 by padtab 39 then 29; a More bar by page-4 code 15 then 30) */
+    private fun tapBarChip(b: Int): Boolean {
+        if (!CastStripModel.ctlTab(CastStripModel.Live.bar)) return false
+        val v = CastStripModel.xView(b)
+        fingerOnButton = true
+        tap(if (b > 1) CastStripModel.xOpenCells(b, 1, false) else CastStripModel.ctlTabCells())
+        showTabLocal(v)
+        return true
+    }
     /** p55: In combat > Tap to cast, the bar's in-combat layer (p56: In combat's bar, the cursor there or not) */
     private fun cbFight() = barView() == "cbfight"
     /** p56: Party mode's bar */
     private fun cbParty() = barView() == "pbar"
     /** p55 (D2): the bar is Off in Settings: the bar veiled, "Turn on" */
     private fun barOffNow() = !HomeSettings.castBarOnAnyTab                 // (edit tabs: Off on every tab of Home - the review)
-    private fun cbOff() = castBar() && barOffNow()
+    private fun cbOff() = castBar() && barNo() == 1 && barOffNow()      // (MORE BARS: bars 2 and 3 never lock, as the add-on)
     /** p55 (D5): Show in combat off: In combat's bar is locked ("Hidden in fights"); p56: Bar in Party mode off: Party mode's */
     private fun barHidden() = (cbFight() && !CastStripModel.showOf(HomeSettings.castBarCombat)) || (cbParty() && !HomeSettings.castBarPartyShow)
     private fun cbHidden() = castBar() && barHidden()
@@ -658,8 +691,7 @@ class PadTabPage(
     private fun cbLocked() = cbOff() || cbHidden()
     /** cast bar slot [p] (1-8) as one of the page's slots (a storage of its own: Change / Move work on it as on a button) */
     private fun cbSlot(p: Int): PadMapModel.Slot {
-        val b = CastStripModel.Live.bar
-        val s = (if (cbFight()) b?.fslots else if (cbParty()) b?.pslots else b?.slots)?.getOrNull(p - 1)   // p55 / p56: the layer's
+        val s = barView()?.let { barSlots(it) }?.getOrNull(p - 1)        // p55 / p56: the layer's (MORE BARS: a More bar's own set)
         if (s == null || !s.filled) return PadMapModel.Slot(p, p, PadMapModel.Kind.NONE, null, null, 0)
         val kind = when (s.kind) {
             CastStripModel.Kind.SPELL -> PadMapModel.Kind.SPELL; CastStripModel.Kind.ITEM -> PadMapModel.Kind.ITEM
@@ -687,12 +719,22 @@ class PadTabPage(
         val onBar = castBar()
         val k = ctl?.takeIf { it.on }
         val open = chooserList() != null || tBox != null || ctlBox() != null
-        SituationPage.section(c, "Tap-to-cast bar", SituationPage.Icon.TAP, SituationPage.BAR_HEAD_Y, lit = onBar)
+        // MORE BARS (issue 653; the user's pick 2026-12-15: "Yes, Y switches bars"): with More bars on, the heading names the bar and the
+        // bars' chips (1 2 3) stand on its line - a finger picks one, Y steps them (the add-on's own walk: code 15's 25-27 told it how many)
+        val more = moreOn()
+        val bn = barNo()
+        val head = if (more > 0) "Tap-to-cast bar $bn" else "Tap-to-cast bar"
+        val chipsAt = if (more > 0) barChip(1, 1 + more).left - 12f else SituationPage.RULE_X1
+        SituationPage.section(c, head, SituationPage.Icon.TAP, SituationPage.BAR_HEAD_Y, x1 = chipsAt, lit = onBar)
+        if (more > 0) {
+            for (b in 1..1 + more) UiKit.choice(c, barChip(b, 1 + more), b.toString(), b == bn)
+            val ph = UiKit.inkPaint(22f).apply { color = Theme.parchmentInkDim; textAlign = Paint.Align.RIGHT }
+            if (onBar) c.drawText(Tr.t(NEXT_BAR_HINT), SituationPage.RULE_X1, SituationPage.NUM_Y + 34f, ph)
+        }
         UiKit.module(c, cbWell())
-        val bar = CastStripModel.Live.bar
         val pn = UiKit.inkPaint(24f).apply { color = Theme.parchmentInkDim; textAlign = Paint.Align.CENTER }
-        val locked = barOffNow() || barHidden()
-        val layer = when (bv) { "cbfight" -> bar?.fslots; "pbar" -> bar?.pslots; else -> bar?.slots }
+        val locked = (barOffNow() || barHidden()) && bn == 1
+        val layer = barSlots(bv)
         for (p in 1..8) {
             val r = cbTile(p)
             val bs = layer?.getOrNull(p - 1)?.takeIf { it.filled }
@@ -833,6 +875,15 @@ class PadTabPage(
 
     /** the chosen button's name on the right page (tests: m155's game binding on an empty stick) */
     fun shownName(): String? = map?.let { m -> nameOf(m, slotOf(m, shown(), pos)) }
+    /** (tests, the 1667 review: a chosen form's place) the chosen button's pane now - its gears (1 Press, 2 Hold, 3 In melee), the
+     *  page open (0 none), the Hold row, the alert of side 1-3 and the open chooser's pinned row (its id: "unswap", "unhold", ...) */
+    fun gearsShown(): List<Int> = map?.let { m -> gearsOf(m, slotOf(m, shown(), pos)) } ?: emptyList()
+    fun sheetShown(): Int = map?.let { m -> sheetNow(m, slotOf(m, shown(), pos)) } ?: 0
+    fun holdRowShown(): Boolean = map?.let { m -> holdRowDrawn(m, slotOf(m, shown(), pos)) } == true
+    fun alertShown(side: Int): SkillAlert.Look? = map?.let { m -> alertNow(slotOf(m, shown(), pos), side) }
+    fun pinnedShown(): String? = map?.let { m -> pinned(m)?.let { idOf(it) } }
+    /** (tests) the controller key [key] ("PAD1" A, "PAD3" X ...) pushes one of the page's buttons at its press now */
+    fun padPredicts(key: String): Boolean = padButton(key) != null
     /** m155 (the user, 2026-11-13: "L3 and R3 should show the wow default options on them by default"): the game's own binding on an
      *  empty stick (WoW Defaults only), or null: one of ours wins, and the eight never have one */
     private fun gameOn(sl: PadMapModel.Slot?) = sl?.game?.takeIf { sticksShown() && sl.kind == PadMapModel.Kind.NONE && sl.stick != null }
@@ -868,10 +919,12 @@ class PadTabPage(
 
     /** spells only (the addon's onlySpells, PadTabCtl p43): the radial, and out of combat a combat button. Every In combat button has all
      *  five tabs (the user, 2026-11-12, on 1429: "In combat still does not show all 5 tabs", then the pick "All 5 on every button") */
-    private fun onlySpells(m: PadMapModel.Map): Boolean = !holdChooser() &&
+    private fun onlySpells(m: PadMapModel.Map): Boolean = !holdChooser() && !swapChooser() &&
         ChooserTabs.spellsOnly(view, combatButton = slotOf(m, shown(), pos)?.kind == PadMapModel.Kind.COMBAT)
     /** p59 HOLD TO CAST: the chooser open now puts the button's HOLD spell (the add-on's `hold`) */
     private fun holdChooser(): Boolean = ctl?.takeIf { it.on }?.chooser?.hold == true     // (a finger's takeover keeps the add-on's chooser)
+    /** p75 THE MELEE / RANGE SWAP: the chooser open now puts the button's SWAP (the add-on's `swap`: its In melee row, p76) */
+    private fun swapChooser(): Boolean = ctl?.takeIf { it.on }?.chooser?.swap == true
 
     /** p11 the chooser's tabs (the user 2026-10-07: "in the controller menu, when assigning a spell, the spell menu needs some tabs. start on spells, then general (including professions), then extra"); a fight spell's chooser has no Extra */
     private fun chooserTabs(m: PadMapModel.Map) = ChooserTabs.keys(onlySpells(m), stick = stickHere(), mountsTab = mountsTab(), merged = merged())   // p52: a stick: all five  // p14; p34: the DS tab ("dstool"); p39: In combat too
@@ -906,7 +959,7 @@ class PadTabPage(
         if (!wholeList(list) || onlySpells(m) || (list == "mounts" && !mountsTab())) {
             val which = if (wholeList(list)) "spells" else list
             // the combat view leaves out the spells already on the button (the same spell in and out of a fight only spends a macro)
-            val skip = if (fight() && !holdChooser()) PadMapModel.onButton(slotOf(m, shown(), pos)) else emptySet()
+            val skip = if (fight() && !holdChooser() && !swapChooser()) PadMapModel.onButton(slotOf(m, shown(), pos)) else emptySet()
             val spells = book?.let { b -> SpellsModel.tabSpells(b, which).filter { (it.spellId ?: it.actionId) !in skip }.map { Thing.Spell(it) } }
                 ?: emptyList()
             // (m45 / p24: no "suggestion" row - the user: nothing is ever suggested; the add-on's chooser has none either, so rows line up)
@@ -921,7 +974,7 @@ class PadTabPage(
         by["cmd"] = commandRows(m, false)                                    // m40: none while paused
         by["ds"] = commandRows(m, true)                                      // p34: DS Forever's own (the old 5th tab)
         // m34: the game's bindings (the router points the button's key at them); p53: the cast bar takes none (a key, not a cast)
-        by["bind"] = if (castBar() || holdChooser()) emptyList() else m.binds.mapIndexed { j, b -> Thing.Binding(b, m.commands.size + j) }   // p59: no hold
+        by["bind"] = if (castBar() || holdChooser() || swapChooser()) emptyList() else m.binds.mapIndexed { j, b -> Thing.Binding(b, m.commands.size + j) }   // p59: no hold
         val n0 = m.commands.size + m.binds.size
         if (!mountsTab()) by["mount"] = m.mounts.mapIndexed { j, x -> Thing.Mount(x, n0 + j) }     // p67: the Mounts tab has them
         by["item"] = m.items.mapIndexed { j, x -> Thing.Item(x, n0 + m.mounts.size + j) }
@@ -939,7 +992,7 @@ class PadTabPage(
      *  each under its header while it has any, its entries while it is open (all open until folded) - the add-on's order exactly, so
      *  the controller's row and the finger's agree */
     private fun generalSections(book: SpellsModel.Book?, m: PadMapModel.Map): List<Thing> {
-        val skip = if (fight() && !holdChooser()) PadMapModel.onButton(slotOf(m, shown(), pos)) else emptySet()
+        val skip = if (fight() && !holdChooser() && !swapChooser()) PadMapModel.onButton(slotOf(m, shown(), pos)) else emptySet()
         fun spells(which: String) = book?.let { b -> SpellsModel.tabSpells(b, which).filter { (it.spellId ?: it.actionId) !in skip }.map { Thing.Spell(it) } }
             ?: emptyList()
         val by = mapOf("gen" to spells("general"), "prof" to spells("professions"), "mount" to if (onlySpells(m)) emptyList() else mountRows(m))
@@ -983,6 +1036,7 @@ class PadTabPage(
     private fun pinned(m: PadMapModel.Map): Thing? {
         if (view == "radial") return if (radId(pos) != 0) Thing.Clear else null            // p16: "Clear this slice"
         val sl = slotOf(m, shown(), pos)
+        if (swapChooser()) return if (sl?.swapOf(true) != null) Thing.Unswap else null      // p75: the In melee spell's own Clear (In combat's)
         if (holdChooser()) return if (sl?.holdOf(fight()) != null) Thing.Unhold else null   // p59: the hold's own Clear (the tab's)
         return if (fight()) when {
             sl?.kind == PadMapModel.Kind.COMBAT -> Thing.Uncombat
@@ -1005,6 +1059,7 @@ class PadTabPage(
         Thing.Uncombat -> "uncombat"
         Thing.Unface -> "uncface"
         Thing.Unhold -> "unhold"
+        Thing.Unswap -> "unswap"
     }
 
     private fun thingName(t: Thing): String = when (t) {
@@ -1019,6 +1074,7 @@ class PadTabPage(
         Thing.Clear -> "Clear"
         Thing.Uncombat, Thing.Unface -> "Clear combat spell"
         Thing.Unhold -> if (dtHere()) UNHOLD_DT else "Clear hold spell"
+        Thing.Unswap -> UNSWAP_NEAR
     }
 
     /** the thing a CONTROLLER box is about, found in the app's own lists */
@@ -1027,6 +1083,7 @@ class PadTabPage(
         "uncombat" -> Thing.Uncombat
         "uncface" -> Thing.Unface
         "unhold" -> Thing.Unhold
+        "unswap" -> Thing.Unswap
         "combat", "otherwise", "cface" -> book?.let { bk -> SpellsModel.tabSpells(bk).firstOrNull { idOf(Thing.Spell(it)) == b.what } }?.let { Thing.Spell(it) }
         "command" -> m.commands.indexOfFirst { it.key == b.what }.takeIf { it >= 0 }?.let { Thing.Command(PadMapModel.dress(m.commands[it]), it + 1) }
         "mount", "item", "bind" -> (extraAll(book, m) + mountRows(m)).firstOrNull { idOf(it) == b.what }
@@ -1147,6 +1204,12 @@ class PadTabPage(
         if (!onBar && cv() != "party" && cv() != "radial" && m.holdOn == true) for (p in 1..8) if (p != 7) PadMapModel.slot(m, s, p)?.holdOf(cv() == "combat")?.let { hr ->
             val r = ctlSquare(p); val k = r.width() / 80f
             HoldArt.badge(c, r.left + 12f * k, r.top + 12f * k, 15f * k, Icons.get(hr.icon), -1f, lit = false)
+        }
+        // p75 THE MELEE / RANGE SWAP: a button with an In melee spell wears it as a small round badge at its bottom left, inside a dashed
+        // reach ring (p76: the In combat tab's, in combat only)
+        if (!onBar && cv() == "combat" && m.swapOn) for (p in 1..8) if (p != 7) PadMapModel.slot(m, s, p)?.swapOf(true)?.let { xr ->
+            val r = ctlSquare(p); val k = r.width() / 80f
+            swapBadge(c, r.left + 12f * k, r.bottom - 12f * k, 15f * k, Icons.get(xr.icon))
         }
         // m232: B bound on the In combat tab: its hold is Back - the red Home swirl on its badge (the user on test 1634)
         if (!onBar && cv() == "combat" && s == 1) PadMapModel.slot(m, 1, 7)?.takeIf { PadMapModel.fightRef(it) != null }?.let {
@@ -1912,12 +1975,14 @@ class PadTabPage(
             && PadMapModel.holdable(slotOf(m, shown(), pos))
     /** the Bind hold button: in Move's place (the user, 2026-11-24: "the bind hold should be under the move"), so the order is X Move,
      *  Y Bind hold, A Bind; with no Move (a base face) it sits right above Bind */
-    @Suppress("UNUSED_PARAMETER")
-    private fun holdRect(m: PadMapModel.Map, w: Float, h: Float): RectF = moveRect(w, h)
-    /** Move's place on the page now: one step above the Bind hold button while that shows, else its own */
+    private fun holdRect(m: PadMapModel.Map, w: Float, h: Float): RectF =
+        moveRect(w, h).let { mv -> if (splitMoveHold(m)) RectF(mv.centerX() + SPLIT_GAP / 2f, mv.top, mv.right, mv.bottom) else mv }
+    /** Move's place on the page now: one step above the Bind hold button while that shows, else its own (p75: beside it, on its
+     *  left, while the swap's row takes the room above) */
     private fun moveAt(w: Float, h: Float): RectF {
         val mv = moveRect(w, h)
         if (map?.let { holdButtonShown(it) } != true) return mv
+        if (map?.let { splitMoveHold(it) } == true) return RectF(mv.left, mv.top, mv.centerX() - SPLIT_GAP / 2f, mv.bottom)
         val step = actRect(w, h).top - mv.top
         return RectF(mv.left, mv.top - step, mv.right, mv.bottom - step)
     }
@@ -1932,42 +1997,164 @@ class PadTabPage(
     private fun modeNow(sl: PadMapModel.Slot?, fightTab: Boolean): ButtonModes.Mode? {
         val e = modeWant
         if (e != null && e.first == modeKey(fightTab) && SystemClock.uptimeMillis() < modeUntil) return e.second
+        if (sl?.pos == 7) return map?.bBack                                 // m242: B's Back (one choice per character)
         return sl?.holdOf(fightTab)?.mode
     }
     /** the user, 2026-12-07 ("If it set to tap then the button saying "bind hold" don't make sense. Make it consistent"): the chosen
      *  place's second action is Double tap on the tab on show - its hold is named double tap (Y's button, the hold chooser's Clear) */
     private fun dtHere(): Boolean = map?.let { m -> modeNow(slotOf(m, shown(), pos), view == "combat")?.dt } == true
-    /** the place is the game's own Jump (the bare A): its main is on the press as before (PadMap m225) */
-    private fun modeJump(sl: PadMapModel.Slot?, fightTab: Boolean): Boolean = shown() == 1 && pos == 8 && !(fightTab && sl?.fight != null)
+    /** the place is the game's own Jump (the bare A): its main is on the press as before (PadMap m225); the 1667 review: by the PLACE's
+     *  own fight spell (PadMap holdModeStep's faceStore), a chosen form's entry or not */
+    private fun modeJump(sl: PadMapModel.Slot?, fightTab: Boolean): Boolean {
+        val place = map?.let { PadMapModel.slot(it, shown(), pos) } ?: sl
+        return shown() == 1 && pos == 8 && !(fightTab && place?.fight != null)
+    }
     // ---------------------------------------------------------------- feat/ctl-skill-gear (PadTabCtl p71, PadMap m230, Book b108; the
     // user, 2026-12-09: "in the controller room I want to add a little settings gear next to each skill so that we can have more space for
     // the individual settings on both the main skill as well as the alternate (hold or double click) skills"): the Press row and the Hold
     // row each wear a gear; a gear opens that skill's own page over the pane - the main's On press / On release, the second action's Hold /
     // Double tap and its time (feat/button-modes' chips, moved here), and on the In combat tab the skill alert. The controller's cursor is
     // the add-on's (focus "modes" = the gears, "sheet" = the page: Ctl.sheet / srow); a finger opens it here ([touchSheet]) and Back closes
-    /** the gears on the pane now: 1 the Press row's (a hold, or the In combat tab: its alert), 2 the Hold row's (a hold); PadTabCtl's
-     *  gearRows, the same rule */
+    /** the gears on the pane now: 1 the Press row's (a hold, or the In combat tab: its alert), 2 the Hold row's (a hold), 3 the In melee
+     *  row's (p76: once it has its spell - its page is that spell's skill alert); PadTabCtl's gearRows, the same rule */
     private fun gearsOf(m: PadMapModel.Map, sl: PadMapModel.Slot?): List<Int> {
         if (!holdHere(m) || !holdOn(m) || talkKind() != TALK_NONE || carryNow() != null || toolAt(shown(), pos) != null || chooserList() != null) return emptyList()
         // m232 B BOUND: the bare B on the In combat tab has the one gear (its page: the locked Hold: Back, then the alert)
         if (sl != null && sl.pos == 7) return if (view == "combat" && shown() == 1 && sl.kind == PadMapModel.Kind.FIXED) listOf(1) else emptyList()
         if (sl == null || sl.stick != null) return emptyList()
         val hold = PadMapModel.holdable(sl) && sl.holdOf(view == "combat") != null
-        return if (hold) listOf(1, 2) else if (view == "combat") listOf(1) else emptyList()
+        val base = if (hold) listOf(1, 2) else if (view == "combat") listOf(1) else emptyList()
+        return if (swapRowShown(m, sl) && sl.swapOf(true) != null) base + 3 else base
     }
     /** (press id, rect) of each gear: at the right end of its row */
     private fun gearRects(m: PadMapModel.Map, sl: PadMapModel.Slot?, w: Float): List<Pair<Int, RectF>> {
         val x1 = w - 56f
         val r1 = 188f + PANE_ROW1
         return gearsOf(m, sl).map { g ->
-            val ry = r1 + (g - 1) * PANE_ROW_STEP
-            (if (g == 1) DOWN_GEAR_PRESS else DOWN_GEAR_HOLD) to RectF(x1 - GEAR_W + 6f, ry + 14f, x1, ry + 14f + GEAR_W - 6f)
+            val ry = if (g == 3) swapRowY(m, sl, w) else r1 + (g - 1) * PANE_ROW_STEP     // p76: the In melee row's, at its row's top
+            gearDown(g) to RectF(x1 - GEAR_W + 6f, ry + 14f, x1, ry + 14f + GEAR_W - 6f)
         }
+    }
+    /** gear [g]'s press id (1 the Press row's, 2 the Hold row's, 3 the In melee row's) */
+    private fun gearDown(g: Int) = when (g) { 1 -> DOWN_GEAR_PRESS; 2 -> DOWN_GEAR_HOLD; else -> DOWN_GEAR_MELEE }
+    // ---------------------------------------------------------------- p75 THE MELEE / RANGE SWAP -> p76 THE IN MELEE ROW (PadMap m240,
+    // PadTabCtl p76, Book b110; the user, 2026-12-13: "I want you to really think about how to integrate this for all classes and build it
+    // into our settings and controller menus in an intuitive way", then "No wrong this needs to be in combat ONLY" and, after two tabs
+    // were tried, "The three buttons except we still need a settings button on the melee one"): on the In combat tab the button's third
+    // skill, under Press and Hold - "In melee", what the button casts while the target is in melee range in a fight (none: its Press).
+    // Its gear, once it has a spell, at the row's right end as the other rows' (its page: that spell's skill alert, sheet 3); a finger
+    // on the row itself opens the add-on's swap chooser (Book's code 37 then 22; the controller walks it); the controller's cursor
+    // reaches it as the skills' third row (krow 3). Every button but B, a binding or a stick; Settings > Controller's In melee
+    // spells Off = no row
+    /** the In melee row is on the pane now (the In combat tab's) */
+    private fun swapRowShown(m: PadMapModel.Map, sl: PadMapModel.Slot?): Boolean =
+        m.swapOn && view == "combat" && holdHere(m) && talkKind() == TALK_NONE && carryNow() == null && toolAt(shown(), pos) == null &&
+            chooserList() == null && sl != null && sl.pos != 7 && sl.kind != PadMapModel.Kind.BIND && sl.stick == null
+    /** the Hold row is drawn above it (drawHoldPane's rule) */
+    private fun holdRowDrawn(m: PadMapModel.Map, sl: PadMapModel.Slot?): Boolean = holdOn(m) && PadMapModel.holdable(sl)
+    /** the In melee row's top: the row after Press (and Hold, its hint's own line under it when the hint takes one) */
+    private fun swapRowY(m: PadMapModel.Map, sl: PadMapModel.Slot?, w: Float): Float {
+        val r1 = 188f + PANE_ROW1
+        if (!holdRowDrawn(m, sl)) return r1 + PANE_ROW_STEP
+        return r1 + 2f * PANE_ROW_STEP + (if (holdHintLine(m, sl, w)) SWAP_BELOW_HINT else 0f)
+    }
+    /** the Hold row's hint takes its own line under the hold spell's name (holdHint's rule, as drawHoldPane draws it) */
+    private fun holdHintLine(m: PadMapModel.Map, sl: PadMapModel.Slot?, w: Float): Boolean {
+        val md = modeNow(sl, view == "combat")
+        if (md?.dt == true) return false
+        val word = if (md?.hn != null) ButtonModes.timeWord(md, CastSettings.holdTime.ticks) else HoldCast.holdWord()
+        val pl = UiKit.inkPaint(24f); val pd = UiKit.inkPaint(24f)
+        val holdWord = Tr.t("Hold")
+        val gears = gearsOf(m, sl)
+        return holdHint(Tr.t(HOLD_POINT.replace("%s", word)), pd, pl.measureText(holdWord), if (2 in gears) w - GEAR_W else w).dy > 34f
+    }
+    /** the In melee row's own rect, left of its gear's place: a finger on it opens the swap chooser (p76: the row's right end is its
+     *  gear's, as on the other rows, and a Bind chip there no longer fits beside it - es / fr - so the row itself is its Bind) */
+    private fun swapRowRect(m: PadMapModel.Map, sl: PadMapModel.Slot?, w: Float): RectF? {
+        if (!swapRowShown(m, sl) || sheetNow(m, sl) != 0) return null
+        val y = swapRowY(m, sl, w)
+        return RectF(SPLIT + 40f, y, w - 56f - GEAR_W - 8f, y + 100f)
+    }
+    private fun swapRowHit(m: PadMapModel.Map, w: Float, x: Float, y: Float): Boolean =
+        swapRowRect(m, slotOf(m, shown(), pos), w)?.contains(x, y) == true
+    /** the user's pick on test 1666 ("Yes, all three rows": "Tap any row to bind it; the Bind buttons stay as well"): the Press row's
+     *  and the Hold row's own rects, left of their gears' places as the In melee row's - a finger on one does what its Bind / Bind hold
+     *  button does; null where that button is not on the page (a fixed button's Press, B's locked Hold, a skill's page open) */
+    private fun pressRowRect(m: PadMapModel.Map, sl: PadMapModel.Slot?, w: Float): RectF? {
+        if (sl == null || !holdHere(m) || talkKind() != TALK_NONE || carryNow() != null || toolAt(shown(), pos) != null ||
+            chooserList() != null || sheetNow(m, sl) != 0) return null
+        if (sl.kind == PadMapModel.Kind.FIXED && !(PadMapModel.isFace(sl) && view == "combat")) return null
+        // where its Bind is off for want of a bar slot the row is no Bind either - no tint, nothing sent (the 1667 review); test 1669: a
+        // chosen form's own place binds by touch as the pad's A does ([formBindable])
+        if (sl.kind != PadMapModel.Kind.FIXED && sl.storage == null && !stickHere() && !formBindable(sl)) return null
+        val y = 188f + PANE_ROW1
+        return RectF(SPLIT + 40f, y, w - 56f - GEAR_W - 8f, y + 100f)
+    }
+    private fun holdRowRect(m: PadMapModel.Map, sl: PadMapModel.Slot?, w: Float): RectF? {
+        if (sl == null || sl.pos == 7 || !holdButtonShown(m) || sheetNow(m, sl) != 0) return null
+        val y = 188f + PANE_ROW1 + PANE_ROW_STEP
+        return RectF(SPLIT + 40f, y, w - 56f - GEAR_W - 8f, y + 100f + (if (holdHintLine(m, sl, w)) SWAP_BELOW_HINT else 0f))
+    }
+    private fun pressRowHit(m: PadMapModel.Map, w: Float, x: Float, y: Float): Boolean =
+        pressRowRect(m, slotOf(m, shown(), pos), w)?.contains(x, y) == true
+    private fun holdRowHit(m: PadMapModel.Map, w: Float, x: Float, y: Float): Boolean =
+        holdRowRect(m, slotOf(m, shown(), pos), w)?.contains(x, y) == true
+    /** a finger's press darkens its row (each of the three) */
+    private fun rowTint(c: Canvas, row: RectF) {
+        pRange.style = Paint.Style.FILL; pRange.color = Color.argb(40, 60, 30, 10)
+        c.drawRoundRect(RectF(row.left - 4f, row.top, row.right, row.bottom), 10f, 10f, pRange)
+    }
+    /** Move and Bind hold stand side by side (the In melee row takes the room above them) */
+    private fun splitMoveHold(m: PadMapModel.Map): Boolean {
+        val sl = slotOf(m, shown(), pos)
+        return holdButtonShown(m) && swapRowShown(m, sl) && sl != null && sl.kind != PadMapModel.Kind.NONE && sl.kind != PadMapModel.Kind.FIXED
+    }
+    /** the In melee row: its spell's icon (an empty frame while none), "In melee" and the reach mark, its spell's name (or the dim
+     *  "Same as Press"); its gear (once it has a spell) at the right end, drawGears'; a finger's press darkens the row */
+    private fun drawSwapRow(c: Canvas, m: PadMapModel.Map, sl: PadMapModel.Slot?, w: Float) {
+        val row = swapRowRect(m, sl, w) ?: return
+        val x0 = SPLIT + 40f
+        val y = row.top
+        val xr = sl?.swapOf(true)
+        if (isDown(DOWN_SWAP) && !m.combat) rowTint(c, row)
+        UiKit.spell(c, xr?.let { Icons.get(it.icon) }, x0 + 8f, y + 8f, 80f, UiKit.Spell.KNOWN, rank = SpellRanks.of(xr?.spellId))
+        val pl = UiKit.inkPaint(24f).apply { color = Theme.parchmentInkDim }
+        val room = row.right - (x0 + 112f)                                  // (clear of the gear's place)
+        val word = UiKit.fitEnd(Tr.t(SWAP_NEAR), pl, room)
+        c.drawText(word, x0 + 112f, y + 34f, pl)
+        val markX = x0 + 112f + pl.measureText(word) + 20f
+        if (markX + 14f <= w - 56f - GEAR_W - 18f) rangeMark(c, markX, y + 26f)     // (a long word: no mark; clear of the cursor's bar)
+        if (xr != null) {
+            val ps = UiKit.inkPaint(32f)
+            c.drawText(TextUtils.ellipsize(Tr.t(xr.name), TextPaint(ps), room, TextUtils.TruncateAt.END).toString(), x0 + 112f, y + 80f, ps)
+        } else {
+            val pd = UiKit.inkPaint(24f).apply { color = Theme.parchmentInkDim }
+            c.drawText(TextUtils.ellipsize(Tr.t(SWAP_NONE), TextPaint(pd), room, TextUtils.TruncateAt.END).toString(), x0 + 112f, y + 76f, pd)
+        }
+    }
+    private val pRange = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    /** the left page's In melee badge: the hold's round badge with the In melee spell's icon, a dashed reach ring round it */
+    private fun swapBadge(c: Canvas, cx: Float, cy: Float, r: Float, icon: Bitmap?) {
+        HoldArt.badge(c, cx, cy, r, icon, -1f, lit = false)
+        pRange.style = Paint.Style.STROKE; pRange.strokeWidth = r * 0.16f; pRange.color = Color.rgb(226, 190, 110)
+        pRange.pathEffect = android.graphics.DashPathEffect(floatArrayOf(r * 0.32f, r * 0.24f), 0f)
+        c.drawCircle(cx, cy, r * 1.3f, pRange); pRange.pathEffect = null
+    }
+    /** the row's mark (as Hold's ring): a dot inside its reach ring */
+    private fun rangeMark(c: Canvas, cx: Float, cy: Float) {
+        pRange.style = Paint.Style.STROKE; pRange.strokeWidth = 2.4f; pRange.color = HOLD_MARK
+        pRange.pathEffect = android.graphics.DashPathEffect(floatArrayOf(4f, 3f), 0f)
+        c.drawCircle(cx, cy, 10f, pRange); pRange.pathEffect = null
+        pRange.style = Paint.Style.FILL
+        c.drawCircle(cx, cy, 3f, pRange)
+        c.drawCircle(cx + 5f, cy - 4f, 4f, pRange.apply { color = Color.rgb(170, 50, 36) })
     }
     private fun drawGears(c: Canvas, m: PadMapModel.Map, sl: PadMapModel.Slot?, gears: List<Pair<Int, RectF>>) {
         for ((id, r) in gears) gear(c, r, isDown(id))
-        // the controller's cursor on a gear (focus "modes", mrow 1 the Press row's, 2 the Hold row's)
-        ctl?.takeIf { it.on && it.focus == "modes" }?.let { k -> gears.getOrNull(k.mrow - 1)?.let { UiKit.focus(c, it.second, onPaper = true) } }
+        // the controller's cursor on a gear (focus "modes": p76 the doc's mg - 1 the Press row's, 2 the Hold row's, 3 the In melee row's;
+        // an older add-on's mrow, its place in the list)
+        ctl?.takeIf { it.on && it.focus == "modes" }?.let { k ->
+            (if (k.mg in 1..3) gears.firstOrNull { it.first == gearDown(k.mg) } else gears.getOrNull(k.mrow - 1))?.let { UiKit.focus(c, it.second, onPaper = true) } }
     }
     private val pGear = Paint(Paint.ANTI_ALIAS_FLAG)
     /** the gear: the kit's gold settings gear (ricon_settings), else a drawn one in the room's bronze */
@@ -2007,7 +2194,7 @@ class PadTabPage(
     private fun sheetOpenHere(m: PadMapModel.Map): Boolean =
         view != "radial" && !castBar() && chooserList() == null && sheetNow(m, slotOf(m, shown(), pos)) != 0
     private fun sheetRowsOf(m: PadMapModel.Map, sl: PadMapModel.Slot?, sheet: Int): List<String> =
-        sheetRows(sheet, gearsOf(m, sl).size > 1, view == "combat", b = sl?.pos == 7)
+        sheetRows(sheet, 2 in gearsOf(m, sl), view == "combat", b = sl?.pos == 7, bDt = sl?.pos == 7 && modeNow(sl, view == "combat")?.dt == true)
     /** the page's rows' rects (a header's room above the alert's first row) */
     private fun sheetRowRects(rows: List<String>, w: Float): List<RectF> {
         val x0 = SHEET_L0; val x1 = SPLIT - 40f                          // the user's pick 2026-12-10: the settings on the LEFT page
@@ -2037,7 +2224,9 @@ class PadTabPage(
                 (if (ButtonModes.onPress(md, modeJump(sl, view == "combat"))) 0 else 1)
             ROW_SECOND -> listOf(Seg("Hold", ButtonModes.V_HOLD), Seg("Double tap", ButtonModes.V_DOUBLE, off = modeNoDouble(md))) to
                 (if (md?.dt == true) 1 else 0)
-            ROW_TIME -> if (md?.dt == true) {
+            ROW_BHOLD -> listOf(Seg("Hold", ButtonModes.V_HOLD), Seg("Double tap", ButtonModes.V_DOUBLE, off = bDtOld() && md?.dt != true)) to
+                (if (md?.dt == true) 1 else 0)                                // p78 (dim on a pre-p78 add-on: it refuses B)
+            ROW_TIME, ROW_BTIME -> if (md?.dt == true) {
                 val cur = ButtonModes.window(md)
                 val shown = (SEG_WINDOWS + cur).distinct().sorted()
                 shown.map { ms -> Seg(secs(ms), ButtonModes.V_WINDOW_0 + ButtonModes.WINDOWS.indexOf(ms)) } to shown.indexOf(cur)
@@ -2069,6 +2258,8 @@ class PadTabPage(
             ROW_MAIN -> Tr.t(if (ButtonModes.onPress(md, modeJump(sl, view == "combat"))) "Casts as soon as you press the button." else "Casts when you let go of the button.")
             ROW_SECOND -> if (holdName == null) null else String.format(Tr.t(if (md?.dt == true) "Double-tap to cast %s." else "Hold the button to cast %s."), Tr.t(holdName))
             ROW_TIME -> Tr.t(if (md?.dt == true) "The most time between your two taps." else "How long to hold before it casts.")
+            ROW_BHOLD -> Tr.t(if (md?.dt == true) B_DT_HELP else B_HOLD_HELP)                               // p78
+            ROW_BTIME -> Tr.t("The most time between your two taps.")
             SkillAlert.ROW_TRIGGER -> Tr.t(if ((lk ?: SkillAlert.Look()).buff) "Lights up while the buff is missing." else "Lights up when the spell is ready to cast.")
             else -> null
         }
@@ -2083,11 +2274,12 @@ class PadTabPage(
     /** an alert's echo: (the place's side, its look as tapped) until the add-on's padmap says it or [ECHO_MS] */
     private var alertWant: Pair<String, SkillAlert.Look?>? = null
     private var alertUntil = 0L
-    private fun alertKey(alt: Boolean) = "${shown()}:$pos:$alt"
-    private fun alertNow(sl: PadMapModel.Slot?, alt: Boolean): SkillAlert.Look? {
+    /** an alert's side: 1 the Press skill's, 2 the Hold skill's, 3 the In melee spell's (p76) - its page's number */
+    private fun alertKey(side: Int) = "${shown()}:$pos:$side"
+    private fun alertNow(sl: PadMapModel.Slot?, side: Int): SkillAlert.Look? {
         val e = alertWant
-        if (e != null && e.first == alertKey(alt) && SystemClock.uptimeMillis() < alertUntil) return e.second
-        return sl?.alertOf(alt)
+        if (e != null && e.first == alertKey(side) && SystemClock.uptimeMillis() < alertUntil) return e.second
+        return sl?.alertOfSide(side)
     }
 
     /** THE SKILL'S PAGE: the button and the tab, the skill (its picture wearing its alert's look), its rows (a label, the value's chip;
@@ -2099,6 +2291,7 @@ class PadTabPage(
         val lx0 = SPLIT + 40f; val lx1 = w - 56f; val top = SHEET_R_TOP
         val fightTab = view == "combat"
         val alt = sheet == 2
+        val melee = sheet == 3                                              // p76: the In melee row's page (its spell's alert)
         val shortButton = if (pos <= 4) arrayOf("Left", "Up", "Right", "Down")[pos - 1] else buttonWord(pos)
         val title = Tr.t((if (s == 1) "" else setWord(s) + " + ") + shortButton)
         val pt = UiKit.inkPaint(36f)
@@ -2110,15 +2303,16 @@ class PadTabPage(
         UiKit.tex("book_divider")?.let { c.drawBitmap(it, null, RectF(lx0, top + 70f, lx1, top + 81f), PBMP) }
         // the skill: its picture (its alert's look round it, animated), what it is (Press / Hold / Double tap) and its name
         val md = modeNow(sl, fightTab)
-        val ref = if (alt) sl?.holdOf(fightTab) else (if (fightTab) PadMapModel.fightRef(sl) else if (sl?.kind == PadMapModel.Kind.COMBAT) sl.otherwise else null)
-        val icon = ref?.let { Icons.get(it.icon) } ?: if (!alt) iconOf(m, sl, pos) else null
-        val name = ref?.name ?: if (!alt) nameOf(m, sl) else "Nothing"
+        val ref = if (melee) sl?.swapOf(true) else if (alt) sl?.holdOf(fightTab)
+            else (if (fightTab) PadMapModel.fightRef(sl) else if (sl?.kind == PadMapModel.Kind.COMBAT) sl.otherwise else null)
+        val icon = ref?.let { Icons.get(it.icon) } ?: if (!alt && !melee) iconOf(m, sl, pos) else null
+        val name = ref?.name ?: if (!alt && !melee) nameOf(m, sl) else "Nothing"
         val iy = top + 92f
         // the rows (asked here: the alert's PREVIEW takes the skill row's right end when the page has the alert)
         val rows = sheetRowsOf(m, sl, sheet)
         val preview = fightTab && SkillAlert.ROW_ON in rows
         UiKit.spell(c, icon, lx0 + 8f, iy, 64f, UiKit.Spell.KNOWN, rank = SpellRanks.of(ref?.spellId))
-        val kindWord = Tr.t(if (sl?.pos == 7) "Tap" else if (!alt) "Press" else if (md?.dt == true) "Double tap" else "Hold")
+        val kindWord = Tr.t(if (sl?.pos == 7) (if (md?.dt == true) "Press" else "Tap") else if (melee) SWAP_NEAR else if (!alt) "Press" else if (md?.dt == true) "Double tap" else "Hold")
         c.drawText(kindWord, lx0 + 90f, iy + 24f, pd)
         gear(c, RectF(lx0 + 90f + pd.measureText(kindWord) + 12f, iy + 2f, lx0 + 90f + pd.measureText(kindWord) + 40f, iy + 30f), false)
         val ps = UiKit.inkPaint(30f)
@@ -2126,7 +2320,7 @@ class PadTabPage(
         // the alert's preview: a big box under the skill, centred on the right page
         if (preview) {
             val pcx = (lx0 + lx1) / 2f; val pTop = iy + 100f
-            drawAlertPreview(c, m, sl, alt, RectF(pcx - PREVIEW_BIG_W / 2f, pTop, pcx + PREVIEW_BIG_W / 2f, pTop + PREVIEW_BIG_H), PREVIEW_BIG_HALF)
+            drawAlertPreview(c, m, sl, sheet, RectF(pcx - PREVIEW_BIG_W / 2f, pTop, pcx + PREVIEW_BIG_W / 2f, pTop + PREVIEW_BIG_H), PREVIEW_BIG_HALF)
         }
         // the rows
         val rects = sheetRowRects(rows, w)
@@ -2141,7 +2335,7 @@ class PadTabPage(
             }
             val chip = sheetChip(r)
             c.drawText(UiKit.fitEnd(Tr.t(sheetLabel(row, md)), pl, chip.left - x0 - 18f), x0 + 8f, chip.centerY() + 8f, pl)
-            val lk = if (row in SkillAlert.ROWS) alertNow(sl, alt) else null
+            val lk = if (row in SkillAlert.ROWS) alertNow(sl, sheet) else null
             if (row == SkillAlert.ROW_COLOUR) {
                 for ((ci, sr) in swatchRects(r).withIndex()) {
                     pGear.style = Paint.Style.FILL; pGear.color = SkillAlert.COLOURS[ci]
@@ -2154,13 +2348,6 @@ class PadTabPage(
                         pGear.style = Paint.Style.FILL
                     }
                 }
-            } else if (row == ROW_BHOLD) {
-                // m232: B's hold is Back - locked (never changed), greyed, the lock on its chip
-                val bc = RectF(chip.right - SHEET_CHIP_W, chip.top, chip.right, chip.bottom)
-                UiKit.button(c, bc, sheetValue(row, md, null, sl), UiKit.Button.DISABLED, textSize = SHEET_TEXT)
-                // its hold icon: the red Home swirl (the user on test 1634), as a hold spell's icon sits on its row
-                HoldArt.badge(c, bc.left + bc.height() / 2f + 2f, bc.centerY(), bc.height() / 2f - 2f, HoldArt.bBackIcon(), -1f, lit = false)
-                UiKit.tex("talent_lock")?.let { c.drawBitmap(it, null, RectF(bc.right - 22f, bc.top + 6f, bc.right - 6f, bc.bottom - 6f), PBMP) }
             } else {
                 // feat/ctl-sheet-choices: every choice side by side, the lit one the red plate; the others plain on the paper
                 val (segs, lit) = segsOf(row, md, lk, sl)
@@ -2194,13 +2381,17 @@ class PadTabPage(
         val note = flash?.takeIf { SystemClock.uptimeMillis() < flashUntil } ?: if (m.combat) COMBAT else null
         val dimNote = when {
             note != null -> null
+            ROW_BHOLD in rows && bDtOld() && md?.dt != true -> B_DT_OLD          // the 1668 recheck: why B's Double tap is dim, standing
             ROW_SECOND in rows && modeNoDouble(md) -> MODE_LTRT
             !fightTab -> SHEET_COMBAT_TAB
             else -> null
         }
         (note ?: dimNote)?.let {
             val pw = UiKit.inkPaint(22f).apply { color = if (note == null) Theme.parchmentInkDim else Color.rgb(150, 30, 20); textAlign = Paint.Align.CENTER }
-            c.drawText(TextUtils.ellipsize(Tr.t(it), TextPaint(pw), x1 - x0, TextUtils.TruncateAt.END).toString(), act.centerX(), act.top - 18f, pw)
+            // the 1668 recheck: fitted to the right page's own width (Back's), smaller or on two lines - never over the spine, never cut
+            val nf = sheetNote(Tr.t(it), pw, act.width())
+            pw.textSize = nf.size
+            for ((k, line) in nf.lines.withIndex()) c.drawText(line, act.centerX(), act.top - 18f - (nf.lines.size - 1 - k) * nf.size * 1.25f, pw)
         }
         UiKit.button(c, act, "Back", glyph(7), if (isDown(DOWN_SHEET_BACK)) UiKit.Button.DOWN else UiKit.Button.UP)
     }
@@ -2210,11 +2401,13 @@ class PadTabPage(
      * with the press's spell - wearing the alert AS SET NOW (the echo of a tap at once, else the padmap's): on the Press page round the
      * big face, on the Hold / Double tap page round the button's SMALL hold circle (the hold spell's badge on its cluster's outer side),
      * at the band's proportions, animated by the same painter (SkillAlert.draw). Drawn here only: nothing is sent, the real band and the
-     * top screen are not lit (they light in a fight alone). Off: the button plain
+     * top screen are not lit (they light in a fight alone). Off: the button plain. [side] the page's: 1 Press, 2 Hold, 3 In melee (p76: the
+     * big face shows the In melee spell, as Home's band does while the swap is on)
      */
-    private fun drawAlertPreview(c: Canvas, m: PadMapModel.Map, sl: PadMapModel.Slot?, alt: Boolean, box: RectF, half: Float = PREVIEW_HALF) {
+    private fun drawAlertPreview(c: Canvas, m: PadMapModel.Map, sl: PadMapModel.Slot?, side: Int, box: RectF, half: Float = PREVIEW_HALF) {
         val now = SystemClock.uptimeMillis()
-        val look = alertNow(sl, alt)
+        val alt = side == 2
+        val look = alertNow(sl, side)
         pGear.style = Paint.Style.FILL; pGear.color = Theme.ink
         c.drawRoundRect(box, 10f, 10f, pGear)
         pGear.style = Paint.Style.STROKE; pGear.strokeWidth = 2f; pGear.color = Theme.bronze
@@ -2223,7 +2416,7 @@ class PadTabPage(
         val circle = pos >= 5
         val iconHalf = half - 3f * (half / 19f)                     // the band's 38-unit button, its icon 3 units in
         val cx = box.centerX(); val cy = box.top + (box.height() - 24f) / 2f + 4f
-        val faceRef = PadMapModel.fightRef(sl)
+        val faceRef = if (side == 3) sl?.swapOf(true) else PadMapModel.fightRef(sl)
         val faceIcon = faceRef?.let { Icons.get(it.icon) } ?: iconOf(m, sl, pos)
         // the press's look: round the big face (a halo under it, an outline over it, as the band draws it)
         if (look != null && !alt && look.st != 4) SkillAlert.draw(c, cx, cy, half, circle, look, now)
@@ -2236,7 +2429,7 @@ class PadTabPage(
         if (look != null && !alt && look.st == 4) SkillAlert.draw(c, cx, cy, half, circle, look, now)
         // the hold's small circle (the Hold / Double tap page, or any button with a hold): the band's badge at its place and size
         val hold = sl?.holdOf(true)
-        if (alt || hold != null) {
+        if (alt || (hold != null && side != 3)) {                         // (the In melee preview: its spell alone)
             val (ox, oy) = HoldArt.outer(pos - 1)
             val bx = cx + ox * (if (circle) 0.703f else 0.662f) * iconHalf
             val by = cy + oy * (if (circle) 0.581f else 0.727f) * iconHalf
@@ -2250,7 +2443,8 @@ class PadTabPage(
     }
     private fun sheetLabel(row: String, md: ButtonModes.Mode?): String = when (row) {
         ROW_MAIN -> "Casts"
-        ROW_BHOLD -> "Hold"
+        ROW_BHOLD -> "Back"                                                   // p78: B's Back (Hold | Double tap)
+        ROW_BTIME -> "Taps within"
         ROW_SECOND -> "Second spell"                                          // feat/ctl-sheet-choices: plain words
         ROW_TIME -> if (md?.dt == true) "Taps within" else "Hold for"
         SkillAlert.ROW_ON -> "Alert"
@@ -2264,8 +2458,8 @@ class PadTabPage(
         val v = lk ?: SkillAlert.Look()
         return when (row) {
             ROW_MAIN -> if (ButtonModes.onPress(md, modeJump(sl, view == "combat"))) "On press" else "On release"
-            ROW_BHOLD -> "Back"
-            ROW_SECOND -> if (md?.dt == true) "Double tap" else "Hold"
+            ROW_BHOLD, ROW_SECOND -> if (md?.dt == true) "Double tap" else "Hold"
+            ROW_BTIME -> ButtonModes.timeWord(md, CastSettings.holdTime.ticks)
             ROW_TIME -> ButtonModes.timeWord(md, CastSettings.holdTime.ticks)
             SkillAlert.ROW_ON -> if (lk != null) "On" else "Off"
             SkillAlert.ROW_STYLE -> SkillAlert.STYLE_WORDS[v.st - 1]
@@ -2287,10 +2481,8 @@ class PadTabPage(
         for ((i, r) in rects.withIndex()) {
             if (!r.contains(x, y)) continue
             if (rows[i] == SkillAlert.ROW_COLOUR) return swatchRects(r).indexOfFirst { it.contains(x, y) }.takeIf { it >= 0 }?.let { DOWN_SWATCH + it + 1 } ?: DOWN_NONE
-            if (rows[i] == ROW_BHOLD) return DOWN_SHEET_ROW + i
             // feat/ctl-sheet-choices: the choice under the finger
-            val alt = sheet == 2
-            val lk = if (rows[i] in SkillAlert.ROWS) alertNow(sl, alt) else null
+            val lk = if (rows[i] in SkillAlert.ROWS) alertNow(sl, sheet) else null
             val n = segsOf(rows[i], modeNow(sl, view == "combat"), lk, sl).first.size
             return segRects(r, n).indexOfFirst { it.contains(x, y) }.takeIf { it >= 0 }?.let { DOWN_SEG + i * 16 + it } ?: DOWN_NONE
         }
@@ -2299,15 +2491,15 @@ class PadTabPage(
     /** a finger lifted on the page or a gear ([was] its press): true = the page / gear took it */
     private fun sheetTap(m: PadMapModel.Map, x: Float, y: Float, w: Float, h: Float, was: Int): Boolean {
         val sl = slotOf(m, shown(), pos)
-        if (was == DOWN_GEAR_PRESS || was == DOWN_GEAR_HOLD) {
+        if (was == DOWN_GEAR_PRESS || was == DOWN_GEAR_HOLD || was == DOWN_GEAR_MELEE) {
             if (gearRects(m, sl, w).any { it.first == was && it.second.contains(x, y) }) {
-                touchSheet = if (was == DOWN_GEAR_PRESS) 1 else 2; touchSheetKey = sheetKey(); host.invalidate()
+                touchSheet = when (was) { DOWN_GEAR_PRESS -> 1; DOWN_GEAR_HOLD -> 2; else -> 3 }; touchSheetKey = sheetKey(); host.invalidate()
             }
             return true
         }
         val sheet = sheetNow(m, sl)
         if (sheet == 0) return false
-        val alt = sheet == 2
+        val side = sheet                                                     // the alert's side: the page's number (p76: 3 In melee)
         if (was == DOWN_SHEET_BACK) {
             if (actRect(w, h).contains(x, y)) {
                 if (ctl?.let { it.on && it.focus == "sheet" } == true) say(SHEET_B) else { touchSheet = 0; host.invalidate() }
@@ -2319,29 +2511,27 @@ class PadTabPage(
         if (was in DOWN_SWATCH + 1..DOWN_SWATCH + 6) {
             val ci = rows.indexOf(SkillAlert.ROW_COLOUR)
             if (ci >= 0 && swatchRects(rects[ci]).getOrNull(was - DOWN_SWATCH - 1)?.contains(x, y) == true) {
-                if (m.combat) say(COMBAT) else alertTap(sl, alt, SkillAlert.ROW_COLOUR, 5 + (was - DOWN_SWATCH))
+                if (m.combat) say(COMBAT) else alertTap(sl, side, SkillAlert.ROW_COLOUR, 5 + (was - DOWN_SWATCH))
             }
             return true
         }
-        val i = was - DOWN_SHEET_ROW
-        if (i in rows.indices && rows[i] == ROW_BHOLD) { if (rects[i].contains(x, y)) say(B_HOLD_LOCKED); return true }
         // feat/ctl-sheet-choices: a choice picked: its own value, at once (never "the next one round")
         val si = (was - DOWN_SEG) / 16; val sj = (was - DOWN_SEG) % 16
         if (was >= DOWN_SEG && si in rows.indices) {
             val row = rows[si]
             val fightTab = view == "combat"
             val md = modeNow(sl, fightTab)
-            val lk = if (row in SkillAlert.ROWS) alertNow(sl, alt) else null
+            val lk = if (row in SkillAlert.ROWS) alertNow(sl, side) else null
             val (segs, lit) = segsOf(row, md, lk, sl)
             val sr = segRects(rects[si], segs.size).getOrNull(sj) ?: return true
             if (!sr.contains(x, y)) return true
             if (m.combat) { say(COMBAT); return true }
             val sg = segs[sj]
-            if (sg.off) { say(MODE_LTRT); return true }
+            if (sg.off) { say(if (row == ROW_BHOLD) B_DT_OLD else MODE_LTRT); return true }
             if (row in SkillAlert.ROWS) {
                 // an alert that is off: a choice in its rows turns it on first (as its rows' chips did)
-                if (row != SkillAlert.ROW_ON && lk == null) alertTap(sl, alt, SkillAlert.ROW_ON, 1)
-                else if (sj != lit || row == SkillAlert.ROW_ON) alertTap(sl, alt, row, sg.v)
+                if (row != SkillAlert.ROW_ON && lk == null) alertTap(sl, side, SkillAlert.ROW_ON, 1)
+                else if (sj != lit || row == SkillAlert.ROW_ON) alertTap(sl, side, row, sg.v)
             } else if (sj != lit) {
                 tap(PadMapModel.holdModeCells(sg.v))
                 modeWant = modeKey(fightTab) to ButtonModes.apply(md, sg.v); modeUntil = SystemClock.uptimeMillis() + ECHO_MS
@@ -2350,22 +2540,26 @@ class PadTabPage(
         }
         return true
     }
-    /** a finger on an alert row [row] of side [alt] (or a swatch: [opIn]): the op to the add-on (Book b108), shown at once */
-    private fun alertTap(sl: PadMapModel.Slot?, alt: Boolean, row: String, opIn: Int?) {
-        val cur = alertNow(sl, alt)
+    /** a finger on an alert row [row] of side [side] (1 Press, 2 Hold, 3 In melee; or a swatch: [opIn]): the op to the add-on (Book
+     *  b108; p76: b110's side 3), shown at once */
+    private fun alertTap(sl: PadMapModel.Slot?, side: Int, row: String, opIn: Int?) {
+        val cur = alertNow(sl, side)
         val op = opIn ?: when {
             row == SkillAlert.ROW_ON -> if (cur != null) 0 else 1
             cur == null -> 1
             else -> cur.opFor(row)
         }
         val next = if (op == 0) null else (cur ?: SkillAlert.Look()).apply(op)
-        tap(PadMapModel.alertCells(alt, op))
-        alertWant = alertKey(alt) to next; alertUntil = SystemClock.uptimeMillis() + ECHO_MS
+        tap(PadMapModel.alertSideCells(side, op))
+        alertWant = alertKey(side) to next; alertUntil = SystemClock.uptimeMillis() + ECHO_MS
         host.invalidate()
     }
     /** LT + RT (ZL + ZR): both triggers held, none free for the launcher's code - no double tap there (the coordinator, 2026-12-07:
      *  "For those buttons, grey out Double tap with a short note") */
     private fun modeNoDouble(md: ButtonModes.Mode?): Boolean = shown() == 4 && md?.dt != true
+    /** the review of 1668: the add-on's PadTabCtl is older than p78 (its holdMode refuses B: the pick would snap back with no word) -
+     *  B's Double tap is dim and says why; an unknown version (no padtabctl yet) is taken as new */
+    private fun bDtOld(): Boolean = ctl?.cv?.let { it < 78 } == true
     /** a finger on chip [id]: its next value to the add-on, shown at once */
     private fun modeTap(id: Int, m: PadMapModel.Map) {
         if (m.combat) { say(COMBAT); return }
@@ -2426,12 +2620,17 @@ class PadTabPage(
         // p74 THE SKILLS (the user on test 1642: "make it so that the cursor highlights the skills ... a prompt should show up for a to
         // bind or y to move"): the controller's cursor on a skill row - the gold bar under it, the prompt at its right (clear of the gear)
         val skillK = ctl?.takeIf { it.on && it.focus == "skills" && !m.combat }?.krow ?: 0
-        if (skillK != 0) UiKit.focus(c, RectF(x0 - 4f, r1 + (skillK - 1) * PANE_ROW_STEP, x1 - GEAR_W - 18f, r1 + (skillK - 1) * PANE_ROW_STEP + 100f), onPaper = true)
+        if (skillK == 3) swapRowY(m, sl, w).let { y -> UiKit.focus(c, RectF(x0 - 4f, y, x1 - GEAR_W - 18f, y + 100f), onPaper = true) }   // p75 / p76: the In melee row's
+        else if (skillK != 0) UiKit.focus(c, RectF(x0 - 4f, r1 + (skillK - 1) * PANE_ROW_STEP, x1 - GEAR_W - 18f, r1 + (skillK - 1) * PANE_ROW_STEP + 100f), onPaper = true)
+        if (!m.combat) {                                                    // test 1666: a finger's press on the Press / Hold row
+            if (isDown(DOWN_ROW_PRESS)) pressRowRect(m, sl, w)?.let { rowTint(c, it) }
+            if (isDown(DOWN_ROW_HOLD)) holdRowRect(m, sl, w)?.let { rowTint(c, it) }
+        }
         UiKit.spell(c, pressIcon, x0 + 8f, r1 + 8f, 80f, if (pressLevel) UiKit.Spell.LEVEL else UiKit.Spell.KNOWN, rank = pressRank)
         val pressWord = Tr.t("Press")
         c.drawText(pressWord, x0 + 112f, r1 + 34f, pl)
         if (fightTab && entry != null) swords(c, x0 + 112f + pl.measureText(pressWord) + 22f, r1 + 26f, 28f)
-        c.drawText(TextUtils.ellipsize(Tr.t(pressName), TextPaint(ps), x1 - x0 - 128f - (if (gears.isEmpty()) 0f else GEAR_W), TextUtils.TruncateAt.END).toString(), x0 + 112f, r1 + 80f, ps)
+        c.drawText(TextUtils.ellipsize(Tr.t(pressName), TextPaint(ps), x1 - x0 - 128f - (if (gears.any { it.first == DOWN_GEAR_PRESS }) GEAR_W else 0f), TextUtils.TruncateAt.END).toString(), x0 + 112f, r1 + 80f, ps)
         // HOLD: its hold spell (an empty row when none), or the line while hold to cast is not available
         val r2 = r1 + PANE_ROW_STEP
         if (holdOn(m) && PadMapModel.holdable(sl)) {                      // (an empty button: no Hold row, no Bind hold)
@@ -2449,22 +2648,26 @@ class PadTabPage(
             // the chips - their time says it)
             if (md?.dt != true) {
                 val word = if (md?.hn != null) ButtonModes.timeWord(md, CastSettings.holdTime.ticks) else HoldCast.holdWord()
-                val hint = holdHint(Tr.t(HOLD_POINT.replace("%s", word)), pd, pl.measureText(holdWord), if (gears.size > 1) w - GEAR_W else w)   // (clear of the gear)
+                val hint = holdHint(Tr.t(HOLD_POINT.replace("%s", word)), pd, pl.measureText(holdWord), if (gears.any { it.first == DOWN_GEAR_HOLD }) w - GEAR_W else w)   // (clear of the gear)
                 c.drawText(hint.text, hint.x, r2 + hint.dy, Paint(pd).apply { textSize = hint.size })
             }
-            if (hr != null) c.drawText(TextUtils.ellipsize(Tr.t(hr.name), TextPaint(ps), x1 - x0 - 128f - (if (gears.size > 1) GEAR_W else 0f), TextUtils.TruncateAt.END).toString(), x0 + 112f, r2 + 80f, ps)
+            if (hr != null) c.drawText(TextUtils.ellipsize(Tr.t(hr.name), TextPaint(ps), x1 - x0 - 128f - (if (gears.any { it.first == DOWN_GEAR_HOLD }) GEAR_W else 0f), TextUtils.TruncateAt.END).toString(), x0 + 112f, r2 + 80f, ps)
         }
         // p74 (the user on test 1642: "if somthing is bount to B I want it to vcery clearly show the alt skill as back to home and cant be
-        // changed"): B bound on the In combat tab - its Hold row: the red Home swirl, "Back to Home", the lock, "Can't be changed"
+        // changed"): B bound on the In combat tab - its Hold row: the red Home swirl, "Back to Home"
+        // (p78: the lock is gone - the row names B's Back as set, its gear changes it)
         if (sl?.pos == 7 && fightTab && shown() == 1 && entry != null) {
             val hb = HoldArt.bBackIcon()
             UiKit.spell(c, hb, x0 + 8f, r2 + 8f, 80f, UiKit.Spell.KNOWN)
-            val holdWord = Tr.t("Hold")
+            // PadMap m242 / p78 (the user, 2026-12-14: "I want to be able to change the B buttons back from hold to double tap as an
+            // option"): the row names B's Back as set - Hold or Double tap (its gear's page sets it; the Back itself stays)
+            val holdWord = Tr.t(if (modeNow(sl, true)?.dt == true) "Double tap" else "Hold")
             c.drawText(holdWord, x0 + 112f, r2 + 34f, pl)
-            UiKit.tex("talent_lock")?.let { c.drawBitmap(it, null, RectF(x0 + 112f + pl.measureText(holdWord) + 14f, r2 + 12f, x0 + 112f + pl.measureText(holdWord) + 38f, r2 + 38f), PBMP) }
             c.drawText(Tr.t(B_BACK_HOME), x0 + 112f, r2 + 80f, ps)
-            c.drawText(Tr.t(B_CANT_CHANGE), x0 + 112f, r2 + HOLD_HINT_LINE, pd)
+            val bg = bGearHint(Tr.t(B_BACK_GEAR), pd, w)                    // (the review of 1668: es / fr shrink to fit, not cut)
+            c.drawText(bg.text, bg.x, r2 + bg.dy, Paint(pd).apply { textSize = bg.size })
         }
+        drawSwapRow(c, m, sl, w)                                            // p75 / p76: the In melee row (the In combat tab's)
         drawGears(c, m, sl, gears)
         // the red line over the buttons: a note (a refusal, a fight), else a real problem of a base face
         val act = actRect(w, h)
@@ -2477,20 +2680,21 @@ class PadTabPage(
             else -> null
         } else null
         val note = flash?.takeIf { SystemClock.uptimeMillis() < flashUntil } ?: if (m.combat && (!fixed || face)) COMBAT
-            else if (sl?.taken == true) "The game keeps this key" else problem
+            else if (sl?.taken == true) "The game keeps this key" else problem ?: unlearnedForm(m, sl)?.let { UNLEARNED_BIND.replace("%s", it.name) }
         note?.let {
             val pw = UiKit.inkPaint(24f).apply { color = Color.rgb(150, 30, 20); textAlign = Paint.Align.CENTER }
-            c.drawText(TextUtils.ellipsize(Tr.t(it), TextPaint(pw), x1 - x0, TextUtils.TruncateAt.END).toString(), act.centerX(), above - 22f, pw)
+            val rn = redNote(Tr.t(it), pw, w)                                // (the 1670 review: fitted to the pane, not spilt over the fold)
+            c.drawText(rn.text, act.centerX(), above - 22f, Paint(pw).apply { textSize = rn.size })
         }
         // the buttons: Y Hold spell / Change hold, X Move, A Change (the kit's red buttons, one size)
         padPane(m)?.let { pp -> drawPadPane(c, m, sl, pp, w, h); return }
         val gHold: String? = null; val gMove: String? = null; val gBind: String? = null      // the touch set: no pad glyphs
         if (holdBtn) padBtn(c, holdRect(m, w, h), if (dtHere()) HOLD_BIND_DT else HOLD_BIND, gHold, when {
             m.combat -> UiKit.Button.DISABLED; isDown(DOWN_HOLD) -> UiKit.Button.DOWN; else -> UiKit.Button.UP })
-        val moveOff = m.combat || sl?.storage == null || sl.kind == PadMapModel.Kind.BIND
+        val moveOff = touchMoveOff(m, sl)
         if (filled) padBtn(c, moveAt(w, h), "Move", gMove, when {
             moveOff -> UiKit.Button.DISABLED; isDown(DOWN_MOVE) -> UiKit.Button.DOWN; else -> UiKit.Button.UP })
-        val canChange = if (face && fightTab) !m.combat else !fixed && sl?.storage != null && !m.combat && !(fightTab && m.paused)
+        val canChange = if (face && fightTab) !m.combat else !fixed && (sl?.storage != null || formBindable(sl)) && !m.combat && !(fightTab && m.paused)
         if (!fixed || (face && fightTab)) padBtn(c, act, if (fightTab) "Bind combat spell" else "Bind", gBind, when {
             !canChange || !changeHere() -> UiKit.Button.DISABLED
             isDown(DOWN_CHANGE) -> UiKit.Button.DOWN
@@ -2498,33 +2702,86 @@ class PadTabPage(
         })
     }
 
+    /** the touch set's Move off (drawn DISABLED): a fight, a binding, or no bar slot - but the 1667 review: a chosen form's own In combat
+     *  entry has none (storage null), yet PadTabCtl's carryStart carries it (p65: the carry names the form) - lit, as X's Move is
+     *  (xMovable); a tap always sent the carry */
+    private fun touchMoveOff(m: PadMapModel.Map, sl: PadMapModel.Slot?): Boolean {
+        val formOwn = view == "combat" && sl?.kind == PadMapModel.Kind.COMBAT && sl.storage == null && sl.stick == null
+        return m.combat || (sl?.storage == null && !formOwn) || sl?.kind == PadMapModel.Kind.BIND
+    }
+    /** test 1669 (the user, 2026-12-14: "finish those other things and include them too"; MELEE_SET_PLAN's "Not in this build": "On touch,
+     *  a chosen form's own In combat entry cannot be bound (its Bind is off); the pad's A can"): a chosen form's own place on the In
+     *  combat tab (its own entry, or none yet - no bar slot of its own: storage null) binds by touch as the pad's A does - Bind and its
+     *  Press row send Book's page-4 code 2 ([fingerChooser]: PadTabCtl's chooseOpen runs bindMain, the A that opens the chooser on the
+     *  place with the form named; out of combat only, as every bind). Only while the room holds the controller (chooseOpen needs it);
+     *  never B on the bare set (the game's Back), a stick, a binding or a base face */
+    private fun formBindable(sl: PadMapModel.Slot?): Boolean =
+        sl != null && ctl?.on == true && view == "combat" && formNow() != null && sl.storage == null && sl.stick == null &&
+            (sl.kind == PadMapModel.Kind.COMBAT || sl.kind == PadMapModel.Kind.NONE) && !(shown() == 1 && pos == 7)
+    /** issue 705's follow-up (the 12-14 review: "on the Out of combat tab, a stance whose bar was never learned stays grey with only the
+     *  small 'Shift into X once' note"): the Out of combat tab with a stance / form chosen whose own bar the game has never shown (PadMap
+     *  m57: no slots known until the player has been in it once) - the set the stance bar lies over has no bar slot there, so Bind is off;
+     *  the form it is ([UNLEARNED_BIND] says why on the red line over Bind, the touch set's and the pad's pane alike), null anywhere else */
+    private fun unlearnedForm(m: PadMapModel.Map, sl: PadMapModel.Slot?): PadMapModel.Form? {
+        if (view != "normal" || sl == null || sl.kind == PadMapModel.Kind.FIXED || sl.storage != null || stickHere()) return null
+        val st = m.stance ?: return null
+        if (st.page != page() || st.set != shown()) return null
+        val fo = m.forms.firstOrNull { it.id == (ctl?.form ?: 0) } ?: return null
+        return fo.takeIf { !it.bar }
+    }
+    /** (tests) the reason the red line over Bind gives now for an unlearned stance's place (issue 705), null none */
+    fun unlearnedBindNote(): String? = map?.let { m -> unlearnedForm(m, slotOf(m, shown(), pos))?.let { UNLEARNED_BIND.replace("%s", it.name) } }
+    /** (tests) the touch set's Bind lit now */
+    fun touchBindLit(): Boolean = map?.let { m ->
+        val sl = slotOf(m, shown(), pos); val fixed = sl?.kind == PadMapModel.Kind.FIXED
+        !fixed && (sl?.storage != null || formBindable(sl)) && !m.combat && !(view == "combat" && m.paused) && changeHere()
+    } == true
+    /** (tests) the touch set's Move lit now */
+    fun touchMoveLit(): Boolean = map?.let { m -> !touchMoveOff(m, slotOf(m, shown(), pos)) } == true
+
     /** p74b (the user on test 1643: "The bind or move glyphs above the buttons is redundant also the hind combat spell button under at the
      *  bottom seems redundant. I just wanted it to say select and have the a glyph and then disappear and show the other two when
      *  highlighting an ability and not the settings"): while the pad leads ([padLed]) the pane's buttons follow its cursor - on the
-     *  buttons one "Select" (A), on a skill Bind (A) and Move (Y), on a gear / its page none; a finger brings the touch set back */
+     *  buttons "Select" (A) and, p76 (the user, 2026-12-13: "move the move button out of that menu and above the select button before
+     *  pressing A and put it on x"), "Move" (X) above it; on a skill Bind (A); on a gear / its page none; a finger brings the touch set
+     *  back */
     private var padLed = false
     private fun padPane(m: PadMapModel.Map): Int? {
         val k = ctl?.takeIf { it.on && padLed } ?: return null
         if (carryNow() != null || chooserList() != null || talkKind() != TALK_NONE || toolAt(shown(), pos) != null || !holdHere(m)) return null
         return when (k.focus) { "buttons" -> PP_SELECT; "skills" -> PP_SKILL; "modes", "sheet" -> PP_GEAR; else -> null }
     }
-    private fun skillMovable(sl: PadMapModel.Slot?) =
-        sl != null && sl.kind != PadMapModel.Kind.NONE && sl.kind != PadMapModel.Kind.FIXED && sl.kind != PadMapModel.Kind.BIND && sl.storage != null
+    /** p76: X on the button picks it up now - what PadTabCtl's carryStart carries, the same rule: something of its own on the tab on
+     *  show (the In combat tab: its In combat entry, p65 - a chosen form's own entry too, which has no bar slot of its own: the carry
+     *  names the form), never an empty place, a base face, a binding, a stick or the toolbar's place. The 1667 review: a form's entry
+     *  was refused here (no storage) while the add-on carried it; and only from an add-on with X = Move ([xMoveOn]) */
+    private fun xMovable(sl: PadMapModel.Slot?): Boolean =
+        xMoveOn() && sl != null && sl.stick == null && toolAt(shown(), pos) == null && sl.kind != PadMapModel.Kind.NONE &&
+            sl.kind != PadMapModel.Kind.FIXED && sl.kind != PadMapModel.Kind.BIND && (view != "combat" || sl.kind == PadMapModel.Kind.COMBAT)
+    /** the 1667 review: X = Move on the buttons is PadTabCtl p76's (the user, 2026-12-13: "move the move button out of that menu and
+     *  above the select button before pressing A and put it on x"); an older add-on's X there does nothing (p74 dropped the buttons'
+     *  X / Y), so its pane keeps Select alone and X predicts nothing */
+    private fun xMoveOn(): Boolean = (ctl?.cv ?: 0) >= 76
     /** p74b: the pad's pane buttons ([padPane] not null) */
     private fun drawPadPane(c: Canvas, m: PadMapModel.Map, sl: PadMapModel.Slot?, pp: Int, w: Float, h: Float) {
         val act = actRect(w, h)
         when (pp) {
-            PP_SELECT -> UiKit.button(c, act, "Select", glyph(8), if (isDown(DOWN_SELECT)) UiKit.Button.DOWN else UiKit.Button.UP)
+            PP_SELECT -> {
+                // p76: X Move over A Select (the user: "above the select button before pressing A and put it on x")
+                if (xMovable(sl)) UiKit.button(c, moveRect(w, h), "Move", glyph(5), when {
+                    m.combat -> UiKit.Button.DISABLED; isDown(DOWN_MOVE) -> UiKit.Button.DOWN; else -> UiKit.Button.UP })
+                UiKit.button(c, act, "Select", glyph(8), if (isDown(DOWN_SELECT)) UiKit.Button.DOWN else UiKit.Button.UP)
+            }
             PP_SKILL -> {
                 val k = ctl?.krow ?: 1
-                if (skillMovable(sl)) UiKit.button(c, moveRect(w, h), "Move", glyph(6), when {
-                    m.combat -> UiKit.Button.DISABLED; isDown(DOWN_MOVE) -> UiKit.Button.DOWN; else -> UiKit.Button.UP })
-                if (k == 2) { if (sl?.pos != 7) UiKit.button(c, act, "Bind", glyph(8), when {
+                if (k == 3) { if (swapRowShown(m, sl)) UiKit.button(c, act, "Bind", glyph(8), when {          // p75: the In melee row's chooser
+                    m.combat -> UiKit.Button.DISABLED; isDown(DOWN_SWAP) -> UiKit.Button.DOWN; else -> UiKit.Button.UP }) }
+                else if (k == 2) { if (sl?.pos != 7) UiKit.button(c, act, "Bind", glyph(8), when {
                     m.combat -> UiKit.Button.DISABLED; isDown(DOWN_HOLD) -> UiKit.Button.DOWN; else -> UiKit.Button.UP }) }
                 else {
                     val fixed = sl?.kind == PadMapModel.Kind.FIXED
                     val face = PadMapModel.isFace(sl)
-                    val canChange = if (face && view == "combat") !m.combat else !fixed && sl?.storage != null && !m.combat && !(view == "combat" && m.paused)
+                    val canChange = if (face && view == "combat") !m.combat else !fixed && (sl?.storage != null || formBindable(sl)) && !m.combat && !(view == "combat" && m.paused)
                     if (!fixed || (face && view == "combat")) UiKit.button(c, act, "Bind", glyph(8), when {
                         !canChange -> UiKit.Button.DISABLED; isDown(DOWN_CHANGE) -> UiKit.Button.DOWN; else -> UiKit.Button.UP })
                 }
@@ -2533,14 +2790,19 @@ class PadTabPage(
     }
     /** p74b: a finger on the pad's pane buttons (what [drawPadPane] shows) */
     private fun padPaneAt(m: PadMapModel.Map, pp: Int, x: Float, y: Float, w: Float, h: Float): Int {
-        if (pp != PP_SKILL) return if (pp == PP_SELECT && actRect(w, h).contains(x, y)) DOWN_SELECT else DOWN_NONE
         val sl = slotOf(m, shown(), pos)
+        if (pp == PP_SELECT) return when {
+            actRect(w, h).contains(x, y) -> DOWN_SELECT
+            moveRect(w, h).contains(x, y) && xMovable(sl) && !m.combat -> DOWN_MOVE                // p76: X Move
+            else -> DOWN_NONE
+        }
+        if (pp != PP_SKILL) return DOWN_NONE
         if (actRect(w, h).contains(x, y)) return when {
             m.combat -> DOWN_NONE
+            ctl?.krow == 3 -> if (swapRowShown(m, sl)) DOWN_SWAP else DOWN_NONE                  // p75
             ctl?.krow == 2 -> if (sl?.pos == 7 || !holdButtonShown(m)) DOWN_NONE else DOWN_HOLD
             else -> DOWN_CHANGE
         }
-        if (moveRect(w, h).contains(x, y) && skillMovable(sl)) return DOWN_MOVE
         return DOWN_NONE
     }
 
@@ -2887,7 +3149,7 @@ class PadTabPage(
     }
 
     /** the pinned row's words: "Clear this button / slot / slice", or "Clear combat spell" */
-    private fun clearWord(pin: Thing) = thingName(if (pin == Thing.Uncombat || pin == Thing.Unface || pin == Thing.Unhold) pin else Thing.Clear)
+    private fun clearWord(pin: Thing) = thingName(if (pin == Thing.Uncombat || pin == Thing.Unface || pin == Thing.Unhold || pin == Thing.Unswap) pin else Thing.Clear)
         .let { if (it == "Clear") (if (view == "radial") "Clear this slice" else if (castBar()) "Clear this slot" else "Clear this button") else it }
 
     /** a thing's picture (its icon; a command's kit art; a binding's) */
@@ -2974,6 +3236,10 @@ class PadTabPage(
             kind == "cface" -> Triple("In a fight, ${buttonWord(pos)} will cast ${thingName(thing)} instead of ${nameOf(m, sl)}.",
                 "Out of combat it stays ${nameOf(m, sl)}. Set it?", "Set")
             kind == "replace" && face -> Triple("${sl!!.fight?.name ?: "?"} is ${buttonWord(pos)}'s combat spell.", "Replace it with ${thingName(thing)}?", "Replace")
+            kind == "clear" && thing == Thing.Unhold -> Triple("${sl?.holdOf(fight())?.name ?: "?"} is ${comboWord(s, pos)}'s ${if (dtHere()) "double tap" else "hold"} spell.",
+                "Clear it?", "Clear")
+            kind == "clear" && thing == Thing.Unswap -> Triple("${sl?.swapOf(true)?.name ?: "?"} is ${comboWord(s, pos)}'s in melee spell.",
+                "Clear it?", "Clear")
             kind == "clear" && thing == Thing.Unface -> Triple("${sl?.fight?.name ?: "?"} is ${buttonWord(pos)}'s combat spell.",
                 "Clear it? ${buttonWord(pos)} is ${nameOf(m, sl)} again in fights.", "Clear")
             kind == "make" -> Triple("This uses one of your General Macros (${(g?.n ?: 0) + 1} of ${g?.max ?: "?"}).", "Make ${thingName(thing)}?", "Make")
@@ -3110,6 +3376,10 @@ class PadTabPage(
                 return DOWN_NONE
             }
             sheetPressAt(m, x, y, w, h)?.let { return it }                     // feat/ctl-skill-gear: the skill's page takes the pane
+            gearRects(m, slotOf(m, shown(), pos), w).firstOrNull { it.second.contains(x, y) }?.let { return it.first }   // the gears (p76: before the chip under one)
+            if (swapRowHit(m, w, x, y)) return if (m.combat) DOWN_NONE else DOWN_SWAP                                   // p75 / p76: the In melee row
+            if (pressRowHit(m, w, x, y)) return if (m.combat || !changeHere()) DOWN_NONE else DOWN_ROW_PRESS             // test 1666: the Press row
+            if (holdRowHit(m, w, x, y)) return if (m.combat) DOWN_NONE else DOWN_ROW_HOLD                              // and the Hold row
             map?.let { mm -> padPane(mm) }?.let { pp ->                        // p74b: the pad's pane buttons (a finger turns padLed off first)
                 gearRects(m, slotOf(m, shown(), pos), w).firstOrNull { it.second.contains(x, y) }?.let { return it.first }
                 return padPaneAt(m, pp, x, y, w, h)
@@ -3188,6 +3458,19 @@ class PadTabPage(
             if (m.combat) say(COMBAT) else tap(PadMapModel.holdCells())
             return
         }
+        // p75 THE MELEE / RANGE SWAP -> p76 THE IN MELEE ROW: a finger on the row (or the pad's pane's Bind on the third row): the add-on's
+        // swap chooser for the button the cursor is on (Book b109: code 37 then 22; no game action)
+        if (was == DOWN_SWAP && (swapRowHit(m, w, x, y) ||
+                (map?.let { padPane(it) } == PP_SKILL && ctl?.krow == 3 && actRect(w, h).contains(x, y)))) {
+            if (m.combat) say(COMBAT) else tap(PadMapModel.swapOpenCells())
+            return
+        }
+        // the user's pick on test 1666 ("Yes, all three rows"): a finger on the Hold row = Bind hold, on the Press row = Bind
+        if (was == DOWN_ROW_HOLD && holdRowHit(m, w, x, y)) {
+            if (m.combat) say(COMBAT) else tap(PadMapModel.holdCells())
+            return
+        }
+        if (was == DOWN_ROW_PRESS && pressRowHit(m, w, x, y)) { bindTap(m); return }
         // feat/ctl-skill-gear: the skill's page (its rows step their settings: Book b101 / b108's code 37; no game action) and the gears
         if (sheetTap(m, x, y, w, h, was)) return
         // Move: pick it up (a pick; the addon carries the chosen button)
@@ -3205,18 +3488,21 @@ class PadTabPage(
             return
         }
         // Choose / Change
-        if (was == DOWN_CHANGE && actRect(w, h).contains(x, y)) {
-            val sl = slotOf(m, shown(), pos)
-            when {
-                sl == null -> {}
-                sl.kind == PadMapModel.Kind.FIXED && !(view == "combat" && PadMapModel.isFace(sl)) -> {}
-                m.combat -> say(COMBAT)
-                stickHere() -> fingerChooser(shown())                                         // p52: the eight's chooser
-                sl.kind != PadMapModel.Kind.FIXED && sl.storage == null -> {}
-                view == "combat" && m.paused && !PadMapModel.isFace(sl) -> say(PAUSED_LINE)          // m40
-                // b-bind-hold-triggers: the set on show NOW (a trigger held) is the one it goes on, released or not
-                else -> fingerChooser(shown())                                                // p69: the add-on's too
-            }
+        if (was == DOWN_CHANGE && actRect(w, h).contains(x, y)) bindTap(m)
+    }
+
+    /** Bind (Choose / Change) for the button the cursor is on: the touch set's Bind button, and (test 1666) its Press row */
+    private fun bindTap(m: PadMapModel.Map) {
+        val sl = slotOf(m, shown(), pos)
+        when {
+            sl == null -> {}
+            sl.kind == PadMapModel.Kind.FIXED && !(view == "combat" && PadMapModel.isFace(sl)) -> {}
+            m.combat -> say(COMBAT)
+            stickHere() -> fingerChooser(shown())                                             // p52: the eight's chooser
+            sl.kind != PadMapModel.Kind.FIXED && sl.storage == null && !formBindable(sl) -> {}     // test 1669: a form's own place binds
+            view == "combat" && m.paused && !PadMapModel.isFace(sl) -> say(PAUSED_LINE)              // m40
+            // b-bind-hold-triggers: the set on show NOW (a trigger held) is the one it goes on, released or not
+            else -> fingerChooser(shown())                                                    // p69: the add-on's too
         }
     }
 
@@ -3226,6 +3512,9 @@ class PadTabPage(
     fun tapBar(p: Int): Boolean {
         val bv = barView() ?: return false
         if (!CastStripModel.ctlTab(CastStripModel.Live.bar)) return false
+        // MORE BARS: a More bar's slot from the controller - its page opened on that slot (page-4 code 15, 30), no pick after it
+        val xb = CastStripModel.barOfView(bv)
+        if (xb > 1 && !castBar()) { fingerOnButton = true; pick(1, p); tap(CastStripModel.xOpenCells(xb, p, false)); showTabLocal(bv); return true }
         val open = if (castBar()) emptyList() else when (bv) {
             "cbfight" -> CastStripModel.ctlFightCells(); "pbar" -> CastStripModel.ctlPartyCells(); else -> CastStripModel.ctlTabCells() }
         if (!castBar()) showTabLocal(bv)
@@ -3236,6 +3525,11 @@ class PadTabPage(
 
     private fun tapLeft(xs: Float, y0: Float, h: Float, m: PadMapModel.Map) {
         if (view != "radial") {
+            // MORE BARS: the bars' chips on the section's heading line
+            val more = moreOn()
+            if (more > 0) for (b in 1..1 + more) if (barChip(b, 1 + more).let { r -> xs >= r.left && xs <= r.right && y0 >= r.top - 8f && y0 <= r.bottom + 8f }) {
+                tapBarChip(b); return
+            }
             val bp = SituationPage.barHit(xs, y0)                            // p56: the bar's slots (screen), then the controller (local)
             if (bp > 0) { tapBar(bp); return }
             if (abs(y0 - SituationPage.CTL_HEAD_Y) <= 30f && m.pages > 1) {      // p56: the page arrows on the heading's line
@@ -3330,6 +3624,9 @@ class PadTabPage(
     private fun whole(t: Thing) = t is Thing.Command || t is Thing.Binding || t is Thing.Mount || t is Thing.Item || t is Thing.Macro
 
     private fun boxFor(t: Thing, m: PadMapModel.Map, afterReplace: Boolean): String? {
+        // p75 (and p59's hold, as the add-on's boxFor: a finger's pick asked "Replace" there): the hold / swap chooser's pick goes
+        // straight on (nothing leaves the button), its Clear asks
+        if (holdChooser() || swapChooser()) return if (t == Thing.Unhold || t == Thing.Unswap) "clear" else null
         if (t is Thing.Clear || t is Thing.Uncombat || t is Thing.Unface) return "clear"
         if (castBar()) return if (!afterReplace && replacesHere(m) != null) "replace" else null   // p53: no macro is ever made
         if (view == "radial") return if (!afterReplace && radId(pos) != 0) "replace" else null       // p16: PadTabCtl's boxFor
@@ -3406,6 +3703,7 @@ class PadTabPage(
             Thing.Uncombat, Thing.Unface -> tap(pre + listOf(combatPick, PadMapModel.ROW to PadMapModel.COL_CLEAR))
                 ?: say("Use the controller: X on A, then the first row")
             Thing.Unhold -> tap(pre + listOf(PadMapModel.ROW to PadMapModel.COL_CLEAR))     // p59: the add-on's hold chooser's Clear
+            Thing.Unswap -> tap(pre + listOf(PadMapModel.ROW to PadMapModel.COL_CLEAR))     // p75: the add-on's swap chooser's Clear
         }
     }
 
@@ -3488,6 +3786,8 @@ class PadTabPage(
         private const val DOWN_TURNON = 960
         /** p55 (D5): the one terse line of a locked In combat > Tap to cast */
         const val HIDDEN_LINE = "Hidden in fights"
+        /** MORE BARS: the bar section's hint while More bars are on (Y steps the bars: the add-on's walk) */
+        const val NEXT_BAR_HINT = "(Y) Next bar"
         private const val DOWN_MOVE = 4; private const val DOWN_PLACE = 5; private const val DOWN_CANCEL = 6
         private const val FLY_MS = 280L
         /** the base set's fixed face buttons (positions 5-8: the game's PAD3 / PAD4 / PAD2 / PAD1), the game's own pictures */
@@ -3548,8 +3848,76 @@ class PadTabPage(
             while (p.measureText(text) > maxW && p.textSize > minPx) p.textSize = maxOf(minPx, p.textSize - 1f)
             return p.measureText(text) <= maxW
         }
+        /** the red line over Bind at its smallest before it is cut */
+        const val RED_NOTE_MIN_PX = 18f
+        /** the red line over Bind as drawn: [text] as fitted, at [size] px */
+        data class RedNote(val text: String, val size: Float)
+        /**
+         * THE RED LINE OVER BIND (the 1670 review: issue 705's "Switch to Berserker Stance once so the game shows its bar" needed about
+         * 630 px of the pane's 404, so a device cut it mid-word and the reason was lost; the test's renderer does not cut, so it ran over
+         * the page fold and off the view): [text] across the pane (x0 to x1, Bind's width) at [base]'s size or smaller down to
+         * [RED_NOTE_MIN_PX], cut with an ellipsis only past that. [w] the view's width
+         */
+        fun redNote(text: String, base: Paint, w: Float): RedNote {
+            val maxW = (w - 56f) - (SPLIT + 40f)
+            val p = Paint(base)
+            shrinkTo(text, p, maxW, RED_NOTE_MIN_PX)
+            return RedNote(UiKit.fitEnd(text, p, maxW), p.textSize)
+        }
+        /** p78: the pane's line under B's "Back to Home" ([B_BACK_GEAR]) - on its own line under the name, its size or smaller down to
+         *  [HOLD_HINT_MIN_PX] so the es / fr words keep their end (where to change it), cut only past that (the review of 1668) */
+        fun bGearHint(text: String, base: Paint, w: Float): HoldHint {
+            val x0 = SPLIT + 40f; val x1 = w - 56f
+            val p = Paint(base)
+            shrinkTo(text, p, x1 - x0 - 128f, HOLD_HINT_MIN_PX)
+            return HoldHint(UiKit.fitEnd(text, p, x1 - x0 - 128f), x0 + 112f, HOLD_HINT_LINE, p.textSize)
+        }
+        /** the gear page's note over Back at its smallest on one line (and on each of two) */
+        const val SHEET_NOTE_MIN_PX = 18f
+        /** where the gear page's note over Back is drawn: [lines] (one or two, centred on Back, the last on the note's line) at [size] px */
+        data class SheetNote(val lines: List<String>, val size: Float)
+        /**
+         * THE GEAR PAGE'S NOTE OVER BACK (the 1668 recheck: B_DT_OLD was centred on the right page's Back but cut to the LEFT page's width,
+         * so en / es / fr ran over the spine and off the view, es / fr losing "/reload"): [text] on one line at [base]'s size or smaller down
+         * to [SHEET_NOTE_MIN_PX]; else on two lines (split at the space that balances them best) at [base]'s size or smaller; only past
+         * that is the FIRST line cut, the second (the note's end - what to do) always kept whole. [maxW] Back's width (the right page's)
+         */
+        fun sheetNote(text: String, base: Paint, maxW: Float): SheetNote {
+            val p = Paint(base)
+            if (shrinkTo(text, p, maxW, SHEET_NOTE_MIN_PX)) return SheetNote(listOf(text), p.textSize)
+            val cuts = text.indices.filter { text[it] == ' ' }
+            fun split(i: Int) = listOf(text.substring(0, i).trimEnd(), text.substring(i + 1).trimStart())
+            p.textSize = base.textSize
+            while (true) {
+                val best = cuts.map(::split).filter { l -> l.all { it.isNotEmpty() && p.measureText(it) <= maxW } }
+                    .minByOrNull { l -> maxOf(p.measureText(l[0]), p.measureText(l[1])) }
+                if (best != null) return SheetNote(best, p.textSize)
+                if (p.textSize <= SHEET_NOTE_MIN_PX) break
+                p.textSize = maxOf(SHEET_NOTE_MIN_PX, p.textSize - 1f)
+            }
+            // too long for two lines at the least: the longest end that fits keeps line 2, the head is cut
+            val tail = cuts.map(::split).firstOrNull { p.measureText(it[1]) <= maxW } ?: return SheetNote(listOf(UiKit.fitEnd(text, p, maxW)), p.textSize)
+            return SheetNote(listOf(UiKit.fitEnd(tail[0], p, maxW), tail[1]), p.textSize)
+        }
         /** m190: the Hold spell button (touch: Book b80's page-3 code 28 opens the add-on's hold chooser) */
         private const val DOWN_HOLD = 970
+        /** p75 THE MELEE / RANGE SWAP: its row's Bind chip (press id), the chip's size, the row's words, the room the Hold hint's own
+         *  line takes above it, the gap between Move and Bind hold while they stand side by side */
+        private const val DOWN_SWAP = 977
+        /** p76: the In melee row's gear */
+        private const val DOWN_GEAR_MELEE = 978
+        /** a finger on the Press row and on the Hold row (the user's pick on test 1666, "Yes, all three rows") */
+        private const val DOWN_ROW_PRESS = 962
+        private const val DOWN_ROW_HOLD = 963
+        const val SWAP_NEAR = "In melee"
+        const val SWAP_NONE = "Same as Press"
+        const val UNSWAP_NEAR = "Clear in melee spell"
+        /** p76: the add-on's notes - Move is X on the button (the skills' X / Y), the In melee row on the Out of combat tab, the row Off */
+        const val MOVE_X = "Move is X on the button"
+        const val SWAP_COMBAT_TAB = "In melee spells go on the In combat tab"
+        const val SWAP_OFF_LINE = "In melee spells are off: Settings, Controller"
+        private const val SWAP_BELOW_HINT = 36f
+        private const val SPLIT_GAP = 12f
         /** feat/button-modes: the three chips (press ids), their row under the Hold row, their size */
         private const val DOWN_MODE_MAIN = 971
         private const val DOWN_MODE_SECOND = 972
@@ -3560,7 +3928,6 @@ class PadTabPage(
         private const val DOWN_GEAR_PRESS = 974
         private const val DOWN_GEAR_HOLD = 975
         private const val DOWN_SHEET_BACK = 976
-        private const val DOWN_SHEET_ROW = 980
         private const val DOWN_SWATCH = 1000
         const val GEAR_W = 64f
         const val SHEET_ROW_H = 54f
@@ -3569,7 +3936,7 @@ class PadTabPage(
         private const val SHEET_LABEL_W = 190f
         private const val SEG_GAP = 6f
         const val SHEET_HELP_H = 24f
-        private val HELP_ROWS = setOf(ROW_MAIN, ROW_SECOND, ROW_TIME, SkillAlert.ROW_TRIGGER)
+        private val HELP_ROWS = setOf(ROW_MAIN, ROW_SECOND, ROW_TIME, ROW_BHOLD, ROW_BTIME, SkillAlert.ROW_TRIGGER)
         /** the double tap's windows shown (its own, if another, joins them) */
         private val SEG_WINDOWS = listOf(200, 250, 300, 350, 400, 500)
         private const val DOWN_SEG = 2000
@@ -3590,24 +3957,38 @@ class PadTabPage(
         const val SHEET_COMBAT_TAB = "Skill alerts are on the In combat tab"
         const val SHEET_B = "Press B to go back"
         const val ROW_MAIN = "main"
-        /** m232: B's page's first row - its hold is Back, locked (PadTabCtl p72's "bhold") */
+        /** m232: B's page's first row - its Back (PadTabCtl p72's "bhold"); PadMap m242 / p78 (the user, 2026-12-14: "I want to be able
+         *  to change the B buttons back from hold to double tap as an option"): Hold | Double tap, the window ([ROW_BTIME]) under it on a
+         *  double tap - one choice per character, used by B in fights and in Party mode */
         const val ROW_BHOLD = "bhold"
-        const val B_HOLD_LOCKED = "B's hold is always Back"
+        /** p78: B's double tap's window (PadTabCtl's "btime") */
+        const val ROW_BTIME = "btime"
+        /** p74 / p78: A on B's Hold skill row (its Back is set on its gear's page) */
+        const val B_HOLD_LOCKED = "B's Back: Hold or Double tap, on its gear's page"
+        /** p78: B's Back's help lines (its page) and its pane row's hint */
+        const val B_HOLD_HELP = "Hold B to go Back. A tap casts it."
+        /** issue 705: the red line over an unlearned stance's grey Bind (Out of combat); "%s" the stance / form's name */
+        const val UNLEARNED_BIND = "Switch to %s once first"
+        const val B_DT_HELP = "Double-tap B to go Back. A press casts it at once."
+        const val B_BACK_GEAR = "Hold or Double tap: its gear"
+        /** the review of 1668: B's Double tap picked while the add-ons are older than this app's (PadTabCtl before p78) */
+        const val B_DT_OLD = "B's double tap needs the new add-ons: /reload"
         /** p74: B bound - its Hold row */
         const val B_BACK_HOME = "Back to Home"
         /** p74b: the pad's pane buttons */
         private const val PP_SELECT = 1; private const val PP_SKILL = 2; private const val PP_GEAR = 3
         private const val DOWN_SELECT = 961
-        const val B_CANT_CHANGE = "Can't be changed"
         const val ROW_SECOND = "second"
         const val ROW_TIME = "time"
 
         /** p71 THE SKILL'S PAGE's rows (PadTabCtl's sheetRows, the same order): the Press page ([sheet] 1) its main's On press / On
          *  release, the Hold page (2) the second action and the time - both only with a hold [hold] on the tab; on the In combat tab
          *  ([fight]) then the skill alert's six ([SkillAlert.ROWS]; the Hold page's only with a hold) */
-        fun sheetRows(sheet: Int, hold: Boolean, fight: Boolean, b: Boolean = false): List<String> {
+        fun sheetRows(sheet: Int, hold: Boolean, fight: Boolean, b: Boolean = false, bDt: Boolean = false): List<String> {
             val out = ArrayList<String>()
-            if (b) { if (sheet == 1 && fight) { out += ROW_BHOLD; out += SkillAlert.ROWS }; return out }     // m232: B's own page
+            // m232: B's own page; p78: its Back's Hold | Double tap, the window on a double tap ([bDt])
+            if (b) { if (sheet == 1 && fight) { out += ROW_BHOLD; if (bDt) out += ROW_BTIME; out += SkillAlert.ROWS }; return out }
+            if (sheet == 3) { if (fight) out += SkillAlert.ROWS; return out }                              // p76: the In melee spell's alert
             if (sheet == 1) { if (hold) out += ROW_MAIN } else if (hold) { out += ROW_SECOND; out += ROW_TIME }
             if (fight && (sheet == 1 || hold)) out += SkillAlert.ROWS
             return out

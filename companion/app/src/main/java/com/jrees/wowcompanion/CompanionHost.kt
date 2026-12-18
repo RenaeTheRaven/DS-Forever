@@ -723,6 +723,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         bagsView = BagsView(this)
         // bags controller mode (bags session, AGENT_LOG 2026-09-28): the Bags room while the addon holds the controller
         bagsView.onController = { on, why -> onBagsController(on, why) }
+        // issue 712: Y > Link in Chat: the Chat room opens with "[Item Name]" in the composer (the add-on links it at Send)
+        bagsView.onLinkPicked = { n -> ui.post { showChatRoom(); chatView.insertLink(n) } }
         // bags-de1 (the user's list 2026-11-16: "The disenchant cast bar is visible"): the Disenchant grid's foot is Home's own cast bar,
         // painted by CastView from the same actionbar document; the grid's A starts it at the press
         bagsView.castBar = { c, r, now -> castView.drawCastInto(c, r, now) }
@@ -932,6 +934,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         questsView.psMenu.onPress = { psHandoff.playerPressed() }          // fix/desk-click-switch: the player's press ends the hand-off
         questsView.onFocusPicked = { id, on -> mapView.psRelease(); if (on) { mapView.pinRelease(); mapView.focusPicked(id) } else mapView.focusCleared(id) }
         questsView.onTrackPicked = { id -> mapView.playerTracked(id) }     // issue 650: the player's own track
+        // issue 712: More > Link in Chat: the Chat room opens with "[Quest Title]" in the composer (the add-on links it at Send)
+        questsView.onLinkPicked = { n -> ui.post { showChatRoom(); chatView.insertLink(n) } }
         // pg1: the Polestar tab's X / Y (the one pnav Skip / Previous tap), its fight state, and Home's / the Map room's "Choose your
         // path" row (D4): the Quests room straight on the choice
         questsView.onPolestarSkip = { prev -> polestarSkipTap(prev) }
@@ -1392,6 +1396,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // m62 Smart buffs: the Settings section reads the latest padmap, edits by taps, names a spell by the book's two taps
         settingsView.smartDoc = { lastPadMap?.smartBuffs }
         settingsView.petB = { petBNow }                                     // B: pet follow's row (a pet class only)
+        settingsView.swapDoc = { PadMapModel.swapDoc(lastPadMap) }          // m240: the melee / range swap's tile
+        settingsView.padTabTaps = { cells -> padTabTap(cells) }
         settingsView.smartNow = { lastPadMap?.smartY?.kind }                // m127: the row Y would act on now
         settingsView.smartTaps = { cells -> TapBridge.tapsSpaced(this, spellsPad ?: questsPad, cells, 120L) }   // the user 11-11: Pick added nothing - a repeated cell inside 0.25 s was swallowed (as Polestar's digits)
         settingsView.smartSpellCells = { name ->
@@ -1437,7 +1443,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
                 loginNote = null; loginShow(); awayShow()
                 // the game's log, when its buffer has it: a refused sign-in at once (M3)
                 if (s.phase == HomeLogin.Phase.FAILED) signInCheck.fatal(System.currentTimeMillis())
-            })
+            },
+            memo = HomeLoginStore.legalMemo(this))
         setupRunner = SetupRunner(this)
         setupView = SetupView(this).apply {
             visibility = View.GONE
@@ -1549,8 +1556,18 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // the room's put lands there and Home comes back once the add-on says so ([castAddSlot], the castbarack)
         homeView.onCastAdd = { i ->
             if (homeView.inFight()) homeView.castHint(null, CastBarArrange.FIGHT_HINT)
-            else { castAddSlot = i + 1; controllerView.openOnCastBar("castbar", i + 1, chooser = true); pickRoom(Room.CONTROLLER) }
+            else { castAddSlot = i + 1; castAddBar = 1; controllerView.openOnCastBar("castbar", i + 1, chooser = true); pickRoom(Room.CONTROLLER) }
         }
+        // MORE BARS (issue 653): a More bar's + - the room on that bar's page with its chooser open on the slot (page-4 code 15, 31: the
+        // add-on opens it, so no second pick follows); its Edit slots - the same page, no chooser (15, 30)
+        homeView.onCastAddBar = { b, i ->
+            if (homeView.inFight()) homeView.castHint(null, CastBarArrange.FIGHT_HINT)
+            else { castAddSlot = i + 1; castAddBar = b; controllerView.openOnCastBar(CastStripModel.xView(b), i + 1, chooser = true); pickRoom(Room.CONTROLLER) }
+        }
+        homeView.onEditSlotsBar = { b -> controllerView.openOnCastBar(CastStripModel.xView(b)); pickRoom(Room.CONTROLLER) }
+        // the More bars count from Edit Home or Settings: the add-on hears it at once (Y in the room steps the bars that are on)
+        HomeSettings.onMoreBars = { _ -> ui.post { controllerView.moreBarsSync(); homeView.dockCastTabSync() } }
+        HomeSettings.xNoRoom = { homeView.xNoRoomNow() }                // (Settings' More bars line: a placed bar with no room on Home)
         homeView.onEditFilters = { showChatRoom(); chatView.post { chatView.openFilters() } }
         // 1518 (the autosave): the add-on hears the record's D-pad sides and fight bar only once edit mode is not live (Done, Discard,
         // a fight, another room); while it is, the pictures preview the draft
@@ -5043,9 +5060,10 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
 
     /**
      * THE START SCREEN STILL UP AFTER THE SIGN-IN (the triage: Home's add-ons card never shows over it): past the login screen the plain
-     * waiting line is the existing "Waiting for the world."; once the game's memory says it is in the world (>= ~2.5 GB for 30 s) with no
-     * word from the add-ons this clock, the line's panel says what the card would - its text, with How (AddonSilence.startMode). The
-     * add-ons' first current document takes the start screen away as always. Main thread.
+     * waiting line is the existing "Waiting for the world."; once the game's memory says it is in the world (>= ~2.5 GB for 30 s and
+     * steady, issue 711) with no word from the add-ons for the SAY line's wait this clock, the line's panel says what the card would -
+     * its text, with How (AddonSilence.startMode). The add-ons' first current document takes the start screen away as always. Main
+     * thread.
      */
     private fun startAddonsStep() {
         if (!::startView.isInitialized) return
@@ -5057,9 +5075,15 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             !(::setupView.isInitialized && setupView.visibility == View.VISIBLE)
         val signedIn = NativeLogin.pastLogin || (::loginWatch.isInitialized && loginWatch.state.realm)
         // the review: the game's traffic quiet (character select after a normal logout, its memory still high) holds a new word back
+        // issue 711: a NEW word wants the memory steady too (a slow world load still climbing is not the world) and the silence as long
+        // as the SAY line's wait (2 minutes past the login screen); one already on show stays on the memory's height alone (no flicker
+        // when a busy world rises for one sample)
+        val shown = startView.addons != null
         val mode = if (!free) AddonSilence.StartMode.KEEP else AddonSilence.startMode(startView.line, startView.login != StartView.Login.NONE,
-            signedIn, NativeLogin.downloading, silence.silent, worldMem.inWorld, NativeLogin.trafficQuiet, shown = startView.addons != null,
-            downloadingAfter = NativeLogin.downloadingAfter, outOfWorld = NativeLogin.outOfWorldHold)   // issue 560: a disconnect's re-login (until the world is back)
+            signedIn, NativeLogin.downloading, silence.silent, if (shown) worldMem.high else worldMem.inWorld, NativeLogin.trafficQuiet,
+            shown = shown, downloadingAfter = NativeLogin.downloadingAfter,
+            outOfWorld = NativeLogin.outOfWorldHold,   // issue 560: a disconnect's re-login (until the world is back)
+            due = silence.due(System.currentTimeMillis()))
         when (mode) {
             AddonSilence.StartMode.ADDONS -> {
                 if (startView.addons == null) startCause = addonsCause()
@@ -5317,8 +5341,23 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         msg.optJSONObject("map")?.let { if (it.has("inst")) Scene.note(it.optInt("inst", -1)) }
         // the game's "has been blocked from an action" pop-up names no function: the add-on's report does (ActionBar onBlocked)
         msg.optJSONObject("hudBlocked")?.let {
-            Log.w("WCBLOCK", "${it.optString("who")} ${it.optString("ev")}: ${it.optString("fn")} (#${it.optInt("n")})")
-            if (current) BlockTally.note(it)                 // the loot test's report line (forbidden / blocked counts)
+            val blockHead = "${it.optString("who")} ${it.optString("ev")}: ${it.optString("fn")}"
+            Log.w("WCBLOCK", "$blockHead (#${it.optInt("n")})")
+            if (current) BlockTally.note(it, room.name)      // the loot test's report line (counts; issue 708: when, which room, top 3)
+            // issue 709: also in the rolling diag file and kept for the whole run (the report's logcat had rolled past the moment);
+            // there the count reads "(n=3)": a hash and a number in a report or a diag file reads as an issue link
+            val blockLine = "$blockHead (n=${it.optInt("n")})"
+            if (current) { runCatching { DiagLog.event("block", blockLine) }; RunErrors.block(blockLine) }
+        }
+        // issue 709: a Lua error the add-on's error-frame hook saw (Chat.lua chat45: anyone's, the first 200 bytes, at most 10 a load)
+        msg.optJSONObject("luaErr")?.let {
+            // the message can quote a player's or a character's name: the known names are redacted before any log or the report
+            if (current) RunErrors.luaErr(it, redact = { m -> Redact.text(m, Redact.names()) })
+                .let { l -> Log.w("WCLUAERR", l); runCatching { DiagLog.event("luaerr", l) } }
+        }
+        // issue 709: one short line per loot-roll event (Dialogs d38 / Interact i195: roll ids and our own words, never a name)
+        if (msg.optString("probe") == "roll" && current) msg.optJSONObject("roll")?.let {
+            RunErrors.roll(it).let { l -> Log.i("WCROLL", l); runCatching { DiagLog.event("roll", l) } }
         }
         // m85: Party mode's own errors (a member it could not read, or the whole document), once each
         // pad15: DS Forever add-ons the game had switched off (the "blocked" pop-up's Disable) were switched back on: one reload loads them
@@ -5355,6 +5394,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // fix/res-popup (Dialogs d36): what the game did when the corpse came in range (its event, its show / hide calls for
         // RECOVER_CORPSE, the pop-ups shown by their dialog names, ours offered): numbers and the game's dialog names only
         if (msg.optString("probe") == "corpse") Log.i("WCDLG", "corpse probe: ${msg.optJSONObject("corpse")}")
+        // issue 713 (Interact i199): the trade window's lines (shown / closed, accepts, each action, the partner's seventh slot as a spell's
+        // target), whitelisted keys only (TradeDiag): never a name
+        TradeDiag.line(msg)?.let { l -> Log.i(TradeDiag.TAG, l); if (current) runCatching { DiagLog.event("trade", l) } }
         // 1595 (the user, 2026-12-05: "We are still missing the path on the quest"): Map.lua pn5's route diag (every 10 s while Polestar
         // guides for us) logged as it came - why Polestar's route did or did not come back (gw, gm). Log only.
         if (msg.optString("probe") == "pnavt") Log.i("WCMAP", "polestar route diag: $msg")
@@ -5531,7 +5573,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             "chat" -> msg.optJSONObject("chat")?.let { chatView.update(it); homeView.onChat(it); PreviewStage.feedChat(it) }
             // the game's world notice (Chat chat21: the shard transfer's countdown) over Home's chat: current only (a replayed one is old)
             "notice" -> if (current) homeView.onNotice(msg)
-            "chatt", "chatq", "chatlink" -> {
+            "chatt", "chatq", "chatlink" -> if (msg.optString("type") == "chatt" && msg.optString("op") == "bounce") {
+                if (current) homeView.onBounce()          // issue 716: the player's own whisper went to nobody online (Chat.lua's own whisper's answer)
+            } else {
                 chatView.onDoc(msg)      // Chat's rework: typed / quick chat answers, link tooltips
                 if (current && ::interactView.isInitialized) interactView.onChatAnswer(msg)     // 1.0.8: an NPC window's field (chat22)
                 if (current && ::macrosView.isInitialized) macrosView.onChatAnswer(msg)           // the Macros room's field (chat22)
@@ -5861,6 +5905,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
                 }
             }
             "padrx" -> GameUi.onPadRx(msg, current)           // fix/desk-click-switch: Hub hub70, a press's word at once
+            "drive" -> GameUi.onDrive(msg, current)          // Safety dr1 / TapPad pad29: the add-ons idle until the hello, or on
             // the layout editor (Hub hub55): its document, CURRENT or replayed (a replay only shows; the page taps only while it is open)
             "lay" -> LayoutModel.Live.note(msg)
             // hub22: a new hostile target with Start attack on: the secure /startattack cell (a live document only, never a replay)
@@ -6116,18 +6161,24 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             // GitHub #43 THE TAP-TO-CAST BAR (ActionBar cb1): the slots (a state: a replayed one counts, the last one wins); its cooldowns
             // current only (as facecd); the edit's answer only logged (the next castbar document shows it)
             "castbar" -> CastStripModel.parse(msg)?.let { CastStripModel.Live.set(it); homeView.onCastBar(it); if (current) desktopOlderCheck() }
-            "castcd" -> if (current) CastStripModel.parseCd(msg)?.let { homeView.onCastCd(it) }
+            "castcd" -> if (current) {
+                CastStripModel.parseCd(msg)?.let { homeView.onCastCd(it) }
+                CastStripModel.parseCdAll(msg)?.let { homeView.onCastCdAll(it) }        // MORE BARS: the global slots 9-24 (bars 2 and 3)
+            }
             // cb18: the game's word on a cast of a bar slot's thing (a replayed one is the past: never flashed)
-            "castev" -> if (current) CastStripModel.parseCastEv(msg)?.let { homeView.onCastEv(it) }
+            "castev" -> if (current) {
+                CastStripModel.parseCastEv(msg)?.let { homeView.onCastEv(it) }
+                CastStripModel.parseCastEvAll(msg)?.let { homeView.onCastEvAll(it) }    // MORE BARS: the global slots
+            }
             // TapPad pad28: the game aims a placement (or stopped): the cast bar's same slot then places it (TapAim); current only
             "padaim" -> if (current) TapAim.onDoc(msg, System.currentTimeMillis())?.let { l -> Log.i(HomeView.TAG, "cast bar: $l") }
             "castbarack" -> if (current) {
-                Log.i(HomeView.TAG, "cast bar: ${msg.optString("op")} ok=${msg.optBoolean("ok")} slot=${msg.optInt("s")} " +
+                Log.i(HomeView.TAG, "cast bar: ${msg.optString("op")} ok=${msg.optBoolean("ok")} bar=${msg.optInt("b", 1)} slot=${msg.optInt("s")} " +
                     "queued=${msg.optInt("q") == 1} ${msg.optString("why")}")
                 // cb20: the + 's pick is on its slot (the out-of-combat bar): back Home, where it shows
                 if (CastBarArrange.addDone(castAddSlot, msg.optString("op"), msg.optBoolean("ok"), msg.optInt("s"),
-                        msg.optInt("f") == 1 || msg.optInt("p") == 1)) {
-                    castAddSlot = 0
+                        msg.optInt("f") == 1 || msg.optInt("p") == 1, bar = castAddBar, ackBar = msg.optInt("b", 1))) {
+                    castAddSlot = 0; castAddBar = 1
                     if (room == Room.CONTROLLER) show(Room.HOME)
                 }
             }
@@ -6148,7 +6199,12 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             // replayed one counts, the last one wins)
             "wingsplan" -> WingsPlan.parse(msg)?.let { TopWings.plan(it) }
             "holdcast" -> if (current) HoldCast.onHoldCast(msg)             // m195: the fired hold's own cast (the takeover's end)
-            "holdcd" -> if (current) PadMapModel.parseHoldCd(msg)?.let { homeView.onHoldCd(it) }
+            "holdcd" -> if (current) {
+                PadMapModel.parseHoldCd(msg)?.let { homeView.onHoldCd(it) }
+                PadMapModel.parseSwapCd(msg)?.let { homeView.onSwapCd(it) }          // PadMap m243: the In melee spells' own (`x`)
+            }
+            // p75 THE MELEE / RANGE SWAP (PadMap m240): the swap on / off now - Home's buttons wear their swaps while it is on
+            "swap" -> if (current) homeView.onSwapWord(msg.optBoolean("on", false))
             "faceswap" -> if (current) PressLog.swap(msg)?.let { l -> Log.i("WCPAD", l); DiagLog.event("pad", l) }
             // m127: Smart Y's list edits answered (a refusal said on its Add row; the user, 2026-11-11: it was never read)
             "smartyack" -> if (current && ::settingsView.isInitialized) settingsView.onSmartAck(msg.optString("op"), msg.optBoolean("ok", false), msg.optString("why").ifEmpty { null })
@@ -6194,6 +6250,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
 
     /** a "full" document (the Core snapshot, a Bags or ActionBar part): the map, the bars, the bags, Home (issue 657: out of handleMessage
      *  so a held one is handed over at the fight motion's end, [parkFull]) */
+    private val mmHideLog = MinimapHideLog.Watch()
     private fun handleFull(msg: JSONObject, current: Boolean) {
         msg.optJSONObject("map")?.let {
             // the addon's session list heals a lost "poi" line; then the stored list
@@ -6203,6 +6260,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
             if (current) mapView.learnExit(it)          // the ways out of a map, learned from live play only (CityExits.Learner)
             if (current) routePinTick()
             if (current) GameUi.onTracking(it.optJSONObject("track"))     // LATER 25: the "While tracking" minimap
+            if (current) mmHideLog.next(it)?.let { l -> Log.i("WCMAP", l) }   // Map.lua mh1: the hidden minimap's put-backs, on change
         }
         msg.optJSONObject("actionbar")?.let { castView.update(it); bagsView.castTick() }      // bags-de1: the grid's bar too
         // PadMap m187's report: a WoW Stance / Possess Bar setting moved onto LT / RT for this character: Home's note, once
@@ -6726,8 +6784,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
      * test as [nativeRow]'s error line). Never during a reload, never a button, never a switch.
      */
     private fun signInHint(s: HomeLogin.State) {
-        // 2026-12-13 (issue 696): Blizzard's updated agreement asked - how to accept it, under nativeRow's line
-        if (LauncherHooks.pkg != null && reloadAt == 0L && !s.realm && s.legal && s.clientUp) { startView.hint = HomeLogin.LEGAL_HINT; return }
+        // 2026-12-13 (issue 696): Blizzard's updated agreement asked - how to accept it, under nativeRow's line; issue 704: an earlier
+        // run's ask too (legalAsked), from this run's start until a run reaches its realm or the world
+        if (LauncherHooks.pkg != null && reloadAt == 0L && s.legalAsked) { startView.hint = HomeLogin.LEGAL_HINT; return }
         startView.hint = if (LauncherHooks.pkg == null || reloadAt != 0L || s.realm) null else BrowserLogin.startHint(
             failed = s.clientUp && s.phase == HomeLogin.Phase.FAILED, reason = s.reason, captcha = s.captcha,
             browserOn = Settings.browserLogin || NativeLogin.browserMode, restarting = SetupBridge.restarting,
@@ -7301,11 +7360,17 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
      * private login.txt (NativeLogin); nothing is ever typed. null = no row (character select, the world, after a sign-in, or a saved
      * login whose game has not reached its login screen yet). The saved login is changed in Settings.
      */
-    private fun nativeRow(s: HomeLogin.State): Pair<StartView.Login, String>? = when {
+    /** issue 710: Blizzard's page's row after a refusal other than BLZ51914400 (BrowserLogin.pageFailedLine), or null */
+    private fun pageFailedRow(s: HomeLogin.State): String? =
+        BrowserLogin.pageFailedLine(s.phase == HomeLogin.Phase.FAILED, s.reason, SetupBridge.restarting)
+
+    // issue 710's row (pageFailedRow) worked out once per call
+    private fun nativeRow(s: HomeLogin.State): Pair<StartView.Login, String>? = pageFailedRow(s).let { pageFailed -> when {
         s.realm -> null
         // 2026-12-13 (issue 696, a Reddit report): the agreement Blizzard asks for - its page loads blank in the game - is accepted
         // in the Battle.net app or at battle.net (confirmed by the player); said here, the hint under it says how
-        s.legal && s.clientUp -> StartView.Login.NONE to HomeLogin.LEGAL_LINE
+        // issue 704: kept between client runs (the game's log says it late, and a restart used to drop it)
+        s.legalAsked -> StartView.Login.NONE to HomeLogin.LEGAL_LINE
         // the user, 2026-11-18: a BLZ51914400 refusal offers Browser login (one button: it turns it on and restarts the game); issue 569:
         // a captcha that ran out of time (325) too. Issue 237: asked BEFORE NativeLogin.pastLogin - a download's traffic can set that
         // with the game still at its login screen (1.0.37 / 1.0.38), and the game's refusal itself says it is back there
@@ -7315,6 +7380,17 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         // button, nothing switched; asked before NativeLogin.pastLogin for the same reason as the offer
         BrowserLogin.advise(s.phase == HomeLogin.Phase.FAILED, s.reason, Settings.browserLogin || NativeLogin.browserMode,
             SetupBridge.restarting, s.captcha, HomeLoginStore.has(this)) -> StartView.Login.NONE to BrowserLogin.failedLine(s.reason)
+        // issue 707: Blizzard's game server turned a good sign-in away (309): no sign-in way helps, so no advice - try again later
+        // (signInHint); asked before NativeLogin.pastLogin for the same reason as the offer
+        BrowserLogin.serverRefusal(s.phase == HomeLogin.Phase.FAILED, s.reason, SetupBridge.restarting) ->
+            StartView.Login.NONE to BrowserLogin.serverLine(s.reason)
+        // issue 710: Blizzard's page was used and the game still said BLZ51914400 - the start screen sat on "Waiting for the game";
+        // now the refusal and "try again later" (signInHint). Asked before NativeLogin.pastLogin for the same reason as the offer
+        BrowserLogin.pageRefusal(s.phase == HomeLogin.Phase.FAILED, s.reason, Settings.browserLogin || NativeLogin.browserMode,
+            SetupBridge.restarting) -> StartView.Login.NONE to BrowserLogin.PAGE_14400_LINE
+        // issue 710: on Blizzard's page any other refusal shows the game's own reason instead of nothing; asked before
+        // NativeLogin.pastLogin for the same reason as the BLZ51914400 row above
+        NativeLogin.browserMode && pageFailed != null -> StartView.Login.NONE to pageFailed
         NativeLogin.pastLogin -> null
         // browser login: no saved-login row (the sign-in is Blizzard's page on this screen, BattleNetBrowserLogin)
         NativeLogin.browserMode -> null
@@ -7323,7 +7399,7 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         !HomeLoginStore.has(this) -> StartView.Login.FIRST to "Save it once and the game signs in by itself."
         HomeLogin.signingIn(NativeLogin.firstReadAt > 0L, NativeLogin.active, s.phase) -> StartView.Login.NONE to "Signing in…"
         else -> null
-    }
+    } }
     private var loginRevealed = false
 
     /**
@@ -7750,6 +7826,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         Log.i(HomeView.TAG, "cast bar ask: waits for the controller")
         ui.postDelayed({ if (wait == castAskWaitId && castAskOpen && setupWaiting === show) setupShowAnyway("cast bar ask: no hold") }, 6_000L)
     }
+    /** MORE BARS: the bar (1-3) that + is on (the castbarack names its bar: `b`) */
+    private var castAddBar = 1
 
     /** Yes = the bar under both columns, Hide in combat; No = it stays Off. Never asked again either way */
     private fun castBarAnswer(yes: Boolean) {

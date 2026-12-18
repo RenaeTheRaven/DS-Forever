@@ -284,7 +284,7 @@ class ThirdPartyAddonsTest {
         assertEquals("spoken/v3.13.2", ThirdPartyAddons.SPOKEN.core.tag)
         assertEquals(listOf("quests", "places", "readables", "bosses"), ThirdPartyAddons.SPOKEN.modules.map { it.id })
         assertTrue(ThirdPartyAddons.SPOKEN.core.former.containsAll(listOf("SpokenPlayer", "Spoken_Books", "Spoken_Zones")))
-        assertEquals("v0.4.4.2", ThirdPartyAddons.POLESTAR.core.tag)
+        assertEquals("v0.5.0.2", ThirdPartyAddons.POLESTAR.core.tag)
         // QuestTrail stays exactly as it was: CurseForge's CDN, its pin
         assertEquals("3.2.1", ThirdPartyAddons.QUESTTRAIL.core.tag)
         assertEquals(7_656_314L, ThirdPartyAddons.QUESTTRAIL.core.bytes)
@@ -293,7 +293,7 @@ class ThirdPartyAddonsTest {
         assertEquals(null, ThirdPartyAddons.MANNERS.core.url)
         assertEquals("Manners", ThirdPartyAddons.MANNERS.core.folders.first())
         assertEquals(6, ThirdPartyAddons.MANNERS.core.folders.size)
-        assertEquals(20_661_874L, ThirdPartyAddons.MANNERS.core.bytes)
+        assertEquals(20_679_502L, ThirdPartyAddons.MANNERS.core.bytes)
         // the add-ons DS Forever calls into carry what it calls
         assertTrue(ThirdPartyAddons.POLESTAR.needs.size > 40)
         assertTrue(ThirdPartyAddons.SPOKEN.needs.any { it.what == "Spoken.StopAll" })
@@ -413,6 +413,20 @@ class ThirdPartyAddonsTest {
         assertFalse("a former folder is retired", File(addons, "OldPlayer").exists())
         assertTrue(backupDir.listFiles()!!.any { it.name.startsWith("OldPlayer-") })
         assertTrue("anything not named stays", File(addons, "Unrelated/Unrelated.toc").isFile)
+    }
+
+    /** a folder an older version brought that now ships on its own ([ThirdPartyAddons.Pkg.kept], Polestar 0.5's Arcade) stays
+     *  where it is, even when our record of the older version names it (the owner, 2026-12-15: "Leave it in place") */
+    @Test fun keptFoldersStayEvenWhenOurRecordNamesThem() {
+        val a = addon(zipBytes).let { it.copy(core = it.core.copy(former = listOf("OldPlayer"), kept = listOf("OwnNow"))) }
+        ThirdPartyAddons.ALL = listOf(a)
+        File(addons, "OldPlayer").mkdirs(); File(addons, "OldPlayer/OldPlayer.toc").writeText("## Version: 0.9\n")
+        File(addons, "OwnNow").mkdirs(); File(addons, "OwnNow/OwnNow.toc").writeText("## Version: 1\n")
+        choices["t.core"] = true; ThirdPartyAddons.fetchNow(a, "core"); ThirdPartyAddons.applyAtStart(game)
+        assertTrue(ThirdPartyAddons.coreInstalled(a))
+        assertFalse("a former folder is retired", File(addons, "OldPlayer").exists())
+        assertTrue("a kept folder stays", File(addons, "OwnNow/OwnNow.toc").isFile)
+        assertTrue(backupDir.listFiles()!!.none { it.name.startsWith("OwnNow-") })
     }
 
     /**
@@ -1245,17 +1259,17 @@ class ThirdPartyAddonsTest {
         val a = ThirdPartyAddons.SMART_GRAPHICS
         assertTrue("in the registry", ThirdPartyAddons.PINNED.any { it.id == "foreversmartgraphics" })
         assertEquals("racha/forever-smart-graphics", a.repo)
-        assertEquals("1.1.0", a.version)
-        assertEquals("v1.1.0", a.core.tag)
-        assertEquals("ForeverSmartGraphics-v1.1.0.zip", a.core.asset)
-        assertEquals(220_654L, a.core.bytes)
-        assertEquals("c92a8a374c94d78d7aec61e018351fe27a5bfc626b2bb37bbd55984c1a8d7d7e", a.core.sha256)
+        assertEquals("1.1.1", a.version)
+        assertEquals("v1.1.1", a.core.tag)
+        assertEquals("ForeverSmartGraphics-v1.1.1.zip", a.core.asset)
+        assertEquals(223_284L, a.core.bytes)
+        assertEquals("bf4394cf607390c0fb35afa887c43a269f90572488d501c4242026346801d505", a.core.sha256)
         assertEquals(listOf("ForeverSmartGraphics"), a.core.folders)
         assertEquals(null, a.core.url)
         assertEquals("MIT", a.license); assertEquals("HouseLegend", a.by)
         assertTrue(a.testOnly); assertFalse(a.base); assertNull(a.inUse); assertTrue(a.modules.isEmpty()); assertTrue(a.needs.isEmpty())
         assertEquals(null, a.held); assertTrue("it follows its releases", a.follows(a.core))
-        assertEquals("the version shown", "1.1.0", ThirdPartyAddons.versionOf(a.core.tag))
+        assertEquals("the version shown", "1.1.1", ThirdPartyAddons.versionOf(a.core.tag))
         assertTrue("only Smart Graphics is test-only", ThirdPartyAddons.PINNED.filter { it.testOnly } == listOf(a))
         // every other add-on: nothing changed by the test flag
         val was = ThirdPartyAddons.testBuild

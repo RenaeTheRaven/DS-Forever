@@ -54,10 +54,13 @@ object ThirdPartyAddons {
      * pinned size and hash the only check (the host publishes none), and no newer one is ever looked for (a new version = we test it
      * and bump the pin). [former]: folders an OLDER version of it had and this one has not (Spoken 3.4's SpokenPlayer, Polestar 0.2's
      * language packs): they go to the backup when it moves in, even when this install never recorded them (an app reinstalled, its
-     * records gone); only names listed here, never a guess (PR 628 by divinesitcom, 2026-11-27).
+     * records gone); only names listed here, never a guess (PR 628 by divinesitcom, 2026-11-27). [kept]: folders an older version
+     * brought that now ship on their own (Polestar 0.5's Arcade): never moved to the backup, even when this install's record names
+     * them (the owner, 2026-12-15: leave it in place).
      */
     data class Pkg(val tag: String, val asset: String, val bytes: Long, val sha256: String, val folders: List<String>,
-                   val url: String? = null, val former: List<String> = emptyList(), val follow: Follow? = null) {
+                   val url: String? = null, val former: List<String> = emptyList(), val follow: Follow? = null,
+                   val kept: List<String> = emptyList()) {
         val mb: Int get() = ((bytes + 999_999) / 1_000_000).toInt()
     }
     /** a GitHub package's newer releases: their tags and their zip's name, each with ONE group, the version */
@@ -169,6 +172,17 @@ object ThirdPartyAddons {
      * v0.4.4.2 since test 1573 (2026-12-03; newer third-party versions go into a test build first): one new folder, Polestar_FreeMode
      * (load on demand; its Core/Data.lua counts it as a required companion beside Polestar_Guides, Polestar_Codex and Polestar_Options);
      * the same saved variables; every name above still defined (the pin guard run on the 0.4.4.2 source).
+     * v0.4.5.2 since test 1665 (2026-12-13): four new folders, Polestar_GroundTrail and Polestar_GroupFinder (load on demand; their
+     * features are off by default: nav.worldTrail, groupFinder.enabled), Polestar_Language (the Language setting's early copy, one
+     * new saved variable PolestarLanguageEarly) and Polestar_trTR (Turkish, load on demand); Core/Data.lua counts the first three as
+     * companions. Every name above still defined (the pin guard run on the 0.4.5.2 source). Its one new macro write is its own
+     * "PolestarTarget macro" option (qol.targetMacro, off by default); no new CVar or binding writes.
+     * v0.5.0.2 since test 1673 (2026-12-15): two folders fewer and none new: Polestar_GroupFinder is folded into Polestar (its own
+     * login check names a leftover copy to delete) and Polestar_Arcade now ships on its own (Polestar_ArcadeDB / Polestar_TetrisDB go
+     * with it). GroupFinder is [Pkg.former], so an older copy goes to the backup; Arcade is [Pkg.kept], so a copy a player has stays
+     * where it is (the owner, 2026-12-15: "Leave it in place"; 0.5 still loads it). The same other saved variables; every name above still
+     * defined (the pin guard run on the 0.5.0.2 source); no new CVar, binding or macro writes (sources compared). Its releases now
+     * live at Polestar-Guides/polestar (GitHub forwards fitzforge/polestar there).
      * BASE INSTALL since 2026-11-12 (the user: "Lets start including this addon to the base install like questie and give a prompt"):
      * [Addon.base], switched by [PolestarGuide] (the launcher's prompt, Settings > Add-ons, Quest tracking). Still downloaded from the
      * project's own release (pinned tag, size and sha256), NEVER inside our APK (GPL-3.0: we do not redistribute it); its licence and
@@ -190,15 +204,17 @@ object ThirdPartyAddons {
         words("autoAccept", "autoTurnin", "sellJunk", "buyGoals", "autoRepair", "arrowPos")
     val POLESTAR = Addon(
         id = "polestar", title = "Polestar", what = "Walking routes to your quest goals (Shortest Path Forever's router)", by = "fitzforge",
-        license = "GPL-3.0-only", repo = "fitzforge/polestar", version = "0.4.4.2",
-        core = Pkg("v0.4.4.2", "Polestar-0.4.4.2.zip", 96_185_201L, "def673c031fddb5f36ef5943f252b413b8376e4a2375759114ad10c421aab9ec",
-            listOf("Polestar", "Polestar_Nav", "Polestar_Arcade", "Polestar_Codex", "Polestar_FreeMode", "Polestar_Guides",
+        license = "GPL-3.0-only", repo = "fitzforge/polestar", version = "0.5.0.2",
+        core = Pkg("v0.5.0.2", "Polestar-0.5.0.2.zip", 115_355_962L, "afe9f0398551767efaea38a59ecd04513e26fb17ce75cf37fc7588d026fe8606",
+            listOf("Polestar", "Polestar_Nav", "Polestar_Codex", "Polestar_FreeMode", "Polestar_Guides",
                 "Polestar_Guides_Alliance", "Polestar_Guides_Horde", "Polestar_ItemDB", "Polestar_Nav_EK", "Polestar_Nav_Kalimdor",
-                "Polestar_Options", "Polestar_QuestDB", "Polestar_Skins", "Polestar_deDE", "Polestar_esES", "Polestar_esMX", "Polestar_frFR",
-                "Polestar_koKR", "Polestar_ptBR", "Polestar_ruRU", "Polestar_zhCN", "Polestar_zhTW"),
-            // 0.2.x's guide and name packs per language (0.3 moved them into Polestar_deDE ...)
+                "Polestar_Options", "Polestar_QuestDB", "Polestar_Skins", "Polestar_GroundTrail", "Polestar_Language",
+                "Polestar_deDE", "Polestar_esES", "Polestar_esMX", "Polestar_frFR", "Polestar_koKR", "Polestar_ptBR", "Polestar_ruRU",
+                "Polestar_trTR", "Polestar_zhCN", "Polestar_zhTW"),
+            // 0.2.x's guide and name packs per language (0.3 moved them into Polestar_deDE ...); 0.4.5.2's GroupFinder
             former = listOf("deDE", "esES", "esMX", "frFR", "koKR", "ptBR", "ruRU", "zhCN", "zhTW")
-                .flatMap { listOf("Polestar_Guides_$it", "Polestar_Names_$it") }, follow = follow("v", "Polestar-")),
+                .flatMap { listOf("Polestar_Guides_$it", "Polestar_Names_$it") } + listOf("Polestar_GroupFinder"),
+            follow = follow("v", "Polestar-"), kept = listOf("Polestar_Arcade")),
         inUse = { Settings.questTracking == "polestar" }, usedIn = "Add-ons › Polestar › Quest tracking", base = true,
         space = Regex("""Polestar(_\w+)?"""), scan = listOf("Polestar"), needs = POLESTAR_NEEDS)
 
@@ -249,11 +265,18 @@ object ThirdPartyAddons {
      * macrotext, MannersOptions, ModuleWelcomeOpen / DismissModuleWelcome, moduleWelcome1125 untouched), no new CVar or binding writes;
      * the cure-in-a-fight person row's line and placement, the thank / companion emote echo counts, an options-window switch fix, and
      * a battleground debug line (the game hides the team's buffs there), nothing PadMap reads.
+     * v1.15.26 since test 1665 (2026-12-13): the same six folders and saved variables, every name above still there, no new CVar,
+     * binding or macro writes; a fight-button move fix, battleground group buffs, campsite buffs left alone, a "no thanks in a raid"
+     * switch (off), Fire / Frost Ward keys of their own; nothing PadMap reads.
+     * v1.15.27 since test 1673 (2026-12-15; 1.15.28 is out, not taken: the owner's pick): the same six folders and saved variables,
+     * every name above still there, no new CVar, binding or macro writes (sources compared); hunter pets fed / revived / praised from
+     * its bar macro, an in-character interval fix, the fishing-lure reminder, /manners in a fight no longer blocked, "skip passers-by
+     * above my level" off by default, fight and cure button fixes; nothing PadMap reads.
      */
     val MANNERS = Addon(
         id = "manners", title = "Manners", what = "On Smart Y: buffs other players back, and those missing your buff",
-        by = "Sacha", license = "MIT", repo = "fpsacha/Manners", version = "1.15.25",
-        core = Pkg("v1.15.25", "Manners-v1.15.25.zip", 20_661_874L, "212bc5e01c5baa97f912b3a338b33bcdf034535d83caba4c4cab42ab4b3470a5",
+        by = "Sacha", license = "MIT", repo = "fpsacha/Manners", version = "1.15.27",
+        core = Pkg("v1.15.27", "Manners-v1.15.27.zip", 20_679_502L, "8660408bb6636adbe0ca76d732e870fdb0ff797aa590648b8752e9be73250323",
             listOf("Manners", "Manners_Achievements", "Manners_Combat", "Manners_MyBuffs", "Manners_Pets", "Manners_Services"),
             follow = follow("v", "Manners-v")),
         space = Regex("""Manners(_\w+)?"""), scan = listOf("Manners"), needs = quoted("MannersPrompt", "macrotext"))
@@ -302,8 +325,8 @@ object ThirdPartyAddons {
     val SMART_GRAPHICS = Addon(
         id = "foreversmartgraphics", title = "Smart Graphics",
         what = "Graphics that adjust themselves to your target FPS, place by place",
-        by = "HouseLegend", license = "MIT", repo = "racha/forever-smart-graphics", version = "1.1.0",
-        core = Pkg("v1.1.0", "ForeverSmartGraphics-v1.1.0.zip", 220_654L, "c92a8a374c94d78d7aec61e018351fe27a5bfc626b2bb37bbd55984c1a8d7d7e",
+        by = "HouseLegend", license = "MIT", repo = "racha/forever-smart-graphics", version = "1.1.1",
+        core = Pkg("v1.1.1", "ForeverSmartGraphics-v1.1.1.zip", 223_284L, "bf4394cf607390c0fb35afa887c43a269f90572488d501c4242026346801d505",
             listOf("ForeverSmartGraphics"), follow = follow("v", "ForeverSmartGraphics-v")),
         space = Regex("""ForeverSmartGraphics"""), scan = listOf("ForeverSmartGraphics"), testOnly = true,
         note = "While its smart mode is on it sets the game's frame rate: DS Forever's frame limit steps aside. Render size " +
@@ -319,9 +342,12 @@ object ThirdPartyAddons {
     val LEVELSMITH = Addon(
         id = "levelsmith", title = "LevelSmith",
         what = "Step-by-step profession leveling, 1 to 300, in the Professions room's Guide tab; track it on Home",
-        by = "Pythagorean", license = "All rights reserved", repo = "tsnider92/LevelSmith", version = "1.13.0",
-        // 1.13.0 (2026-12-09, ours: the PR pinned 1.4.0): GitHub's size and digest; a TEST build first (the owner's rule)
-        core = Pkg("1.13.0", "LevelSmith-DSForever-1.13.0.zip", 144_548L, "aa8f5d9d1891ff42824314a9e50d5c06de364b0eefab50c5b159158d64b3968b",
+        by = "Pythagorean", license = "All rights reserved", repo = "tsnider92/LevelSmith", version = "1.17.0",
+        // 1.13.0 (2026-12-09, ours: the PR pinned 1.4.0): GitHub's size and digest; a TEST build first (the owner's rule).
+        // 1.17.0 (2026-12-13, test 1665): the same two folders and LevelSmithDB; every name the Hub's hide uses still there
+        // (LevelSmithFrame / Arrow / Welcome, LevelSmithAPI WindowOpen / RegisterCallback / Refresh, LevelSmith_Binding, the
+        // LEVELSMITH command, welcomed / newsSeen); no CVar, binding or macro writes
+        core = Pkg("1.17.0", "LevelSmith-DSForever-1.17.0.zip", 167_648L, "451851d9780f13ade174b7e700202ba48c32388c681c768f121d068e362a4a20",
             listOf("LevelSmith", "LevelSmith_DSForever"), follow = follow("", "LevelSmith-DSForever-")),
         space = Regex("""LevelSmith(_DSForever)?"""), scan = listOf("LevelSmith_DSForever"), needs = quoted("lsguide"))
 
@@ -484,7 +510,7 @@ object ThirdPartyAddons {
         val v = fo.tag.matchEntire(tag)?.groupValues?.get(1) ?: return null
         if (fo.asset.matchEntire(asset)?.groupValues?.get(1) != v || !sha.matches(SHA) || !sane(pin, bytes)) return null
         // its main folder only: the checks ([verify]) want it there; its other folders are its own (within the add-on's space)
-        return Pkg(tag, asset, bytes, sha, pin.folders.take(1), former = pin.former, follow = fo)
+        return Pkg(tag, asset, bytes, sha, pin.folders.take(1), former = pin.former, follow = fo, kept = pin.kept)
     }
     @Synchronized private fun stateObj(k: String): JSONObject? {
         val f = dir?.let { File(it, "state.json") }
@@ -1319,7 +1345,7 @@ object ThirdPartyAddons {
             if (update && was.optString("in") == pinOf(a, key)?.tag) for ((t, old) in done) if (old != null) dirs.put(t.name, old.name)
             val oldFolders = was.optJSONArray("folders")?.let { j -> (0 until j.length()).map { j.optString(it) } } ?: emptyList()
             for (n in (oldFolders + p.former).distinct()) {
-                if (n.isEmpty() || folders.any { it.name.equals(n, true) }) continue
+                if (n.isEmpty() || folders.any { it.name.equals(n, true) } || p.kept.any { it.equals(n, true) }) continue
                 val f = File(addons, n)
                 if (f.exists()) runCatching { backup(iface, f, stamp) }.onSuccess { b -> if (update) dirs.put(n, b.name); log("add-ons: ${a.id}-$key: $n (an older version's) moved to the backup") }
                     .onFailure { log("add-ons: ${a.id}-$key: $n (an older version's) not moved to the backup: ${it.message}") }

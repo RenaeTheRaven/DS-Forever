@@ -28,9 +28,9 @@ exec(compile(_src[:_cut], 'test_hold_cast_preamble', 'exec'))
 pm, ptc = SRC['padmap'], SRC['padtabctl']
 
 # ---------------------------------------------------------------- (0) the tags
-check('local PV = "m239"' in pm and 'm232 B BOUND' in pm and 'OV.hold.MARK_CTL = { PAD1 = 0, PAD3 = 1, PAD4 = 2, PADDUP = 3, PADDRIGHT = 4, PADDDOWN = 5, PADDLEFT = 6, PAD2 = 7 }' in pm,
+check('local PV = "m248"' in pm and 'm232 B BOUND' in pm and 'OV.hold.MARK_CTL = { PAD1 = 0, PAD3 = 1, PAD4 = 2, PADDUP = 3, PADDRIGHT = 4, PADDDOWN = 5, PADDLEFT = 6, PAD2 = 7 }' in pm,
       '0. PadMap m232: B BOUND; B is control 7 (its fire code 13)')
-check('local CV = "p74"' in ptc and 'p72 B BOUND' in ptc, '0. PadTabCtl p72')
+check('local CV = "p79"' in ptc and 'p72 B BOUND' in ptc, '0. PadTabCtl p72')
 
 L = world('WowCompanion.partyOk = true')
 L.execute('function clickName(n, down) doClick(rawget(_G, n), "LeftButton", down) end')
@@ -146,14 +146,14 @@ if on:
 
 # ---------------------------------------------------------------- (6) THE CONTROLLER ROOM
 check('local function bHere() return tc.pos == 7 and fightView() and shownSet() == 1 end' in ptc
-      and 'out[1] = "bhold"' in ptc and 'if row == "bhold" then report("locked") return true end' in ptc,
-      '6. B\'s gear on the In combat tab: the locked Hold: Back row, then the alert\'s rows')
+      and 'out[1] = "bhold"' in ptc and 'if bDt() then out[2] = "btime" end' in ptc,
+      '6. B\'s gear on the In combat tab: its Back row (p78: Hold | Double tap, test_b_back_dt.py), then the alert\'s rows')
 check('if tc.view == "combat" and isFace(h) then' in ptc, '6. A on B (In combat): the chooser (B is a face there now)')
 
 # ---------------------------------------------------------------- (6b) THE TOP BAR (ActionBar nbar50)
 ab = open(os.path.join(os.path.dirname(HERE), 'companion', 'app', 'src', 'main', 'assets', 'companion', 'addons', 'WowCompanion',
                        'ActionBar.lua'), encoding='utf-8').read()
-check('V = "nbar53"' in ab and ('Media' + chr(92) * 2 + 'home_red_swirl"') in ab and 'pcall(NB.bBack, b, set == 1 and' in ab
+check('V = "nbar56"' in ab and ('Media' + chr(92) * 2 + 'home_red_swirl"') in ab and 'pcall(NB.bBack, b, set == 1 and' in ab
       and ab.index('pcall(NB.holdShow, b, set, page)') < ab.index('pcall(NB.bBack, b, set == 1 and'),
       "6b. the top bar: B's hold badge is the red Home swirl while its binding shows (after holdShow, which hides it)")
 tga = os.path.join(os.path.dirname(HERE), 'companion', 'app', 'src', 'main', 'assets', 'companion', 'addons', 'WowCompanion', 'Media',
