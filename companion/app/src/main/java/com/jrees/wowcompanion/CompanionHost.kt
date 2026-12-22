@@ -734,6 +734,9 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
         chatView.tapper = { cells, gap -> TapBridge.tapsSpaced(this, questsPad, cells, gap) }
         // hold to talk (HoldTalk): the toolbar's microphone follows its switch and the last used chat's colour
         chatView.onTalkChannel = { if (talkPanelUp()) talkTabs.refresh(chatView.talkTabs()); talkDraw() }
+        // the 712 follow-up: the Chat room's own Link picker offers the quest log's titles and the bags' items (documents the app has)
+        chatView.linkQuests = { questsView.linkTitles() }
+        chatView.linkItems = { bagsView.linkNames() }
         // the 1528 audit: the host's own static listeners hold it WEAKLY ([weakly]; HomeViewsReleasedTest): a host made again (the bottom
         // screen's DsForeverScreen) is never kept - with its whole Home - by the old one's, and the ones that send the add-on taps send
         // nothing once its screen is gone
@@ -2888,7 +2891,8 @@ class CompanionHost(base: Context, private val shell: HostShell) : ContextWrappe
     private fun singleSync(why: String) {
         val s = single ?: return
         if (!singleReady || shell.hostGone()) return
-        val look = SingleLook.of(singleIn(), SingleVision.on)
+        // issue 717: the split's bottom half shows Home's page while the player plays (SingleLook.forSplit); else as [SingleLook.of]
+        val look = SingleLook.forSplit(SingleLook.of(singleIn(), SingleVision.on), s.bottomHalf)
         homeView.restElsewhere = look.root == SingleLook.Root.GONE && room == Room.HOME
         if (!look.menu) menuStripHide(false)                              // the bar back before the docks lend it (the 1536 DS menu)
         // the 1535 polish (SingleFade): while the window shows, what it shows is noted (every sync and the 100 ms poll) - its picture is

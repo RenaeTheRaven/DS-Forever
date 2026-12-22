@@ -141,6 +141,26 @@ object TapBridge {
     /** drop the cached size: a display was added or removed, so it is worth reading again */
     fun forgetPanel() { display0 = null }
 
+    /**
+     * Issue 717 review: display [displayId] changed (DsForeverScreen's listener). A Fold folding or unfolding keeps display 0 and only
+     * changes its mode, so no display is added or removed: the cached size is dropped here when display 0 now reads another shape and
+     * one of the two is near-square (TapShape.forgetOnChange). The Thor and the Duo never drop it (never near-square; a wrong read is
+     * panelRefusal's), so their taps are exactly as before.
+     */
+    fun displayChanged(ctx: Context, displayId: Int) {
+        if (displayId != Display.DEFAULT_DISPLAY) return
+        val cached = display0 ?: return
+        runCatching {
+            val dm = ctx.getSystemService(DisplayManager::class.java) ?: return
+            val mode = dm.getDisplay(Display.DEFAULT_DISPLAY)?.mode ?: return
+            val w = maxOf(mode.physicalWidth, mode.physicalHeight); val h = minOf(mode.physicalWidth, mode.physicalHeight)
+            if (TapShape.forgetOnChange(cached.x to cached.y, w to h, TapShape.panelRefusal(w, h, companionPanel(dm), otherPanels(dm)))) {
+                display0 = null
+                Log.i(TAG, "display 0 changed shape (${cached.x}x${cached.y} -> ${w}x$h): its size is read again")
+            }
+        }.onFailure { Log.w(TAG, "display 0 change unreadable: ${it.message}") }
+    }
+
     /** the companion screen's own panel, landscape, or null while it is not up or cannot be read */
     private fun companionPanel(dm: DisplayManager): Pair<Int, Int>? {
         val id = companionDisplayId
@@ -259,6 +279,13 @@ object TapBridge {
         // would land on the game world instead of the grid. Refuse rather than misfire.
         // issue 595: with Swap screens the game's own display's shape counts too (TapShape.shapeOk)
         if (!TapShape.shapeOk(d.x, d.y, pw, ph, swappedShape(ctx))) {
+            // issue 717: a near-square display 0 (a Fold, unfolded) with the game letterboxed on it - inside the launcher the tap is a
+            // fraction of the game's own X screen, so it is exact when the pad is that screen's shape (TapShape.sinkPoint); never while
+            // streaming (the taps go to the PC there). Every other display (the Thor's, the Duo's) never gets here: refused as before
+            if (!PlayGate.streamingNow()) InputSink.sink?.let { s ->
+                TapShape.sinkPoint(gx, gy, pw, ph, d.x, d.y, InputSink.displayW, InputSink.displayH, runCatching { s.screen() }.getOrNull())
+                    ?.let { (x, y) -> return PointF(x, y) }
+            }
             Log.w(TAG, "refused: display ${d.x}x${d.y} does not match the game's ${pw.toInt()}x${ph.toInt()}")
             // #305 (1.0.32: "controls not working on bottom screen"; its pad said pw=1542 ph=1080 on a 1920x1080 top screen): every tap
             // refused here, so no room could take the controller - and the report never said why (TapBridge's tag is not in it)
@@ -413,8 +440,9 @@ object TapBridge {
 
     /**
      * feat/desktop-clicks: batch [id] ([pts] in the pad's game px; [cells] = its pad cells, null = game points) to Desktop, in one
-     * message, after the same quiet pad and on the same worker as the shell's batches (so the order holds), with TapSpacing's lead
-     * and in-batch spacing as each tap's wait. Desktop answers on the bridge (DeskClicks.onResult: a refusal reaches [onFail]).
+     * message (issue 738: in consecutive ones when it is longer than Desktop takes at once, DeskClicks.sendSplit), after the same
+     * quiet pad and on the same worker as the shell's batches (so the order holds), with TapSpacing's lead and in-batch spacing as each
+     * tap's wait. Desktop answers on the bridge (DeskClicks.onResult: a refusal reaches [onFail]).
      */
     private fun deskClicks(id: Long, pad: JSONObject?, pts: List<Pair<Double, Double>>, cells: List<Pair<String, Int>>?, gapMs: Long,
                            what: String, retry: Boolean, onFail: (String) -> Unit): Boolean {
@@ -431,10 +459,17 @@ object TapBridge {
             val lead = TapSpacing.lead(spacing, start, cells, gapMs)
             val waits = pts.indices.map { i -> if (i == 0) lead else at[i] - at[i - 1] }
             tapHistory("$what (desktop ${DeskClicks.mode}${if (retry) ", again" else ""})")
-            val ok = DeskClicks.send(id, cells, pts, waits, pw, ph, retry = retry,
-                now = System.currentTimeMillis(), onFail = onFail)
-            TapSpacing.ran(spacing, start + lead + (at.lastOrNull() ?: 0L) + 80L, cells, gapMs)
-            if (!ok) onFail("The PC's connection dropped: nothing was sent")
+            // issue 738: a batch longer than Desktop takes at once (a chat resync of a long message) goes as consecutive batches, each
+            // its own id, the next only once the one before was answered (DeskClicks.sendSplit); a short batch is one, as before. A
+            // part refused, cut short or unanswered stops the rest (said through onFail, once)
+            val split = DeskClicks.sendSplit(id, { synchronized(sent) { ++batchSeq } }, cells, pts, waits, pw, ph, retry, onFail,
+                onPart = { pid, part -> if (pid != id && part != null) synchronized(sent) { sent[pid] = Sent(part, gapMs) } })
+            // the spaced cells' last taps for TapSpacing: the plan's end, or later when the parts waited for their answers
+            val planned = start + lead + (at.lastOrNull() ?: 0L) + 80L
+            TapSpacing.ran(spacing, if (split.parts > 1) maxOf(planned, SystemClock.uptimeMillis() + split.tailMs + 80L) else planned, cells, gapMs)
+            if (split.parts > 1)
+                note("desktop click: batch $id (${pts.size} taps) went as ${split.parts} batches ${split.ids.joinToString(",")}" +
+                    " (Desktop takes at most ${DeskClicks.MAX_TAPS} at once, ${DeskClicks.MAX_PER_SECOND} a second)" + if (split.ok) "" else ", stopped")
         }
         return true
     }
